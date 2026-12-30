@@ -4,7 +4,8 @@ import ts from '../../../tool/node_modules/typescript/lib/typescript.js';
 export type Input = { l: Record<string, any>; m: Record<string, any>; bps: bigint; gain: bigint };
 export type Case = { p: { capital: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; ours: number };
 export type Risk = { p: { capital: bigint; totalLockedMm: bigint; totalMm: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; slot: bigint };
-export type Keeper = { takeable(p: object, markets: Map<string, any>, slot: bigint): Record<string, any>[]; contractsOf(l: object, m: object): bigint; isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint };
+export type Crowd = { all: Case['p'][]; list: Record<string, any>[]; missing: number; ours: number };
+export type Keeper = { deadLegs(p: object, markets: Map<string, any>): Record<string, any>[]; toRefresh(l: object[], markets: Map<string, any>, ours?: Set<string>): { key: number }[]; takeable(p: object, markets: Map<string, any>, slot: bigint): Record<string, any>[]; contractsOf(l: object, m: object): bigint; isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint };
 /** The file without its imports, which these functions don't need: only `U64_MAX`, as `wire.ts` has it. */
 export async function load(text: string): Promise<Keeper> {
   const js = ts.transpile(text.replace(/^import .*$/gm, ''), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
@@ -22,6 +23,26 @@ export function decides(k: Keeper, { p, list, missing, ours }: Case): 'yes' | 'n
 export function lists(k: Keeper, { p, list, missing, slot }: Risk): string {
   const markets = new Map(list.map((m, i): [string, any] => [String(i), m])); if (missing >= 0) markets.delete(String(missing));
   try { return k.takeable(p, markets, slot).map((l) => l.n).join(',') || 'nobody'; } catch { return 'throws'; }
+}
+
+/** The places of the dead positions, or that it throws. */
+export function dead(k: Keeper, { p, list, missing }: Risk): string {
+  const markets = new Map(list.map((m, i): [string, any] => [String(i), m])); if (missing >= 0) markets.delete(String(missing));
+  try { return k.deadLegs(p, markets).map((l) => l.n).join(',') || 'none'; } catch { return 'throws'; }
+}
+
+/** Who is refreshed, in its order, or that it throws. */
+export function refreshes(k: Keeper, { all, list, missing, ours }: Crowd): string {
+  const some = (bits: number) => [0, 1, 2].filter((i) => bits & (1 << i)).map(String), markets = new Map(list.map((m, i): [string, any] => [String(i), m]));
+  for (const i of some(missing)) markets.delete(i);
+  try { return k.toRefresh(all.map((value, key) => ({ key, value })), markets, ours < 0 ? undefined : new Set(some(ours))).map((x) => x.key).join(',') || 'nobody'; } catch { return 'throws'; }
+}
+
+/** Up to five portfolios in the same three markets. Some are up to date, and the others won or lost amounts that are often close together. */
+export function crowds(n: number, k: Keeper): Crowd[] {
+  let s = 99n; const next = () => (s = (s * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n)) >> 11n, upTo = (n: bigint) => next() % n;
+  return portfolios(n, k).map(({ p, list, missing, ours }) => ({ list, missing, ours, all: Array.from({ length: Number(upTo(6n)) }, () => ({ capital: p.capital,
+    legs: upTo(3n) === 0n ? p.legs : p.legs.map((l) => (l.side === 0 ? l : { ...l, entryK: upTo(4n), rawBasis: 1n + upTo(upTo(2n) === 0n ? 40_000_000_000n : 10n ** 14n) })) })) }));
 }
 
 /** Portfolios that are often near a limit: small numbers, so that both sides of a comparison are often equal, and sides that were cut. */

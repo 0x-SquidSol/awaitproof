@@ -2,21 +2,26 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { decides, inputs, lists, load, portfolios, risks } from './run.ts';
+import { crowds, dead, decides, inputs, lists, load, portfolios, refreshes, risks } from './run.ts';
 const here = path.join(import.meta.dirname, '..'), k = await load(fs.readFileSync(path.join(here, 'source/src/next/keeper.ts'), 'utf8')), all = inputs(3000);
 // also what `Sane` rules out, where the two formulas may differ but the translation may not: units that don't add up
 const odd = inputs(1000).map((i) => ({ ...i, l: { ...i.l, side: 1 + (Number(i.bps) % 2), rawBasis: 7n }, m: { ...i.m, rawBasisLong: i.bps % 5n, oiLong: i.bps % 3n } }));
 const rows = [...all, ...odd].map((i) => { const { l, m } = i; return [l.side, l.rawBasis, m.status, m.oiLong, m.oiShort, m.rawBasisLong, m.rawBasisShort, m.markPrice, m.minMm, m.insurance, m.insFronted, m.realizedPool, m.totalPosPnl, m.maxFrontBps, i.bps, i.gain, k.marginNeeded(l, m, i.bps), k.payable(m, i.gain)].join(' '); });
 const cases = portfolios(4000, k), said = cases.map((c) => decides(k, c));
-const lines = cases.map(({ p, list, missing, ours }, i) => [p.capital, missing, ours, ...list.flatMap((m) => [m.status, m.oiLong, m.oiShort, m.rawBasisLong, m.rawBasisShort, m.markPrice, m.minMm, m.insurance, m.insFronted, m.realizedPool, m.totalPosPnl, m.maxFrontBps, m.kLong, m.kShort, m.mmBps, m.imBps]),
-  ...p.legs.flatMap((l) => [l.at, l.side, l.rawBasis, l.entryK, l.posPnl, l.cachedMm, l.cachedIm, l.lockedMm])].join(' ') + ` ${['no', 'yes', 'throws'].indexOf(said[i])}`);
+const marketLine = (m: Record<string, any>) => [m.status, m.oiLong, m.oiShort, m.rawBasisLong, m.rawBasisShort, m.markPrice, m.minMm, m.insurance, m.insFronted, m.realizedPool, m.totalPosPnl, m.maxFrontBps, m.kLong, m.kShort, m.mmBps, m.imBps];
+const legsLine = (p: { legs: Record<string, any>[] }) => p.legs.flatMap((l) => [l.at, l.side, l.rawBasis, l.entryK, l.posPnl, l.cachedMm, l.cachedIm, l.lockedMm]), portfolioLine = (p: { capital: bigint; legs: Record<string, any>[] }) => [p.capital, ...legsLine(p)].join(' ');
+const lines = cases.map(({ p, list, missing, ours }, i) => [p.capital, missing, ours, ...list.flatMap(marketLine), ...legsLine(p)].join(' ') + ` ${['no', 'yes', 'throws'].indexOf(said[i])}`);
 console.log(`isUpToDate says ${(['yes', 'no', 'throws'] as const).map((x) => `${x} ${said.filter((y) => y === x).length} times`).join(', ')}`);
 const decided = path.join(here, '.lake/decided.txt'); fs.writeFileSync(decided, lines.join('\n'));
-const near = risks(4000), listed = near.map((c) => lists(k, c));
+const near = risks(4000), listed = near.map((c) => lists(k, c)), cleared = near.map((c) => dead(k, c));
 const takes = near.map(({ p, list, missing, slot }, i) => [slot, missing, p.capital, p.totalLockedMm, p.totalMm, ...list.flatMap((m) => [m.status, m.markPrice, m.lastOracleSlot, m.maxStaleness, m.oiLong, m.oiShort, m.rawBasisLong, m.rawBasisShort]),
-  ...p.legs.flatMap((l) => [l.at, l.side, l.rawBasis, l.posPnl, l.cachedMm, l.lockedMm])].join(' ') + `|${listed[i]}`);
+  ...p.legs.flatMap((l) => [l.at, l.side, l.rawBasis, l.posPnl, l.cachedMm, l.lockedMm])].join(' ') + `|${listed[i]}|${cleared[i]}`);
 console.log(`takeable lists ${[0, 1, 2, 3, 4].map((n) => `${n}: ${listed.filter((x) => x !== 'throws' && (x === 'nobody' ? 0 : x.split(',').length) === n).length} times`).join(', ')}; it throws ${listed.filter((x) => x === 'throws').length} times`);
 const taken = path.join(here, '.lake/taken.txt'); fs.writeFileSync(taken, takes.join('\n'));
+console.log(`deadLegs lists none ${cleared.filter((x) => x === 'none').length} times, some ${cleared.filter((x) => /^\d/.test(x)).length} times; it throws ${cleared.filter((x) => x === 'throws').length} times`);
+const many = crowds(4000, k), order = many.map((c) => refreshes(k, c)), refreshed = path.join(here, '.lake/refreshed.txt');
+fs.writeFileSync(refreshed, many.map(({ all, list, missing, ours }, i) => [[missing, ours, ...list.flatMap(marketLine)].join(' '), ...all.map(portfolioLine)].join(';') + `|${order[i]}`).join('\n'));
+console.log(`toRefresh lists ${[0, 1, 2, 3, 4, 5].map((n) => `${n}: ${order.filter((x) => x !== 'throws' && (x === 'nobody' ? 0 : x.split(',').length) === n).length} times`).join(', ')}, in another order than given ${order.filter((x) => x.includes(',') && x !== x.split(',').sort().join(',')).length} times; it throws ${order.filter((x) => x === 'throws').length} times`);
 const data = path.join(here, '.lake/same.txt'), lean = path.join(here, '.lake/Same.lean'); fs.writeFileSync(data, rows.join('\n'));
 fs.writeFileSync(lean, `import PercolatorTs.Generated
 open Percolator
@@ -54,17 +59,40 @@ def riskLegs (n : Nat) : List Int → List Rec.Leg
   | _ => []
 def taken (r : String) : Bool :=
   match r.splitOn "|" with
-  | [given, said] => match (given.splitOn " ").map String.toInt! with
+  | [given, said, cleared] => match (given.splitOn " ").map String.toInt! with
     | slot :: missing :: capital :: locked :: margins :: rest =>
       let ms := #[riskMarket (rest.take 8), riskMarket ((rest.drop 8).take 8), riskMarket ((rest.drop 16).take 8)]
       let P : PercolatorTs.Portfolio := { toPortfolio := { Rec.Portfolio.readBytes ByteArray.empty with capital := u capital, totalLockedMm := u locked, totalMm := u margins }, legs := riskLegs 0 (rest.drop 24) }
       let answer := Keeper.takeable (fun k => toString k.w0.toNat) Awaitproof.Js.insertion P (fun key => if key.toInt! = missing then none else ms[key.toNat!]?) slot
-      said == (match answer with | none => "throws" | some [] => "nobody" | some l => ",".intercalate (l.map fun x => toString x.marketId.toNat))
+      let places (l : List Rec.Leg) := ",".intercalate (l.map fun x => toString x.marketId.toNat)
+      let gone := Keeper.deadLegs (fun k => toString k.w0.toNat) P (fun key => if key.toInt! = missing then none else ms[key.toNat!]?)
+      said == (match answer with | none => "throws" | some [] => "nobody" | some l => places l) &&
+      cleared == (match gone with | none => "throws" | some [] => "none" | some l => places l)
+    | _ => false
+  | _ => false
+def refreshed (r : String) : Bool :=
+  let ints (s : String) := (s.splitOn " ").map String.toInt!
+  match r.splitOn "|" with
+  | [given, said] => match given.splitOn ";" with
+    | head :: rest => match ints head with
+      | missing :: ours :: ms =>
+        let has (bits : Int) (key : String) := (bits.toNat >>> key.toNat!) % 2 == 1
+        let ms := #[market (ms.take 16), market ((ms.drop 16).take 16), market ((ms.drop 32).take 16)]
+        let all : List PercolatorTs.At := (List.range rest.length).zipWith (fun i s => match ints s with
+          | capital :: ls => { key := { LeanSVM.Verify.Pubkey.zero with w0 := UInt64.ofNat i }, value := { toPortfolio := { Rec.Portfolio.readBytes ByteArray.empty with capital := u capital }, legs := legs ls } }
+          | [] => { key := LeanSVM.Verify.Pubkey.zero, value := { toPortfolio := Rec.Portfolio.readBytes ByteArray.empty, legs := [] } }) rest
+        let answer := Keeper.toRefresh (fun k => toString k.w0.toNat) Awaitproof.Js.insertion all (fun key => if has missing key then none else ms[key.toNat!]?) (if ours < 0 then none else some (has ours))
+        said == (match answer with | none => "throws" | some [] => "nobody" | some l => ",".intercalate (l.map fun x => toString x.key.w0.toNat))
+      | _ => false
     | _ => false
   | _ => false
 #eval show IO Unit from do
+  let rows := (← IO.FS.lines ${JSON.stringify(refreshed.replace(/\\/g, '/'))})
+  IO.println s!"refreshes: {(rows.filter refreshed).size} of {rows.size} the same"
+  for r in (rows.filter (!refreshed ·)).toList.take 2 do IO.println s!"DIFFERENT {r}"
+#eval show IO Unit from do
   let rows := (← IO.FS.lines ${JSON.stringify(taken.replace(/\\/g, '/'))})
-  IO.println s!"takeovers: {(rows.filter taken).size} of {rows.size} the same"
+  IO.println s!"takeovers and dead positions: {(rows.filter taken).size} of {rows.size} the same"
   for r in (rows.filter (!taken ·)).toList.take 2 do IO.println s!"DIFFERENT {r}"
 #eval show IO Unit from do
   let rows := (← IO.FS.lines ${JSON.stringify(decided.replace(/\\/g, '/'))})
@@ -75,4 +103,4 @@ def taken (r : String) : Bool :=
   IO.println s!"sums: {(rows.filter check).size} of {rows.size} the same"
   for r in (rows.filter (!check ·)).toList.take 3 do IO.println s!"DIFFERENT {r}"
 `);
-const out = execFileSync('lake', ['env', 'lean', lean], { cwd: here, encoding: 'utf8' }); console.log(out.trim()); process.exit(out.includes(`sums: ${rows.length} of ${rows.length} the same`) && out.includes(`decisions: ${lines.length} of ${lines.length} the same`) && out.includes(`takeovers: ${takes.length} of ${takes.length} the same`) ? 0 : 1);
+const out = execFileSync('lake', ['env', 'lean', lean], { cwd: here, encoding: 'utf8' }); console.log(out.trim()); process.exit(out.includes(`sums: ${rows.length} of ${rows.length} the same`) && out.includes(`decisions: ${lines.length} of ${lines.length} the same`) && out.includes(`takeovers and dead positions: ${takes.length} of ${takes.length} the same`) && out.includes(`refreshes: ${many.length} of ${many.length} the same`) ? 0 : 1);
