@@ -1,7 +1,7 @@
 {
   "root": "source",
   "file": "src/next/keeper.ts",
-  "functions": ["marginNeeded", "payable", "isUpToDate"],
+  "functions": ["marginNeeded", "payable", "isUpToDate", "contractsOf", "takeable"],
   "namespace": "Keeper",
   "out": "PercolatorTs/Generated.lean",
   "imports": ["PercolatorTs.Portfolio"],

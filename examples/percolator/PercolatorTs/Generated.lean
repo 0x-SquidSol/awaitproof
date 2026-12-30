@@ -14,8 +14,8 @@ def LONG : Int := (1 : Int)
 
 /-- src/next/keeper.ts:20 -/
 def divUp (a : Int) (d : Int) : Option Int := do
-  let v2 ← Big.div ((a + d) - (1 : Int)) d
-  some v2
+  let v₂ ← Big.div ((a + d) - (1 : Int)) d
+  some v₂
 
 /-- src/next/keeper.ts:19 -/
 def COIN : Int := (1000000 : Int)
@@ -32,21 +32,21 @@ def marginNeeded (l : Percolator.Rec.Leg) (m : Percolator.Rec.Market) (bps : Int
   if ((l.rawBasis.toNat : Int) = (0 : Int)) then
     some (0 : Int)
   else do
-    let v1 := (if ((l.side.toNat : Int) = LONG) then ((m.oiLong.toNat : Int), (m.rawBasisLong.toNat : Int)) else ((m.oiShort.toNat : Int), (m.rawBasisShort.toNat : Int)))
-    let all := v1.1
-    let units := v1.2
+    let v₁ := (if ((l.side.toNat : Int) = LONG) then ((m.oiLong.toNat : Int), (m.rawBasisLong.toNat : Int)) else ((m.oiShort.toNat : Int), (m.rawBasisShort.toNat : Int)))
+    let all := v₁.1
+    let units := v₁.2
     let isCut := decide (units > all)
-    let v4 : Int ← if (isCut = true) then (do
-        let v3 ← (divUp ((l.rawBasis.toNat : Int) * all) units)
-        some v3) else (some (l.rawBasis.toNat : Int))
-    let contracts := v4
-    let v6 : Int ← if (isCut = true) then (do
-        let v5 ← (divUp contracts (2000000 : Int))
-        some v5) else (some (0 : Int))
-    let cushion := v6
-    let v7 ← (divUp (contracts * (m.markPrice.toNat : Int)) COIN)
-    let v8 ← (divUp (v7 * bps) BPS)
-    some (max (v8 + cushion) (m.minMm.toNat : Int))
+    let v₄ : Int ← if (isCut = true) then (do
+        let v₃ ← (divUp ((l.rawBasis.toNat : Int) * all) units)
+        some v₃) else (some (l.rawBasis.toNat : Int))
+    let contracts := v₄
+    let v₆ : Int ← if (isCut = true) then (do
+        let v₅ ← (divUp contracts (2000000 : Int))
+        some v₅) else (some (0 : Int))
+    let cushion := v₆
+    let v₇ ← (divUp (contracts * (m.markPrice.toNat : Int)) COIN)
+    let v₈ ← (divUp (v₇ * bps) BPS)
+    some (max (v₈ + cushion) (m.minMm.toNat : Int))
 
 /-- src/next/keeper.ts:17 -/
 def ACTIVE : Int := (0 : Int)
@@ -63,8 +63,8 @@ def payable (m : Percolator.Rec.Market) (gain : Int) : Option Int := do
   if ((m.status.toNat : Int) ≠ ACTIVE) then
     some (0 : Int)
   else do
-    let v9 ← Big.div ((min ((m.insurance.toNat : Int) + (m.insFronted.toNat : Int)) U64_MAX) * (m.maxFrontBps.toNat : Int)) BPS
-    let mayLend := v9
+    let v₉ ← Big.div ((min ((m.insurance.toNat : Int) + (m.insFronted.toNat : Int)) U64_MAX) * (m.maxFrontBps.toNat : Int)) BPS
+    let mayLend := v₉
     let funds := ((m.realizedPool.toNat : Int) + (min (m.insurance.toNat : Int) (max (mayLend - (m.insFronted.toNat : Int)) (0 : Int))))
     some (if ((m.totalPosPnl.toNat : Int) ≤ funds) then gain else (max ((m.realizedPool.toNat : Int) - ((m.totalPosPnl.toNat : Int) - gain)) (0 : Int)))
 
@@ -86,25 +86,73 @@ def indexOf (l : Percolator.Rec.Leg) (m : Percolator.Rec.Market) : Int :=
 
 /-- src/next/keeper.ts:58 -/
 def isUpToDate (toBase58 : LeanSVM.Verify.Pubkey → String) (p : PercolatorTs.Portfolio) (markets : (String → Option Percolator.Rec.Market)) (ours : (Option (String → Bool))) : Option Bool := do
-  let v18 ← Js.every (fun l => do
+  let v₁₈ ← Js.every (fun l => do
       if ((match ours with | some ours' => decide (¬ ((ours' (toBase58 l.market)) = true)) | none => false) = true) then
         some true
       else do
-        let v10 ← (marketOf toBase58 markets l)
-        let m := v10
-        let v15 : Bool ← if ((l.side.toNat : Int) = FLAT) then (some true) else (do
-            let v12 : Bool ← if ((l.entryK.toNat : Int) = (indexOf l m)) then (do
-              let v11 ← (marginNeeded l m (m.mmBps.toNat : Int))
-              some (decide ((l.cachedMm.toNat : Int) = v11))) else (some false)
-            let v14 : Bool ← if (v12 = true) then (do
-              let v13 ← (marginNeeded l m (m.imBps.toNat : Int))
-              some (decide ((l.cachedIm.toNat : Int) = v13))) else (some false)
-            some v14)
-        let isSettled := v15
-        let v17 : Bool ← if (isSettled = true) then (do
-            let v16 ← (payable m (l.posPnl.toNat : Int))
-            some (decide (v16 = (0 : Int)))) else (some false)
-        some (decide (((v17 = true) ∧ ((l.lockedMm.toNat : Int) ≤ (l.cachedMm.toNat : Int))) ∧ (((p.capital.toNat : Int) = (0 : Int)) ∨ ((l.lockedMm.toNat : Int) = (l.cachedMm.toNat : Int)))))) p.legs
-  some v18
+        let v₁₀ ← (marketOf toBase58 markets l)
+        let m := v₁₀
+        let v₁₅ : Bool ← if ((l.side.toNat : Int) = FLAT) then (some true) else (do
+            let v₁₂ : Bool ← if ((l.entryK.toNat : Int) = (indexOf l m)) then (do
+              let v₁₁ ← (marginNeeded l m (m.mmBps.toNat : Int))
+              some (decide ((l.cachedMm.toNat : Int) = v₁₁))) else (some false)
+            let v₁₄ : Bool ← if (v₁₂ = true) then (do
+              let v₁₃ ← (marginNeeded l m (m.imBps.toNat : Int))
+              some (decide ((l.cachedIm.toNat : Int) = v₁₃))) else (some false)
+            some v₁₄)
+        let isSettled := v₁₅
+        let v₁₇ : Bool ← if (isSettled = true) then (do
+            let v₁₆ ← (payable m (l.posPnl.toNat : Int))
+            some (decide (v₁₆ = (0 : Int)))) else (some false)
+        some (decide (((v₁₇ = true) ∧ ((l.lockedMm.toNat : Int) ≤ (l.cachedMm.toNat : Int))) ∧ (((p.capital.toNat : Int) = (0 : Int)) ∨ ((l.lockedMm.toNat : Int) = (l.cachedMm.toNat : Int)))))) p.legs
+  some v₁₈
+
+/-- src/next/keeper.ts:170 -/
+def contractsOf (l : Percolator.Rec.Leg) (m : Percolator.Rec.Market) : Option Int := do
+  let v₁₉ := (if ((l.side.toNat : Int) = LONG) then ((m.oiLong.toNat : Int), (m.rawBasisLong.toNat : Int)) else ((m.oiShort.toNat : Int), (m.rawBasisShort.toNat : Int)))
+  let all := v₁₉.1
+  let units := v₁₉.2
+  let v₂₁ : Int ← if (units ≤ all) then (some (l.rawBasis.toNat : Int)) else (do
+      let v₂₀ ← Big.div ((l.rawBasis.toNat : Int) * all) units
+      some v₂₀)
+  some v₂₁
+
+/-- src/next/keeper.ts:29 -/
+def isYoung (m : Percolator.Rec.Market) (slot : Int) : Bool :=
+  decide (((m.markPrice.toNat : Int) ≠ (0 : Int)) ∧ (slot ≤ ((m.lastOracleSlot.toNat : Int) + (m.maxStaleness.toNat : Int))))
+
+/-- src/next/keeper.ts:98 -/
+def takeable (toBase58 : LeanSVM.Verify.Pubkey → String) (engine : Js.Engine) (p : PercolatorTs.Portfolio) (markets : (String → Option Percolator.Rec.Market)) (slot : Int) : Option (List Percolator.Rec.Leg) := do
+  let counts : Percolator.Rec.Leg → Option Bool := fun l => do
+    let v₂₂ ← (marketOf toBase58 markets l)
+    let m := v₂₂
+    some (decide (((m.status.toNat : Int) = ACTIVE) ∧ ((isYoung m slot) = true)))
+  let v₂₄ ← Js.reduce (fun sum l => do
+      let v₂₃ ← (counts l)
+      some (if (v₂₃ = true) then (sum + (l.posPnl.toNat : Int)) else sum)) (0 : Int) p.legs
+  let gains := v₂₄
+  let isShort := decide ((((p.capital.toNat : Int) + (p.totalLockedMm.toNat : Int)) + gains) < (p.totalMm.toNat : Int))
+  let lacks : Percolator.Rec.Leg → Int := fun l =>
+    ((l.cachedMm.toNat : Int) - (l.lockedMm.toNat : Int))
+  let v₃₃ ← Js.filter (fun l => do
+      let v₂₆ : Bool ← if ((l.side.toNat : Int) ≠ FLAT) then (do
+          let v₂₅ ← (counts l)
+          some v₂₅) else (some false)
+      let v₂₉ : Bool ← if (v₂₆ = true) then (do
+          let v₂₇ ← (marketOf toBase58 markets l)
+          let v₂₈ ← (contractsOf l v₂₇)
+          some (decide (v₂₈ > (0 : Int)))) else (some false)
+      let v₃₂ : Bool ← if ((v₂₉ = true) ∧ ((l.lockedMm.toNat : Int) < (l.cachedMm.toNat : Int))) then (do
+          let v₃₁ : Bool ← if (isShort = true) then (some true) else (do
+            let v₃₀ ← Big.div ((l.cachedMm.toNat : Int) * (3 : Int)) (5 : Int)
+            some (decide ((((p.capital.toNat : Int) + (l.lockedMm.toNat : Int)) + (l.posPnl.toNat : Int)) < v₃₀)))
+          some v₃₁) else (some false)
+      some v₃₂) p.legs
+  let v₃₅ := engine.sort (fun a b =>
+      let v₃₄ := (((lacks a) * (b.cachedMm.toNat : Int)), ((lacks b) * (a.cachedMm.toNat : Int)))
+      let x := v₃₄.1
+      let y := v₃₄.2
+      (if (x > y) then (-(1 : Int)) else (if (x < y) then (1 : Int) else (0 : Int)))) v₃₃
+  some v₃₅
 
 end Keeper
