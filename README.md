@@ -72,5 +72,5 @@ As of December 2026, we know of no other tool that proves something about any nu
 
 ## Licence
 
-Not chosen yet. `examples/percolator/PercolatorTs/Generated.lean` is made from percolator-cli, which is under
-[Apache 2.0](examples/percolator/LICENSE-percolator).
+[Apache 2.0](LICENSE). `examples/percolator/PercolatorTs/Generated.lean` is made from percolator-cli, which is under
+[Apache 2.0](examples/percolator/LICENSE-percolator) too.
