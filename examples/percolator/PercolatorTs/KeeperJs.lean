@@ -27,6 +27,11 @@ def atJs (a : ReadAt) : V Pubkey := .obj [("key", .made a.key), ("value", portfo
 /-- The same, as the translation has it. -/
 def ReadAt.seen (a : ReadAt) : At := { key := a.key, value := a.value.seen }
 
+/-- What a function of the source gives, and what its translation gives, when these are the same elements, and all of them are from
+    `xs`: `js` is how one looks in JavaScript, and `pr` is what the translation has of it. -/
+def SameList {α β : Type} (js : α → V Pubkey) (pr : α → β) (xs : List α) (o : Out Pubkey) (x : Option (List β)) : Prop :=
+  ∃ ys : Option (List α), o = result ys (fun ys => .list (ys.map js)) ∧ x = ys.map (·.map pr) ∧ ∀ zs, ys = some zs → ∀ z ∈ zs, z ∈ xs
+
 /-- What `wire.ts` imports, as far as it matters here: `new PublicKey(text)` does what `ofText` says. -/
 def web3Text (ofText : String → Option Pubkey) : World Pubkey where
   new_ file name args := match args with

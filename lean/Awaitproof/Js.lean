@@ -48,6 +48,18 @@ def map {β : Type} (f : α → Option β) : List α → Option (List β)
     let more ← map f rest
     some (b :: more)
 
+/-- All that `map` gives, it made of something in the list. -/
+theorem mem_map {α β : Type} {f : α → Option β} : ∀ {l : List α} {r : List β}, map f l = some r → ∀ y ∈ r, ∃ x ∈ l, f x = some y
+  | [], r, h, y, hy => by cases h; cases hy
+  | x :: l, r, h, y, hy => by
+    simp only [map] at h
+    have ⟨b, e, h⟩ := Option.bind_eq_some_iff.mp h
+    have ⟨r', i, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    cases hy with
+    | head => exact ⟨x, by simp, e⟩
+    | tail _ hy => have ⟨z, hz, j⟩ := mem_map i y hy; exact ⟨z, by simp [hz], j⟩
+
 /-- When `f` never throws here, `map` is the usual one. -/
 theorem map_eq {β : Type} {f : α → Option β} {g : α → β} : ∀ {l : List α}, (∀ a ∈ l, f a = some (g a)) → map f l = some (l.map g)
   | [], _ => rfl
