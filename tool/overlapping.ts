@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
-import { changed, small, topNames, WORDS } from './names.ts';
+import { changed, onlyRead, small, topNames, WORDS } from './names.ts';
 
 type Config = {
   root: string; files: string[]; wholeProgram: string[]; entry: { file: string; function: string }; namespace: string; out: string; import: string;
@@ -178,7 +178,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
         const list = config.options[e.expression.text]; if (list && pathOf(e.expression) === e.expression.text) return list.includes(e.name.text) ? T(`${e.expression.text}.${e.name.text}`, typeAt(e), [e.expression.text]) : no();
         const s = symbolOf(e.expression), d = s?.declarations?.[0];
         if (constant(s) && d && ts.isVariableDeclaration(d) && ts.isSourceFile(d.parent.parent.parent) && d.initializer && ts.isObjectLiteralExpression(d.initializer)) {
-          const p = d.initializer.properties.find((x): x is ts.PropertyAssignment => ts.isPropertyAssignment(x) && x.name.getText() === e.name.text); if (!p || ts.isFunctionLike(strip(p.initializer))) return no();
+          read(d.initializer); const p = d.initializer.properties.find((x): x is ts.PropertyAssignment => ts.isPropertyAssignment(x) && x.name.getText() === e.name.text); if (!p || ts.isFunctionLike(strip(p.initializer))) return no();
           return wrap(moduleConst(`${e.expression.text}.${e.name.text}`, p.initializer), want);
         }
       }
@@ -230,6 +230,11 @@ export function translate(configPath: string, readSource: (file: string) => stri
   }
   // Each thing that is written out has a name of its own: two of them with the same name could be taken for each other.
   const written = new Map<string, ts.Node>(), claim = (name: string, n: ts.Node): string => { const had = written.get(name); if (had && had !== n) stop(`two things are called ${name}: here and at ${where(had)}`, n); written.set(name, n); return name; };
+  // The objects at the top whose fields are used. Each field has to be there once, and nothing may change it.
+  const objects = new Map<ts.Symbol, ts.Node>(), read = (o: ts.Node): void => {
+    if (!ts.isObjectLiteralExpression(o) || !ts.isVariableDeclaration(o.parent) || objects.has(symbolOf(o.parent.name)!)) return;
+    const names = o.properties.map((x) => x.name?.getText() ?? stop('an object from another one is outside the subset', x)); if (new Set(names).size !== names.length) stop('a field is there twice', o); objects.set(symbolOf(o.parent.name)!, o);
+  };
   function moduleConst(text: string, init: ts.Expression): Term {
     const name = claim(leanName(text), init), had = consts.get(name); if (had) return had;
     const t = exact(init, { vars: new Map(), tainted: new Set(), ret: '', at: init }), r = T(name, t.ty);
@@ -483,6 +488,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const ir = tidy(functionBody(handler, env)); if (free(ir).size) for (const x of free(ir)) if (![...env.vars.values()].every((v) => v.s !== x)) stop(`the entry's own parameter ${x} is needed`, handler);
   for (const f of [...made.keys(), ...pures.keys()]) if (f.declarations?.length !== 1) stop(`${f.name} is declared more than once, which is outside the subset`, f.declarations?.[0]);
   changed(ownFiles, checker, new Set([...made.keys(), ...pures.keys()]), (n) => stop('this is changed after it is made', n));
+  for (const s of [...made.keys(), ...pures.keys()]) { const p = s.declarations?.[0]?.parent; if (p) read(p); }
+  onlyRead(ownFiles, checker, new Set(objects.keys()), (n) => stop('this object could be changed here', n));
   defs.push(`/-- ${where(handler)}: one request, of any kind, from anyone -/\ndef request (o : Options) : P Unit := do\n  let _ ← (do\n      ${show(ir, 3)} : P Val)\n  .ret ()`);
 
   // nothing that matters was left out, anywhere

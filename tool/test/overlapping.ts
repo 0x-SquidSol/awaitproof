@@ -21,6 +21,7 @@ const PLUS = "import { plus } from './b';\n", B = 'const LIMIT = 10;\nexport con
 const RIGHT: [string, Program, RegExp[]][] = [
   ['a constant from another file', { top: PLUS + 'const MINE = 5;', call: 'await o.store.add(plus(MINE));', b: B }, [/def LIMIT : Rat := \(10 : Rat\)/, /def MINE : Rat := \(5 : Rat\)/, /add \(plus MINE\)/]],
   ['one constant, used twice', { top: 'const LIMIT = 5;', call: 'await o.store.add(LIMIT); await o.store.add(LIMIT);' }, [/^(?![^]*def LIMIT[^]*def LIMIT)[^]*def LIMIT/]],
+  ['the fields of an object', { top: 'const R = { fee: 5, more: (x: number) => x + 1 };\nconst twice = R.fee * 2;', call: 'await o.store.add(R.more(R.fee));' }, [/def R\.fee : Rat := \(5 : Rat\)/, /R\.more R\.fee/]],
   ['a variable called v1', { inside: '  const g = async (v1: number) => { await o.store.add(v1); };', call: 'await g(3);' }, [/\(v1 : Rat\)[^]*add v1/]],
   ['a variable called decide', { inside: '  const g = async (decide: boolean, k: number) => { if (!decide) await o.store.add(k); };', call: 'await g(true, 3);' }, [/\(decide_ : Bool\)/]],
   ['a variable with the name of a constant', { top: "import { k as big } from './b';", inside: '  const g = async (k: number) => { await o.store.add(k * 100 + big); };', call: 'await g(3);', b: 'export const k = 7;' }, [/def big : Rat := \(7 : Rat\)/, /add \(\(k2 \* \(100 : Rat\)\) \+ big\)/]],
@@ -30,6 +31,16 @@ const REFUSED: [string, Program, RegExp][] = [
   ['two objects with one name', { top: PLUS + 'const R = { fee: 5 };', call: 'await o.store.add(plus(R.fee));', b: 'const R = { fee: 10 };\nexport const plus = (x: number) => x + R.fee;' }, /two things are called R\.fee/],
   ['two functions with one name', { top: PLUS + 'const more = (x: number) => x + 1;', call: 'await o.store.add(plus(more(1)));', b: 'const more = (x: number) => x + 2;\nexport const plus = (x: number) => more(x);' }, /two things are called more/],
   ['a function that is replaced', { top: 'function more(x: number) { return x + 1; }\n[more] = [(x: number) => x + 2];', call: 'await o.store.add(more(1));' }, /changed after it is made/],
+  ['an object that is changed', { top: 'const R = { fee: 5 };\nR.fee = 6;', call: 'await o.store.add(R.fee);' }, /could be changed here/],
+  ['an object that is counted up', { top: 'const R = { fee: 5 };\nR.fee++;', call: 'await o.store.add(R.fee);' }, /could be changed here/],
+  ['an object that is changed by a library', { top: 'const R = { fee: 5 };\nObject.assign(R, { fee: 6 });', call: 'await o.store.add(R.fee);' }, /could be changed here/],
+  ['an object that is changed under another name', { top: 'const R = { fee: 5 }, S = R;\nS.fee = 6;', call: 'await o.store.add(R.fee);' }, /could be changed here/],
+  ['an object that is changed in a list', { top: 'const R = { fee: 5 };\n[R.fee] = [6];', call: 'await o.store.add(R.fee);' }, /could be changed here/],
+  ['an object that is changed where it comes from', { top: "import { R } from './b';", call: 'await o.store.add(R.fee);', b: 'export const R = { fee: 5 };\nR.fee = 6;' }, /could be changed here/],
+  ['an object that is changed through its file', { top: PLUS + "import * as b from './b';\nb.R.fee = 6;", call: 'await o.store.add(plus(1));', b: 'export const R = { fee: 5 };\nexport const plus = (x: number) => x + R.fee;' }, /could be changed here/],
+  ['a field that is there twice', { top: 'const R = { fee: 5, fee: 6 };', call: 'await o.store.add(R.fee);' }, /there twice/],
+  ['a field that another object replaces', { top: 'const R = { fee: 5, ...{ fee: 6 } };', call: 'await o.store.add(R.fee);' }, /outside the subset/],
+  ['a function in an object that is changed', { top: 'const R = { fee: (x: number) => x + 1 };\nR.fee = (x: number) => x;', call: 'await o.store.add(R.fee(2));' }, /could be changed here/],
 ];
 let bad = 0; const say = (ok: boolean, what: string) => { if (!ok) bad++; console.log(`${ok ? 'ok ' : 'BAD'} ${what}`); };
 try {

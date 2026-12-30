@@ -36,3 +36,29 @@ export function changed(files: readonly ts.SourceFile[], checker: ts.TypeChecker
   };
   files.forEach(look);
 }
+
+/** Calls `found` where one of these objects is used in any other way than to read one of its fields: something else could
+    change it, or hand it to somebody who does. */
+export function onlyRead(files: readonly ts.SourceFile[], checker: ts.TypeChecker, objects: ReadonlySet<ts.Symbol>, found: (n: ts.Node) => void): void {
+  const K = ts.SyntaxKind, isField = (n: ts.Node): n is ts.PropertyAccessExpression | ts.ElementAccessExpression => ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n);
+  const target = (n: ts.Node): boolean => { // does it stand where something is written?
+    const p = n.parent;
+    if (ts.isBinaryExpression(p)) return p.left === n && p.operatorToken.kind >= K.FirstAssignment && p.operatorToken.kind <= K.LastAssignment;
+    if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) return p.operator === K.PlusPlusToken || p.operator === K.MinusMinusToken;
+    if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === n;
+    if (ts.isDeleteExpression(p)) return true;
+    return (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || ts.isSatisfiesExpression(p) || ts.isTypeAssertionExpression(p) || ts.isArrayLiteralExpression(p) || ts.isObjectLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || (ts.isPropertyAssignment(p) && p.initializer === n)) && target(p);
+  };
+  const look = (n: ts.Node): void => {
+    if (ts.isTypeNode(n) || ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) return;
+    if (ts.isIdentifier(n)) {
+      const s = ts.isShorthandPropertyAssignment(n.parent) ? checker.getShorthandAssignmentValueSymbol(n.parent) : checker.getSymbolAtLocation(n), of = s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
+      if (of && objects.has(of) && !(ts.isVariableDeclaration(n.parent) && n.parent.name === n)) {
+        const it = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, read = it.parent;
+        if (!(isField(read) && read.expression === it) || target(read)) found(n);
+      }
+    }
+    ts.forEachChild(n, look);
+  };
+  files.forEach(look);
+}
