@@ -113,5 +113,7 @@ try {
   let out = ''; try { out = execFileSync('lake', ['env', 'lean', at], { cwd: lean, encoding: 'utf8' }); } catch (e: any) { out = e.stdout; console.log(out.slice(0, 1500)); }
   SAME.forEach(([name], i) => { if (!want[i]) return; const got = out.split('\n').find((x) => x.startsWith(`case ${i} `))?.trimEnd().slice(`case ${i} `.length); say(got === want[i], `the same in Node and Lean: ${name}${got === want[i] ? ` (${new Set(want[i].split(';')).size} different answers)` : `\n    Node ${want[i]}\n    Lean ${got}`}`); });
   for (const [name, body, why, more] of REFUSED) { try { translate(body, more); say(false, `refused: ${name}: it was translated`); } catch (e) { if (!(e instanceof Refused)) { say(false, `refused: ${name}: it crashed: ${e}`); continue; } say(why.test(e.message), `refused: ${name}: ${e.message.split('\n')[0]}`); } }
+  fs.writeFileSync(path.join(dir, 'a.ts'), 'const f = (k: bigint) => k + 1n;\nconst g = (k: bigint) => k + 2n;\nexport { g as f };'); let why = 'it was translated'; try { formulas(config); } catch (e: any) { why = e.message.split('\n')[0]; }
+  say(/something else/.test(why), `refused: a function that others get under this name: ${why}`);
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-console.log(bad ? `${bad} wrong` : `all ${SAME.length + REFUSED.length} as they should be`); process.exit(bad ? 1 : 0);
+console.log(bad ? `${bad} wrong` : `all ${SAME.length + REFUSED.length + 1} as they should be`); process.exit(bad ? 1 : 0);

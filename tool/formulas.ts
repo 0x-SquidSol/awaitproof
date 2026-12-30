@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
-import { changed, small, topNames, WORDS } from './names.ts';
+import { changed, exportedElse, small, topNames, WORDS } from './names.ts';
 
 type Config = {
   root: string; file: string; functions: string[]; namespace: string; out: string; imports: string[];
@@ -290,7 +290,7 @@ export function formulas(configPath: string, readSource: (file: string) => strin
   }
 
   const top = file.statements.flatMap((x): (ts.FunctionDeclaration | ts.VariableDeclaration)[] => (ts.isFunctionDeclaration(x) ? [x] : ts.isVariableStatement(x) ? [...x.declarationList.declarations] : []));
-  for (const name of config.functions) { const d = top.find((x) => x.name?.getText() === name) ?? stop(`no ${name} in ${config.file}`); fn(symbolOf(d.name!), d); }
+  for (const name of config.functions) { const d = top.find((x) => x.name?.getText() === name) ?? stop(`no ${name} in ${config.file}`); if (exportedElse(d.getSourceFile(), checker, name, symbolOf(d.name!))) stop(`other files get something else as ${name}`, d); fn(symbolOf(d.name!), d); }
   // a changed function would not be the one that was read
   const names = new Set([...fns.keys(), ...consts.keys()]);
   changed(files, checker, names, (n) => stop('this is changed after it is made', n));
@@ -303,5 +303,5 @@ if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {
   try {
     const { lean, report } = formulas(configPath), out = path.resolve(path.dirname(configPath), (JSON.parse(fs.readFileSync(configPath, 'utf8')) as Config).out);
     fs.writeFileSync(out, lean); console.log(report.join('\n'));
-  } catch (e) { if (!(e instanceof Refused)) throw e; console.error('REFUSED ' + e.message); process.exit(1); }
+  } catch (e) { fs.rmSync(path.resolve(path.dirname(configPath), JSON.parse(fs.readFileSync(configPath, 'utf8')).out), { force: true }); if (!(e instanceof Refused)) throw e; console.error('REFUSED ' + e.message); process.exit(1); } // an old translation must not stay and look like this one
 }

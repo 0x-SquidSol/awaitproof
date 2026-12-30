@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
-import { changed, onlyRead, small, topNames, WORDS } from './names.ts';
+import { changed, exportedElse, onlyRead, small, topNames, WORDS } from './names.ts';
 
 type Config = {
   root: string; files: string[]; wholeProgram: string[]; entry: { file: string; function: string }; namespace: string; out: string; import: string;
@@ -489,6 +489,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
   for (const f of [...made.keys(), ...pures.keys()]) if (f.declarations?.length !== 1) stop(`${f.name} is declared more than once, which is outside the subset`, f.declarations?.[0]);
   changed(ownFiles, checker, new Set([...made.keys(), ...pures.keys()]), (n) => stop('this is changed after it is made', n));
   for (const s of [...made.keys(), ...pures.keys()]) { const p = s.declarations?.[0]?.parent; if (p) read(p); }
+  if (exportedElse(entryFile, checker, config.entry.function, symbolOf(entryFn.name!)!)) stop(`other files get something else as ${config.entry.function}`, entryFn);
+  for (const f of config.files) walk(source(f), (n) => { if (ts.isParameter(n) && n.name.getText() === 'this') stop('a `this` parameter is outside the subset', n); });
   onlyRead(ownFiles, checker, new Set(objects.keys()), (n) => stop('this object could be changed here', n));
   defs.push(`/-- ${where(handler)}: one request, of any kind, from anyone -/\ndef request (o : Options) : P Unit := do\n  let _ ← (do\n      ${show(ir, 3)} : P Val)\n  .ret ()`);
 
@@ -532,5 +534,5 @@ if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {
   const configPath = path.resolve(process.argv[2]);
   try {
     const { lean, report } = translate(configPath), c: Config = JSON.parse(fs.readFileSync(configPath, 'utf8')); fs.writeFileSync(path.resolve(path.dirname(configPath), c.out), lean); console.log(report.join('\n'));
-  } catch (e) { if (!(e instanceof Refused)) throw e; console.error('REFUSED ' + e.message); process.exit(1); }
+  } catch (e) { fs.rmSync(path.resolve(path.dirname(configPath), JSON.parse(fs.readFileSync(configPath, 'utf8')).out), { force: true }); if (!(e instanceof Refused)) throw e; console.error('REFUSED ' + e.message); process.exit(1); } // an old translation must not stay and look like this one
 }

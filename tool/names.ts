@@ -20,6 +20,12 @@ export const topNames = (files: readonly ts.SourceFile[]): string[] => files.fla
 }));
 const bound = (n: ts.BindingName): string[] => (ts.isIdentifier(n) ? [n.text] : n.elements.flatMap((e) => (ts.isOmittedExpression(e) ? [] : bound(e.name))));
 
+/** Whether other files get something else than `s` when they ask this file for `name`, as with `export { g as f }`. */
+export function exportedElse(file: ts.SourceFile, checker: ts.TypeChecker, name: string, s: ts.Symbol): boolean {
+  const m = checker.getSymbolAtLocation(file), out = m && checker.getExportsOfModule(m).find((x) => x.name === name), of = out && out.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(out) : out;
+  return !!of && of !== s && (!of.declarations?.length || of.declarations[0] !== s.declarations?.[0]);
+}
+
 /** Calls `found` where one of these gets another value: a changed function would not be the one that was read. */
 export function changed(files: readonly ts.SourceFile[], checker: ts.TypeChecker, names: ReadonlySet<ts.Symbol>, found: (n: ts.Node) => void): void {
   const K = ts.SyntaxKind;
@@ -49,13 +55,21 @@ export function onlyRead(files: readonly ts.SourceFile[], checker: ts.TypeChecke
     if (ts.isDeleteExpression(p)) return true;
     return (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || ts.isSatisfiesExpression(p) || ts.isTypeAssertionExpression(p) || ts.isArrayLiteralExpression(p) || ts.isObjectLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || (ts.isPropertyAssignment(p) && p.initializer === n)) && target(p);
   };
+  const simple = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null;
+  // a field that is an object itself must not get out either: only what is in it, down to something that can't be changed, or an arrow function that is called, which has no `this`
+  const inside = (n: ts.Node): boolean => {
+    let at = n; for (let p = at.parent; (isField(p) && p.expression === at) || ts.isNonNullExpression(p); p = at.parent) at = p;
+    const t = checker.getTypeAtLocation(at); const d = ts.isPropertyAccessExpression(at) ? checker.getSymbolAtLocation(at.name)?.declarations : undefined;
+    if (ts.isCallExpression(at.parent) && at.parent.expression === at) return !!d?.length && d.every((x) => ts.isPropertyAssignment(x) && ts.isArrowFunction(x.initializer));
+    return (t.isUnion() ? t.types : [t]).every((x) => !!(x.flags & simple));
+  };
   const look = (n: ts.Node): void => {
     if (ts.isTypeNode(n) || ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) return;
     if (ts.isIdentifier(n)) {
       const s = ts.isShorthandPropertyAssignment(n.parent) ? checker.getShorthandAssignmentValueSymbol(n.parent) : checker.getSymbolAtLocation(n), of = s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
       if (of && objects.has(of) && !(ts.isVariableDeclaration(n.parent) && n.parent.name === n)) {
         const it = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, read = it.parent;
-        if (!(isField(read) && read.expression === it) || target(read)) found(n);
+        if (!(isField(read) && read.expression === it) || target(read) || !inside(it)) found(n);
       }
     }
     ts.forEachChild(n, look);
