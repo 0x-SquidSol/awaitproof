@@ -1,0 +1,14 @@
+name = "percolator-example"
+defaultTargets = ["PercolatorTs"]
+
+[[require]]
+name = "percolator-lean"
+git = "https://github.com/aeyakovenko/percolator-lean.git"
+rev = "a6c7e9d12f5b183a3a4e83139a90475af8ca1416"
+
+[[lean_lib]]
+name = "PercolatorTs"
+
+[[require]]
+name = "awaitproof"
+path = "../../lean"
