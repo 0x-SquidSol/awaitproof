@@ -1,0 +1,111 @@
+import PercolatorTs.TakeoverClaim
+import PercolatorTs.RefreshClaim
+import PercolatorTs.ClearClaim
+import PercolatorTs.KeeperJs
+
+/-!
+# The promises about `keeper.ts`, about the TypeScript itself
+
+As in `SourceClaim.lean`: the left side is the file, as Node runs it, and nobody has to trust the translation in `Generated.lean`.
+`KeeperFollows` says that the translation does what the file does. So all promises that are made with it are about the file, also
+those that aren't written down again here.
+
+What is left to trust is `lean/Awaitproof/Source.lean`, that `tool/source.ts` wrote down what stands in `keeper.ts` and in `wire.ts`,
+what `keeperImports` says about `@solana/web3.js`, and that everything the two files import can be loaded and leaves alone what
+JavaScript comes with. Each promise is about a call right after the file was loaded. `SourceKeepsNothing` is for the later calls.
+-/
+namespace PercolatorTs
+set_option autoImplicit false
+open Awaitproof Awaitproof.Source LeanSVM LeanSVM.Verify Percolator Percolator.Core.Audit Percolator.Core.Audit.Positions
+open Percolator.Core.Audit.TakeoverText (lacks)
+
+/-- `wire.ts` makes one key when it is loaded: that doesn't throw. -/
+def WireLoads (ofText : String → Option Pubkey) : Prop := (ofText "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA").isSome = true
+
+/-- `f(args)`, for an `f` that `keeper.ts` exports. -/
+def keeper (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (f : String) (args : List (V Pubkey)) : Out Pubkey :=
+  Keeper.source.call (keeperImports ofText toBase58) f args
+
+/-- **The translation does what the file does**: for every portfolio, all markets and every number. When one throws, so does the other.
+    A list that is sorted is the same too: with the sort that keeps equal elements in their places, as the standard asks. -/
+def KeeperFollows : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String), WireLoads ofText →
+    (∀ (l : PlacedLeg) (m : Rec.Market) (bps : Int),
+      keeper ofText toBase58 "marginNeeded" [legJs l, marketJs m, .big bps] = result (Keeper.marginNeeded l.toLeg m bps) .big) ∧
+    (∀ (m : Rec.Market) (gain : Int), keeper ofText toBase58 "payable" [marketJs m, .big gain] = result (Keeper.payable m gain) .big) ∧
+    (∀ (l : PlacedLeg) (m : Rec.Market),
+      keeper ofText toBase58 "contractsOf" [legJs l, marketJs m] = result (Keeper.contractsOf l.toLeg m) .big) ∧
+    ∀ markets : String → Option Rec.Market,
+      (∀ (P : ReadPortfolio) (ours : Option (String → Bool)),
+        keeper ofText toBase58 "isUpToDate" [portfolioJs P, marketsJs markets, oursJs ours] =
+          result (Keeper.isUpToDate toBase58 P.seen markets ours) .bool) ∧
+      (∀ (P : ReadPortfolio) (slot : Int),
+        SameList legJs PlacedLeg.toLeg P.legs (keeper ofText toBase58 "takeable" [portfolioJs P, marketsJs markets, .big slot])
+          (Keeper.takeable toBase58 Js.insertion P.seen markets slot)) ∧
+      (∀ P : ReadPortfolio,
+        SameList legJs PlacedLeg.toLeg P.legs (keeper ofText toBase58 "deadLegs" [portfolioJs P, marketsJs markets])
+          (Keeper.deadLegs toBase58 P.seen markets)) ∧
+      (∀ (portfolios : List ReadAt) (ours : Option (String → Bool)),
+        SameList atJs ReadAt.seen portfolios
+          (keeper ofText toBase58 "toRefresh" [.list (portfolios.map atJs), marketsJs markets, oursJs ours])
+          (Keeper.toRefresh toBase58 Js.insertion (portfolios.map ReadAt.seen) markets ours))
+
+/-- **The `isUpToDate` in the file says yes exactly when the portfolio is up to date** (`Positions.UpToDate`), and with a list of our
+    own markets, exactly when nothing is behind in these (`Behind`). It never throws. -/
+def SourceUpToDate : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (c : Chain) (pid dex p : Pubkey) (P : ReadPortfolio)
+    (markets : String → Option Rec.Market) (ours : Option (String → Bool)),
+    WireLoads ofText → Sane c pid dex → PortfolioOf c pid dex p → HasRead toBase58 c p P.seen markets →
+    ∃ answer, keeper ofText toBase58 "isUpToDate" [portfolioJs P, marketsJs markets, oursJs ours] = .ok (.bool answer) ∧
+      (answer = true ↔ ¬ Behind toBase58 c ours p)
+
+/-- **The `takeable` in the file lists exactly the positions that can be taken over**, each market once, and the one that lacks the
+    largest part of its margin first. It never throws. -/
+def SourceTakeable : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (c : Chain) (pid dex p : Pubkey) (P : ReadPortfolio)
+    (markets : String → Option Rec.Market),
+    WireLoads ofText → Sane c pid dex → PortfolioOf c pid dex p → HasRead toBase58 c p P.seen markets →
+    ∃ answer : List PlacedLeg,
+      keeper ofText toBase58 "takeable" [portfolioJs P, marketsJs markets, .big c.slot.toNat] = .ok (.list (answer.map legJs)) ∧
+      (∀ l, l ∈ answer ↔ l ∈ P.legs ∧ Takeable c p l.toLeg) ∧
+      (answer.map (·.market)).Nodup ∧
+      answer.Pairwise fun a b => lacks b.toLeg * a.cachedMm.toNat ≤ lacks a.toLeg * b.cachedMm.toNat
+
+/-- **The `deadLegs` in the file lists exactly the dead positions**, each market once. It never throws. -/
+def SourceDead : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (c : Chain) (pid dex p : Pubkey) (P : ReadPortfolio)
+    (markets : String → Option Rec.Market),
+    WireLoads ofText → Sane c pid dex → PortfolioOf c pid dex p → HasRead toBase58 c p P.seen markets →
+    ∃ answer : List PlacedLeg,
+      keeper ofText toBase58 "deadLegs" [portfolioJs P, marketsJs markets] = .ok (.list (answer.map legJs)) ∧
+      (∀ l, l ∈ answer ↔ l ∈ P.legs ∧ Dead c l.toLeg) ∧ (answer.map (·.market)).Nodup
+
+/-- **The `toRefresh` in the file lists exactly the portfolios that aren't up to date**, the largest losers first (as in
+    `RefreshMatches`). It never throws, and what it lists are elements of the list that it was given. -/
+def SourceRefresh : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (c : Chain) (pid dex : Pubkey) (portfolios : List ReadAt)
+    (markets : String → Option Rec.Market) (ours : Option (String → Bool)),
+    WireLoads ofText → Sane c pid dex → AllRead toBase58 c pid dex (portfolios.map ReadAt.seen) markets →
+    ∃ answer : List ReadAt,
+      keeper ofText toBase58 "toRefresh" [.list (portfolios.map atJs), marketsJs markets, oursJs ours] = .ok (.list (answer.map atJs)) ∧
+      (∀ x ∈ portfolios, x.key ∈ answer.map (·.key) ↔ Behind toBase58 c ours x.key) ∧ (∀ x ∈ answer, x ∈ portfolios) ∧
+      ((portfolios.map (·.key)).Nodup → (answer.map (·.key)).Nodup) ∧
+      answer.Pairwise fun a b => results c a.key ≤ results c b.key + 8
+
+/-- **From the bytes to the answer, with both files**: `readPortfolio` and `readMarket` in `records.ts` read the accounts, and what they
+    give goes to the `isUpToDate` in `keeper.ts`. It says yes exactly when the portfolio is up to date. That the map has each
+    market under the text of its key is the work of `chain.ts`, and is assumed. -/
+def SourceFromBytes : Prop :=
+  ∀ (make : ByteArray → Option Pubkey) (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (c : Chain) (pid dex p : Pubkey)
+    (markets : String → Option Rec.Market),
+    KeepsKeys make → WireLoads ofText → Sane c pid dex → PortfolioOf c pid dex p →
+    (∀ l ∈ positions c p, ∃ m, markets (toBase58 l.market) = some m ∧
+      Records.source.call (web3 make) "readMarket" [.bytes (c.acctOrEmpty l.market).data] = .ok (marketJs m)) →
+    ∃ (P : V Pubkey) (answer : Bool), Records.source.call (web3 make) "readPortfolio" [.bytes (c.acctOrEmpty p).data] = .ok P ∧
+      keeper ofText toBase58 "isUpToDate" [P, marketsJs markets, .undefined] = .ok (.bool answer) ∧ (answer = true ↔ UpToDate c p)
+
+/-- **There is nothing to remember from one call to the next**: all that is made at the top of the file are functions and numbers. -/
+def SourceKeepsNothing : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String), Keeper.source.keepsNothing (keeperImports ofText toBase58) = true
+
+end PercolatorTs

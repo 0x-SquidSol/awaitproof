@@ -4,7 +4,7 @@ import PercolatorTs.ClearProof
 import PercolatorTs.RefreshProof
 import PercolatorTs.ReadProof
 import PercolatorTs.SourceProof
-import PercolatorTs.KeeperLists
+import PercolatorTs.KeeperSourceProof
 open PercolatorTs
 #check (up_to_date_matches : UpToDateMatches)
 #check (ours_matches : OursMatches)
@@ -27,6 +27,13 @@ open PercolatorTs
 #check (source_reads_portfolio : SourceReadsPortfolio)
 #check (translation_follows : TranslationFollows)
 #check (source_changes_nothing : SourceChangesNothing)
+#check (keeper_follows : KeeperFollows)
+#check (source_up_to_date : SourceUpToDate)
+#check (source_takeable : SourceTakeable)
+#check (source_dead : SourceDead)
+#check (source_refresh : SourceRefresh)
+#check (source_from_bytes : SourceFromBytes)
+#check (source_keeps_nothing : SourceKeepsNothing)
 #print axioms up_to_date_matches
 #print axioms ours_matches
 #print axioms margin_matches
@@ -48,3 +55,10 @@ open PercolatorTs
 #print axioms source_reads_portfolio
 #print axioms translation_follows
 #print axioms source_changes_nothing
+#print axioms keeper_follows
+#print axioms source_up_to_date
+#print axioms source_takeable
+#print axioms source_dead
+#print axioms source_refresh
+#print axioms source_from_bytes
+#print axioms source_keeps_nothing
