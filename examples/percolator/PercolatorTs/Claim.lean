@@ -18,7 +18,7 @@ set_option autoImplicit false
 open LeanSVM LeanSVM.Verify Percolator Percolator.Core.Audit Percolator.Core.Audit.Positions
 
 /-- The keeper has read the accounts right, all at one moment: the portfolio `p` as `P`, and the market of each of its positions. A market is
-    looked up under the text of its key, and nothing is assumed about how `toBase58` writes a key. -/
+    looked up under the text of its key. Nothing else is assumed about `toBase58`: only that this finds the right market. -/
 structure HasRead (toBase58 : Pubkey → String) (c : Chain) (p : Pubkey) (P : Portfolio) (markets : String → Option Rec.Market) : Prop where
   header : P.toPortfolio = portfolioAt c p
   legs : P.legs = positions c p

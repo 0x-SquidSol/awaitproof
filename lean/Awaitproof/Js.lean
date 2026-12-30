@@ -57,8 +57,9 @@ theorem reduce_sum {f : Int → α → Option Int} {g : α → Nat} : ∀ {l : L
 /-! ### Sorting
 
 What `list.sort(cmp)` gives is up to the engine, unless `cmp` is consistent for the elements of the list. So a sort is
-something unknown here, that keeps what the standard promises (ECMA-262, `SortCompare`) and nothing else. Whoever wants
-to know the order has to prove first that `cmp` is consistent. -/
+something unknown here, and all that is known of it is this part of what the standard promises (ECMA-262, `SortCompare`).
+The standard also promises that equal elements keep their order, which is left out. Whoever wants to know the order has to
+prove first that `cmp` is consistent. -/
 
 /-- `cmp` puts these elements in an order, where some may be equal. -/
 structure Consistent (cmp : α → α → Int) (l : List α) : Prop where
