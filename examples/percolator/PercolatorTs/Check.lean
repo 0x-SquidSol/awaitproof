@@ -4,6 +4,7 @@ import PercolatorTs.ClearProof
 import PercolatorTs.RefreshProof
 import PercolatorTs.ReadProof
 import PercolatorTs.SourceProof
+import PercolatorTs.KeeperFollows
 open PercolatorTs
 #check (up_to_date_matches : UpToDateMatches)
 #check (ours_matches : OursMatches)
