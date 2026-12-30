@@ -8,3 +8,13 @@ structure PercolatorTs.Portfolio extends Percolator.Rec.Portfolio where
 structure PercolatorTs.At where
   key : LeanSVM.Verify.Pubkey
   value : PercolatorTs.Portfolio
+
+/-! What `src/next/records.ts` gives back. The keeper reads more of it than it uses: `place` is for closing by hand. -/
+
+/-- A position, and its place in the portfolio (0 to 7). -/
+structure PercolatorTs.PlacedLeg extends Percolator.Rec.Leg where
+  place : Nat
+
+/-- A portfolio, with the places that are taken. -/
+structure PercolatorTs.ReadPortfolio extends Percolator.Rec.Portfolio where
+  legs : List PercolatorTs.PlacedLeg

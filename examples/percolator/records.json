@@ -1,0 +1,16 @@
+{
+  "root": "source",
+  "file": "src/next/records.ts",
+  "functions": {
+    "readMarket": { "gives": "Percolator.Rec.Market" },
+    "readPortfolio": { "gives": "PercolatorTs.ReadPortfolio", "lists": { "legs": "PercolatorTs.PlacedLeg" } }
+  },
+  "namespace": "Records",
+  "out": "PercolatorTs/GeneratedRecords.lean",
+  "imports": ["PercolatorTs.Portfolio"],
+  "made": { "class": "PublicKey", "lean": "LeanSVM.Verify.Pubkey" },
+  "from": "percolator-cli at 5a4afcd5a6e47d8caf303e1f781306943dab4779 (Apache-2.0)",
+  "modules": {
+    "@solana/web3.js": "web3.d.ts"
+  }
+}
