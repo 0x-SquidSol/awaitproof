@@ -20,7 +20,7 @@ include text
 
 include limit in
 theorem isUpToDate_follows (n : Nat) (p : ReadPortfolio) (ours : Option (String → Bool)) (k : V Pubkey → Out Pubkey) :
-    inKeeper w (n + 100) Keeper.top.isUpToDate [portfolioJs p, marketsJs markets, oursJs ours] k =
+    inKeeper w (n + 200) Keeper.top.isUpToDate [portfolioJs p, marketsJs markets, oursJs ours] k =
       orThrow (Keeper.isUpToDate toBase58 p.seen markets ours) fun r => k (.bool r) := by
   cases ours
   all_goals
@@ -34,7 +34,7 @@ theorem isUpToDate_follows (n : Nat) (p : ReadPortfolio) (ours : Option (String 
       agree [] keeping []
 
 theorem unsettled_follows (n : Nat) (p : ReadPortfolio) (k : V Pubkey → Out Pubkey) :
-    inKeeper w (n + 100) Keeper.top.unsettled [portfolioJs p, marketsJs markets] k =
+    inKeeper w (n + 200) Keeper.top.unsettled [portfolioJs p, marketsJs markets] k =
       orThrow (Keeper.unsettled toBase58 p.seen markets) fun r => k (.big r) := by
   agree [] keeping []
   refine reduce_agrees (P := fun o x => o = orThrow x fun r => k (.big r)) (pr := PlacedLeg.toLeg) (out := .big) rfl ?_ ?_ _ _ _
@@ -51,7 +51,7 @@ theorem SameList.gives {α β : Type} {js : α → V Pubkey} {pr : α → β} {x
     SameList js pr xs (.ok (.list (ys.map js))) (some (ys.map pr)) := ⟨some ys, rfl, rfl, by simpa using h⟩
 
 theorem deadLegs_follows (n : Nat) (p : ReadPortfolio) :
-    SameList legJs PlacedLeg.toLeg p.legs (inKeeper w (n + 100) Keeper.top.deadLegs [portfolioJs p, marketsJs markets] .ok)
+    SameList legJs PlacedLeg.toLeg p.legs (inKeeper w (n + 200) Keeper.top.deadLegs [portfolioJs p, marketsJs markets] .ok)
       (Keeper.deadLegs toBase58 p.seen markets) := by
   ahead [] keeping []
   refine filter_agrees (pr := PlacedLeg.toLeg) (P := SameList legJs PlacedLeg.toLeg p.legs) SameList.throws ?_ _ ?_ _
@@ -63,7 +63,7 @@ theorem deadLegs_follows (n : Nat) (p : ReadPortfolio) :
     exact SameList.gives fun y hy => (member y hy).1
 
 theorem takeable_follows (n : Nat) (p : ReadPortfolio) (slot : Int) :
-    SameList legJs PlacedLeg.toLeg p.legs (inKeeper w (n + 100) Keeper.top.takeable [portfolioJs p, marketsJs markets, .big slot] .ok)
+    SameList legJs PlacedLeg.toLeg p.legs (inKeeper w (n + 200) Keeper.top.takeable [portfolioJs p, marketsJs markets, .big slot] .ok)
       (Keeper.takeable toBase58 Js.insertion p.seen markets slot) := by
   ahead [] keeping []
   refine reduce_agrees (P := SameList legJs PlacedLeg.toLeg p.legs) (pr := PlacedLeg.toLeg) (out := .big) SameList.throws ?_ ?_ _ _ _
@@ -94,14 +94,13 @@ theorem takeable_follows (n : Nat) (p : ReadPortfolio) (slot : Int) :
           have kept := (member y hy).2
           by_cases c : (y.lockedMm.toNat : Int) < y.cachedMm.toNat
           · exact UInt64.lt_iff_toNat_lt.mpr (by omega)
-          · simp only [c, and_false, ite_false, Option.bind_eq_bind] at kept
-            have never : ∀ x : Option Bool, (x.bind fun _ => (some false).bind fun b => some b) ≠ some true := fun x => by cases x <;> simp
-            split at kept
-            all_goals
-              have ⟨_, _, kept⟩ := Option.bind_eq_some_iff.mp kept
-              split at kept
-              · exact absurd kept (never _)
-              · cases kept
+          · -- without that test the filter never says yes, in whichever order it asks the others
+            exfalso; revert kept
+            simp only [c, and_false, ite_false, Option.bind_eq_bind]
+            repeat' first
+              | (intro kept; cases kept; done)
+              | split
+              | (intro kept; have ⟨_, _, kept⟩ := Option.bind_eq_some_iff.mp kept; revert kept)
         have := compare_consistent short
         have same : ∀ cmp : Rec.Leg → Rec.Leg → Int, (∀ a b, cmp a b = compare a b) → Awaitproof.Js.Consistent cmp (ys.map PlacedLeg.toLeg) :=
           fun cmp h => by rw [show cmp = compare from funext fun a => funext (h a)]; exact this
@@ -112,7 +111,7 @@ theorem takeable_follows (n : Nat) (p : ReadPortfolio) (slot : Int) :
 
 include limit in
 theorem toRefresh_follows (n : Nat) (ps : List ReadAt) (ours : Option (String → Bool)) :
-    SameList atJs ReadAt.seen ps (inKeeper w (n + 160) Keeper.top.toRefresh [.list (ps.map atJs), marketsJs markets, oursJs ours] .ok)
+    SameList atJs ReadAt.seen ps (inKeeper w (n + 400) Keeper.top.toRefresh [.list (ps.map atJs), marketsJs markets, oursJs ours] .ok)
       (Keeper.toRefresh toBase58 Js.insertion (ps.map ReadAt.seen) markets ours) := by
   have upToDate := fun n (p : ReadAt) => isUpToDate_follows w (toBase58 := toBase58) (markets := markets) (text := text) (limit := limit) n p.value ours
   cases ours

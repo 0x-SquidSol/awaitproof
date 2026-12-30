@@ -39,13 +39,13 @@ theorem keeper_follows : KeeperFollows := by
   have limit := limit_is toBase58 loads
   have text := text_is ofText toBase58
   refine ⟨fun l m bps => ?_, fun m gain => ?_, fun l m => ?_, fun markets => ⟨fun P ours => ?_, fun P slot => ?_, fun P => ?_, fun ps ours => ?_⟩⟩
-  · exact (called _ _ _ rfl rfl).trans ((marginNeeded_follows _ 960 l m bps .ok).trans (ok_or_throws ..))
-  · exact (called _ _ _ rfl rfl).trans ((payable_follows _ 960 m gain .ok limit).trans (ok_or_throws ..))
-  · exact (called _ _ _ rfl rfl).trans ((contractsOf_follows _ 960 l m .ok).trans (ok_or_throws ..))
-  · exact (called _ _ _ rfl rfl).trans ((isUpToDate_follows _ toBase58 markets text limit 900 P ours .ok).trans (ok_or_throws ..))
-  · rw [called _ _ _ rfl rfl]; exact takeable_follows _ toBase58 markets text 900 P slot
-  · rw [called _ _ _ rfl rfl]; exact deadLegs_follows _ toBase58 markets text 900 P
-  · rw [called _ _ _ rfl rfl]; exact toRefresh_follows _ toBase58 markets text limit 840 ps ours
+  · exact (called _ _ _ rfl rfl).trans ((marginNeeded_follows _ 900 l m bps .ok).trans (ok_or_throws ..))
+  · exact (called _ _ _ rfl rfl).trans ((payable_follows _ 900 m gain .ok limit).trans (ok_or_throws ..))
+  · exact (called _ _ _ rfl rfl).trans ((contractsOf_follows _ 900 l m .ok).trans (ok_or_throws ..))
+  · exact (called _ _ _ rfl rfl).trans ((isUpToDate_follows _ toBase58 markets text limit 800 P ours .ok).trans (ok_or_throws ..))
+  · rw [called _ _ _ rfl rfl]; exact takeable_follows _ toBase58 markets text 800 P slot
+  · rw [called _ _ _ rfl rfl]; exact deadLegs_follows _ toBase58 markets text 800 P
+  · rw [called _ _ _ rfl rfl]; exact toRefresh_follows _ toBase58 markets text limit 600 ps ours
 
 theorem source_keeps_nothing : SourceKeepsNothing := fun _ _ => rfl
 

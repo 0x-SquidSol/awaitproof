@@ -5,7 +5,8 @@ import Awaitproof.Agree
 /-!
 # The functions of `keeper.ts` that go through no list
 
-For each: whoever calls it in the source gets what the translation gives. `n + 40` is how many steps may be left: at least 40.
+For each: whoever calls it in the source gets what the translation gives. `n + 100` is how many steps may be left: at least 100. They
+need fewer, so that there is room for a change.
 -/
 namespace PercolatorTs
 set_option autoImplicit false
@@ -20,27 +21,27 @@ abbrev inKeeper (world : World Pubkey) (n : Nat) (f : V Pubkey) (args : List (V 
 section
 variable (w : World Pubkey) (n : Nat) (l : PlacedLeg) (m : Rec.Market) (a b : Int) (k : V Pubkey → Out Pubkey)
 
-theorem divUp_follows : inKeeper w (n + 20) Keeper.top.divUp [.big a, .big b] k = orThrow (Keeper.divUp a b) fun r => k (.big r) := by
+theorem divUp_follows : inKeeper w (n + 40) Keeper.top.divUp [.big a, .big b] k = orThrow (Keeper.divUp a b) fun r => k (.big r) := by
   agree [] keeping []
-theorem max_follows : inKeeper w (n + 20) Keeper.top.max [.big a, .big b] k = k (.big (Keeper.max a b)) := by agree [] keeping []
-theorem min_follows : inKeeper w (n + 20) Keeper.top.min [.big a, .big b] k = k (.big (Keeper.min a b)) := by agree [] keeping []
+theorem max_follows : inKeeper w (n + 40) Keeper.top.max [.big a, .big b] k = k (.big (Keeper.max a b)) := by agree [] keeping []
+theorem min_follows : inKeeper w (n + 40) Keeper.top.min [.big a, .big b] k = k (.big (Keeper.min a b)) := by agree [] keeping []
 
-theorem isYoung_follows : inKeeper w (n + 20) Keeper.top.isYoung [marketJs m, .big a] k = k (.bool (Keeper.isYoung m a)) := by
+theorem isYoung_follows : inKeeper w (n + 40) Keeper.top.isYoung [marketJs m, .big a] k = k (.bool (Keeper.isYoung m a)) := by
   agree [] keeping []
-theorem indexOf_follows : inKeeper w (n + 20) Keeper.top.indexOf [legJs l, marketJs m] k = k (.big (Keeper.indexOf l.toLeg m)) := by
+theorem indexOf_follows : inKeeper w (n + 40) Keeper.top.indexOf [legJs l, marketJs m] k = k (.big (Keeper.indexOf l.toLeg m)) := by
   agree [] keeping []
 theorem contractsOf_follows :
-    inKeeper w (n + 40) Keeper.top.contractsOf [legJs l, marketJs m] k = orThrow (Keeper.contractsOf l.toLeg m) fun r => k (.big r) := by
+    inKeeper w (n + 100) Keeper.top.contractsOf [legJs l, marketJs m] k = orThrow (Keeper.contractsOf l.toLeg m) fun r => k (.big r) := by
   agree [] keeping []
-theorem marginNeeded_follows : inKeeper w (n + 40) Keeper.top.marginNeeded [legJs l, marketJs m, .big a] k =
+theorem marginNeeded_follows : inKeeper w (n + 100) Keeper.top.marginNeeded [legJs l, marketJs m, .big a] k =
     orThrow (Keeper.marginNeeded l.toLeg m a) fun r => k (.big r) := by
   agree [divUp_follows w, max_follows w] keeping [Keeper.divUp, Keeper.max]
 theorem payable_follows (limit : w.value "./wire.js" "U64_MAX" = some (.big Keeper.U64_MAX)) :
-    inKeeper w (n + 40) Keeper.top.payable [marketJs m, .big a] k = orThrow (Keeper.payable m a) fun r => k (.big r) := by
+    inKeeper w (n + 100) Keeper.top.payable [marketJs m, .big a] k = orThrow (Keeper.payable m a) fun r => k (.big r) := by
   agree [min_follows w, max_follows w] keeping [Keeper.min, Keeper.max, Keeper.U64_MAX]
 theorem marketOf_follows (toBase58 : Pubkey → String) (markets : String → Option Rec.Market)
     (text : ∀ key, w.method key "toBase58" [] = some (some (.str (toBase58 key)))) :
-    inKeeper w (n + 40) Keeper.top.marketOf [marketsJs markets, legJs l] k = orThrow (Keeper.marketOf toBase58 markets l.toLeg) fun m => k (marketJs m) := by
+    inKeeper w (n + 100) Keeper.top.marketOf [marketsJs markets, legJs l] k = orThrow (Keeper.marketOf toBase58 markets l.toLeg) fun m => k (marketJs m) := by
   have := text l.market
   agree [] keeping []
 end
