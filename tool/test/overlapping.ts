@@ -8,6 +8,7 @@ import path from 'node:path';
 import { Refused, translate } from '../overlapping.ts';
 
 const lean = path.join(import.meta.dirname, '../../lean'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awaitproof-')), config = path.join(dir, 'c.json');
+execFileSync('lake', ['build'], { cwd: lean, stdio: 'ignore' }); // what the tests import
 fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ES2022', moduleResolution: 'bundler', strict: true, noEmit: true, types: [] } }));
 fs.writeFileSync(config, JSON.stringify({ root: '.', files: ['a.ts', 'b.ts'], wholeProgram: ['.'], entry: { file: 'a.ts', function: 'make' }, namespace: 'T', out: 'x.lean', import: 'Awaitproof', types: {}, options: { o: [] }, effects: { 'o.store.add': 'add' }, guarded: {}, owner: [], paid: {}, runsOnce: {}, known: {}, quiet: [] }));
 // `top` stands at the top of a.ts, `inside` in `make`, `call` in what `make` gives back

@@ -10,6 +10,7 @@ import { Refused } from '../formulas.ts';
 import { records } from '../records.ts';
 
 const lean = path.join(import.meta.dirname, '../../lean'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awaitproof-')), config = path.join(dir, 'c.json');
+execFileSync('lake', ['build'], { cwd: lean, stdio: 'ignore' }); // what the tests import
 // `Key` is made from two bytes, and throws when there aren't two
 fs.writeFileSync(path.join(dir, 'k.ts'), 'export class Key { b: Buffer; constructor(b: Buffer) { if (b.length !== 2) throw new Error(); this.b = b; } }\nexport const nasty = (x: any): any => { for (const k of Object.keys(x)) x[k] = ["u8", 1]; };\n');
 const translate = (text: string, as: string, gives = 'R', lists = {}) => {

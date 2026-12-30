@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { formulas, Refused } from '../formulas.ts';
 
 const lean = path.join(import.meta.dirname, '../../lean'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awaitproof-')), config = path.join(dir, 'c.json');
+execFileSync('lake', ['build'], { cwd: lean, stdio: 'ignore' }); // what the tests import
 fs.writeFileSync(config, JSON.stringify({ root: '.', file: 'a.ts', functions: ['f'], namespace: 'T', out: 'a.lean', imports: [], records: {}, from: 'a test' }));
 // `top` stands before the function, `other` is another file
 type More = { top?: string; other?: string; types?: string }; // `types`: what the translator sees of the other file
