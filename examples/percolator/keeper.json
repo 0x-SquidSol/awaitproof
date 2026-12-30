@@ -1,14 +1,15 @@
 {
   "root": "source",
   "file": "src/next/keeper.ts",
-  "functions": ["marginNeeded", "payable", "isUpToDate", "contractsOf", "takeable"],
+  "functions": ["marginNeeded", "payable", "isUpToDate", "contractsOf", "takeable", "deadLegs", "toRefresh"],
   "namespace": "Keeper",
   "out": "PercolatorTs/Generated.lean",
   "imports": ["PercolatorTs.Portfolio"],
   "records": {
     "Leg": "Percolator.Rec.Leg",
     "Market": "Percolator.Rec.Market",
-    "Portfolio": "PercolatorTs.Portfolio"
+    "Portfolio": "PercolatorTs.Portfolio",
+    "At<Portfolio>": "PercolatorTs.At"
   },
   "from": "percolator-cli at 5a4afcd5a6e47d8caf303e1f781306943dab4779 (Apache-2.0)",
   "opaque": {

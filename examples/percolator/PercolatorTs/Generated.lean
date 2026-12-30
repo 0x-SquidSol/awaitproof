@@ -155,4 +155,41 @@ def takeable (toBase58 : LeanSVM.Verify.Pubkey → String) (engine : Js.Engine) 
       (if (x > y) then (-(1 : Int)) else (if (x < y) then (1 : Int) else (0 : Int)))) v₃₃
   some v₃₅
 
+/-- src/next/keeper.ts:157 -/
+def deadLegs (toBase58 : LeanSVM.Verify.Pubkey → String) (p : PercolatorTs.Portfolio) (markets : (String → Option Percolator.Rec.Market)) : Option (List Percolator.Rec.Leg) := do
+  let v₃₉ ← Js.filter (fun l => do
+      let v₃₆ ← (marketOf toBase58 markets l)
+      let m := v₃₆
+      let v₃₈ : Bool ← if (((l.side.toNat : Int) ≠ FLAT) ∧ ((m.status.toNat : Int) = ACTIVE)) then (do
+          let v₃₇ ← (contractsOf l m)
+          some (decide (v₃₇ = (0 : Int)))) else (some false)
+      some v₃₈) p.legs
+  some v₃₉
+
+/-- src/next/keeper.ts:70 -/
+def unsettled (toBase58 : LeanSVM.Verify.Pubkey → String) (p : PercolatorTs.Portfolio) (markets : (String → Option Percolator.Rec.Market)) : Option Int := do
+  let v₄₅ ← Js.reduce (fun sum l => do
+      let v₄₂ ← (marketOf toBase58 markets l)
+      let m := v₄₂
+      let v₄₄ : Int ← if ((l.side.toNat : Int) = FLAT) then (some sum) else (do
+          let v₄₃ ← Big.div ((l.rawBasis.toNat : Int) * ((indexOf l m) - (l.entryK.toNat : Int))) (COIN * BPS)
+          some (sum + v₄₃))
+      some v₄₄) (0 : Int) p.legs
+  some v₄₅
+
+/-- src/next/keeper.ts:79 -/
+def toRefresh (toBase58 : LeanSVM.Verify.Pubkey → String) (engine : Js.Engine) (portfolios : (List PercolatorTs.At)) (markets : (String → Option Percolator.Rec.Market)) (ours : (Option (String → Bool))) : Option (List PercolatorTs.At) := do
+  let v₄₁ ← Js.filter (fun p => do
+      let v₄₀ ← (isUpToDate toBase58 p.value markets ours)
+      some (decide (¬ (v₄₀ = true)))) portfolios
+  let v₄₇ ← Js.map (fun p => do
+      let v₄₆ ← (unsettled toBase58 p.value markets)
+      some (p, v₄₆)) v₄₁
+  let v₄₈ := engine.sort (fun a b =>
+      (if (a.2 < b.2) then (-(1 : Int)) else (if (a.2 > b.2) then (1 : Int) else (0 : Int)))) v₄₇
+  let v₅₀ ← Js.map (fun v₄₉ => do
+      let p := v₄₉.1
+      some p) v₄₈
+  some v₅₀
+
 end Keeper
