@@ -1,0 +1,93 @@
+// What `tool/formulas.ts` makes of lists, of functions inside functions, and of names: small files, run in Node and in Lean, that have
+// to agree, and files that it has to refuse.
+//   node tool/test/formulas.ts
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { formulas, Refused } from '../formulas.ts';
+
+const lean = path.join(import.meta.dirname, '../../lean'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awaitproof-')), config = path.join(dir, 'c.json');
+fs.writeFileSync(config, JSON.stringify({ root: '.', file: 'a.ts', functions: ['f'], namespace: 'T', out: 'a.lean', imports: [], records: {}, from: 'a test' }));
+// `top` stands before the function, `other` is another file
+type More = { top?: string; other?: string; types?: string }; // `types`: what the translator sees of the other file
+const translate = (body: string, { top = '', other = 'export {};', types }: More = {}, as = 'a.ts') => {
+  const text = `${top}\nexport function f(l: bigint[], k: bigint) {\n${body}\n}\n`; fs.rmSync(path.join(dir, 'b.d.ts'), { force: true }); fs.rmSync(path.join(dir, 'b.ts'), { force: true }); fs.writeFileSync(path.join(dir, types ? 'b.d.ts' : 'b.ts'), types ?? other); fs.writeFileSync(path.join(dir, 'a.ts'), types ? text.replace('./b.ts', './b.js') : text);
+  const made = formulas(config).lean; if (as !== 'a.ts') { fs.writeFileSync(path.join(dir, `b-${as}`), other); fs.writeFileSync(path.join(dir, as), text.replace("'./b.ts'", `'./b-${as}'`)); } return made;
+};
+
+// [name, the function, what kind of thing it gives back]
+const SAME: [string, string, 'list' | 'big' | 'bool', More?][] = [
+  ['filter keeps the order', 'return l.filter((x) => x > k);', 'list'],
+  ['filter throws', 'return l.filter((x) => k / x > 0n);', 'list'],
+  ['every stops at the first that is false', 'return l.every((x) => x < k && k / x > 0n);', 'bool'],
+  ['reduce goes from the first to the last', 'return l.reduce((a, x) => a * 3n - x, k);', 'big'],
+  ['reduce throws', 'return l.reduce((a, x) => a / x, k);', 'big'],
+  ['sort, up', 'return l.filter((x) => x !== k).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));', 'list'],
+  ['sort, down', 'return l.filter((x) => x !== k).sort((a, b) => { const [x, y] = [b, a]; return x > y ? 1 : x < y ? -1 : 0; });', 'list'],
+  ['sort keeps equal ones in order', 'return l.filter((x) => x !== 0n).sort((a, b) => 0);', 'list'],
+  ['a function inside', 'const far = (x: bigint) => x * x > k;\n  return l.filter((x) => !far(x));', 'list'],
+  ['a function inside that throws', 'const part = (x: bigint) => k / x;\n  return l.reduce((a, x) => (x > 2n ? a + part(x) : a), 0n);', 'big'],
+  ['a function inside that throws, never called', 'const part = (x: bigint) => 1n / 0n;\n  return l.every((x) => x === x || part(x) > 0n);', 'bool'],
+  ['a name inside hides one outside', 'const x = k + 1n;\n  return l.reduce((k, l) => k + l * x, x);', 'big'],
+  // names that the translation uses itself, or that mean something else in Lean
+  ['v1', 'const v1 = k; const q = k / 2n;\n  return v1 * 100n + q;', 'big'],
+  ['v1 at the top', 'const q = k / 2n;\n  return v1 * 100n + q;', 'big', { top: 'const v1 = 7n;' }],
+  ['v2 in a function inside', 'return l.reduce((v2, v1) => v2 + v1 / 2n + v2 / 3n, k);', 'big'],
+  ['decide', 'const decide = (x: boolean) => !x;\n  return decide(k > 0n);', 'bool'],
+  ['decide at the top', 'const a = decide(k > 0n), b = k > 1n;\n  return a && b || !a && !b;', 'bool', { top: 'const decide = (x: boolean) => !x;' }],
+  ['some at the top', 'return some(k) / 2n;', 'big', { top: 'const some = (x: bigint) => x + 1n;' }],
+  ['none at the top', 'const none = k > 3n;\n  return l.every((x) => none || x / k > 0n);', 'bool'],
+  ['Int, Js and Big', 'const Int = k + 1n, Js = Int * 2n, Big = Js + Int;\n  return l.reduce((a, x) => a + x / Int + Js, Big);', 'big'],
+  ['engine', 'const engine = k;\n  return l.filter((x) => x > engine).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));', 'list'],
+  ['words of Lean', 'const theorem = k, def = theorem + 1n, fun = def * 2n, at = fun - 3n;\n  return at + def;', 'big'],
+  ['a name with a sign', 'const $a = k, a_ = 2n, a$ = 3n;\n  return $a * 100n + a_ * 10n + a$;', 'big'],
+  ['an imported function under another name', 'const g = (x: bigint) => x + 1n;\n  return h(k) * 100n + g(k);', 'big', { top: "import { g as h } from './b.ts';", other: 'export const g = (x: bigint) => x * 2n;' }],
+  ['an imported number under another name', 'return k * 100n + big;', 'big', { top: "import { k as big } from './b.ts';", other: 'export const k = 7n;' }],
+  ['a number from a file with types only', 'return k * 100n + big;', 'big', { top: "import { k as big } from './b.ts';", other: 'export const k = 7n;', types: 'export declare const k = 7n;' }],
+  ['a function below with the name of a local', 'const later = k * 2n;\n  return later + two(k);', 'big', { top: 'const two = (x: bigint) => later(x) + 1n;\nfunction later(x: bigint) { return x * 5n; }' }],
+];
+const REFUSED: [string, string, RegExp, More?][] = [
+  ['sort of a list that somebody else has', 'return l.sort((a, b) => (a < b ? -1 : 1));', /only stand right behind/],
+  ['sort of a named list', 'const m = l.filter((x) => x > k);\n  const n = m.sort((a, b) => (a < b ? -1 : 1));\n  return m;', /only stand right behind/],
+  ['sort without a comparison', 'return l.filter((x) => x > k).sort();', /outside the subset/],
+  ['a comparison that can throw', 'return l.filter((x) => x > k).sort((a, b) => (a / b > 1n ? 1 : -1));', /never throw/],
+  ['reduce without a start', 'return l.reduce((a, x) => a + x);', /value to start with/],
+  ['filter by a number', 'return l.filter((x) => x);', /true or false/],
+  ['filter that looks at the place', 'return l.filter((x, i) => i > 1);', /outside the subset/],
+  ['an async test', 'return l.filter(async (x) => x > k);', /outside the subset/],
+  ['another method', 'return l.map((x) => x + k);', /outside the subset/],
+  ['a function as a value', 'const g = (x: bigint) => x > k;\n  return l.filter(g);', /outside the subset/],
+  ['a function that is given back', 'const g = (x: bigint) => x > k;\n  return g;', /only be called/],
+  ['a function that changes', 'let g = (x: bigint) => x > k;\n  return l.filter((x) => g(x));', /only `const`/],
+  ['a function that calls itself', 'const g = (x: bigint): bigint => (x > 0n ? g(x - 1n) : 0n);\n  return g(k);', /outside the subset/],
+  ['a function that is replaced', 'return g(k);', /changed after it is made/, { top: 'export function g(x: bigint) { return x; }\ng = (x: bigint) => x + 1n;' }],
+  ['a function that is replaced in a list', 'return g(k);', /changed after it is made/, { top: 'export function g(x: bigint) { return x; }\n[g] = [(x: bigint) => x + 1n];' }],
+  ['a function that is replaced in an object', 'return g(k);', /changed after it is made/, { top: 'export function g(x: bigint) { return x; }\n({ a: g } = { a: (x: bigint) => x + 1n });' }],
+  ['a function that is replaced, in brackets', 'return g(k);', /changed after it is made/, { top: 'export function g(x: bigint) { return x; }\n(g) = (x: bigint) => x + 1n;' }],
+  ['a function that is replaced by a loop', 'return g(k);', /changed after it is made/, { top: 'export function g(x: bigint) { return x; }\nfor (g of [(x: bigint) => x + 1n]);' }],
+  ['a function that is replaced where it comes from', 'return g(k);', /changed after it is made/, { top: "import { g } from './b.ts';", other: 'export function g(x: bigint) { return x; }\ng = (x: bigint) => x + 1n;' }],
+  ['a function that is there twice', 'return g(k);', /outside the subset/, { top: 'function g(x: bigint) { return x; }\nfunction g(x: bigint) { return x + 1n; }' }],
+  ['too many arguments', 'return g(k, k);', /more arguments/, { top: 'const g = (x: bigint) => x;' }],
+  ['a list that is changed', 'const m = l.filter((x) => x > k);\n  m.push(k);\n  return m;', /outside the subset/],
+];
+
+let bad = 0; const say = (ok: boolean, what: string) => { if (!ok) bad++; console.log(`${ok ? 'ok ' : 'BAD'} ${what}`); };
+const lists = [[], [1n], [3n, 1n, 2n], [0n, 5n], [5n, 0n, 7n], [2n, 2n, 1n], [-3n, 4n, -1n, 4n, 9n], [6n, 5n, 4n, 3n, 2n, 1n]], ks = [0n, 1n, 4n, -7n, 100n], inputs = lists.flatMap((l) => ks.map((k) => ({ l, k })));
+try {
+  const parts: string[] = [], show = (kind: string) => (kind === 'list' ? '(fun x => ",".intercalate (x.map toString))' : 'toString'), want: string[] = [];
+  for (const [i, [name, body, kind, more]] of SAME.entries()) {
+    let t = { lean: '' }; try { t = { lean: translate(body, more, `a${i}.ts`) }; } catch (e) { if (!(e instanceof Refused)) throw e; want.push(''); say(false, `${name}: it was refused: ${e.message.split('\n')[0]}`); continue; }
+    const js = await import(pathToFileURL(path.join(dir, `a${i}.ts`)).href);
+    want.push(inputs.map(({ l, k }) => { try { return String(js.f([...l], k)); } catch { return 'throws'; } }).join(';'));
+    const throws = / : Option .* := do$/m.test(t.lean.split('\n').find((x) => x.startsWith('def f '))!), engine = t.lean.includes('(engine : Js.Engine)') ? ' Js.insertion' : '';
+    const call = `T${i}.f${engine} l k`, answer = throws ? `(match ${call} with | some x => ${show(kind)} x | none => "throws")` : `(${show(kind)} (${call}))`;
+    parts.push(t.lean.replace(/^import .*$/gm, '').replace(/^(namespace|end) T$/gm, `$1 T${i}`) + `\n#eval IO.println ("case ${i} " ++ ";".intercalate (inputs.map fun (l, k) => ${answer}))`);
+  }
+  const at = path.join(dir, 'All.lean'); fs.writeFileSync(at, `import Awaitproof\nopen Awaitproof\ndef inputs : List (List Int × Int) := [${inputs.map(({ l, k }) => `([${l}], ${k})`).join(', ')}]\n` + parts.join('\n'));
+  let out = ''; try { out = execFileSync('lake', ['env', 'lean', at], { cwd: lean, encoding: 'utf8' }); } catch (e: any) { out = e.stdout; console.log(out.slice(0, 1500)); }
+  SAME.forEach(([name], i) => { if (!want[i]) return; const got = out.split('\n').find((x) => x.startsWith(`case ${i} `))?.trimEnd().slice(`case ${i} `.length); say(got === want[i], `the same in Node and Lean: ${name}${got === want[i] ? ` (${new Set(want[i].split(';')).size} different answers)` : `\n    Node ${want[i]}\n    Lean ${got}`}`); });
+  for (const [name, body, why, more] of REFUSED) { try { translate(body, more); say(false, `refused: ${name}: it was translated`); } catch (e) { if (!(e instanceof Refused)) { say(false, `refused: ${name}: it crashed: ${e}`); continue; } say(why.test(e.message), `refused: ${name}: ${e.message.split('\n')[0]}`); } }
+} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+console.log(bad ? `${bad} wrong` : `all ${SAME.length + REFUSED.length} as they should be`); process.exit(bad ? 1 : 0);

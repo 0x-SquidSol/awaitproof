@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
+import { changed, small, topNames, WORDS } from './names.ts';
 
 type Config = {
   root: string; file: string; functions: string[]; namespace: string; out: string; imports: string[];
@@ -63,16 +64,20 @@ export function formulas(configPath: string, readSource: (file: string) => strin
   const same = (a: Ty, b: Ty) => JSON.stringify(a) === JSON.stringify(b);
 
   const defs: string[] = [], consts = new Map<ts.Symbol, { s: string; ty: Ty }>(), fns = new Map<ts.Symbol, Fn>(), busy = new Set<ts.Symbol>(), used = new Set<string>();
-  const claim = (name: string, n: ts.Node) => { if (used.has(name)) stop(`two things are called ${name}`, n); used.add(name); return name; };
+  const reserved = new Set([...WORDS, config.namespace, ...[...Object.values(config.records), ...Object.values(config.opaque ?? {}).map((o) => o.lean)].flatMap((x) => x.match(/[A-Za-z_]\w*/g) ?? [])]);
+  const safe = (text: string) => (reserved.has(text) || /[^A-Za-z0-9_]/.test(text) || /^_+$/.test(text) ? text.replace(/[^A-Za-z0-9_]/g, '_') + '_' : text);
+  const files = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f));
+  // What has a name at the top of any file: nothing inside a function gets the same name, so it can't hide it.
+  const above = new Set(['engine', ...Object.values(config.opaque ?? {}).flatMap((o) => Object.keys(o.methods)), ...topNames(files)].map(safe));
+  const claim = (text: string, n: ts.Node) => { const name = safe(text); if (used.has(name)) stop(`two things are called ${name}`, n); used.add(name); return name; };
   const needing: Map<string, string>[] = []; // the opaque methods that the function being read uses
   // It becomes a parameter of the function being read, so nothing in that function may have the same name.
   const need = (name: string, type: string, env: Env, n: ts.Node) => {
-    if (!opaqueMethods.has(name)) claim(name, n); if ([...env.values()].some((v) => v.s === name)) stop(`something else is called ${name} here`, n);
+    if (safe(name) !== name) stop(`${name} is a word of Lean`, n); if (!opaqueMethods.has(name)) claim(name, n); if ([...env.values()].some((v) => v.s === name)) stop(`something else is called ${name} here`, n);
     opaqueMethods.set(name, type); (needing.at(-1) ?? stop('this is outside the subset', n)).set(name, type);
   };
-  let fresh = 0; const temp = () => `v${++fresh}`;
-  const RESERVED = new Set(['at', 'by', 'do', 'else', 'end', 'from', 'fun', 'have', 'if', 'in', 'let', 'match', 'open', 'show', 'some', 'none', 'then', 'where', 'with']);
-  const nameIn = (env: Env, text: string) => { const taken = new Set([...env.values()].map((v) => v.s)); let r = RESERVED.has(text) || /[^A-Za-z0-9_]/.test(text) ? text.replace(/\W/g, '_') + '_' : text; while (taken.has(r) || used.has(r)) r += "'"; return r; };
+  let fresh = 0; const temp = () => `v${small(++fresh)}`;
+  const nameIn = (env: Env, text: string) => { const taken = new Set([...env.values()].map((v) => v.s)); let r = safe(text); while (taken.has(r) || above.has(r)) r += "'"; return r; };
 
   const prop = (e: E): string => (e.ty === 'bool' ? (/^decide (.*)$/s.exec(e.s)?.[1] ?? `(${e.s} = true)`) : stop(`expected a test: ${e.s}`));
   const arg = (s: string) => (s.startsWith('decide ') ? `(${s})` : s); // so that it can stand behind a function
@@ -94,7 +99,7 @@ export function formulas(configPath: string, readSource: (file: string) => strin
       const s = symbolOf(e), v = env.get(s) ?? consts.get(s); if (v) return typeof v.ty === 'object' && 'takes' in v.ty ? stop('a function can only be called', e) : { pre: [], ...v };
       const d = s.valueDeclaration;
       if (d && ts.isVariableDeclaration(d) && isConst(d) && d.initializer && ts.isSourceFile(d.parent.parent.parent)) {
-        const t = expr(d.initializer, new Map()); if (t.pre.length) stop('a constant that could throw', d); const name = claim(d.name.getText(), d);
+        const t = expr(d.initializer, new Map()); if (t.pre.length) stop('a constant that could throw', d); const name = claim(s.name, d);
         defs.push(`/-- ${where(d)} -/\ndef ${name} : ${lean(t.ty)} := ${t.s}`); consts.set(s, { s: name, ty: t.ty }); return { pre: [], s: name, ty: t.ty };
       }
       return stop('this name is outside the subset', e);
@@ -116,7 +121,7 @@ export function formulas(configPath: string, readSource: (file: string) => strin
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.AmpersandAmpersandToken && ts.isIdentifier(strip(e.left))) { // `x && …`, where x may be missing
       const o = expr(e.left, env); if (typeof o.ty === 'object' && 'opt' in o.ty) {
         if (!isObject(o.ty.opt)) return stop('this could be missing, or be 0 or empty', e.left);
-        const inner = new Map(env), x = nameIn(env, strip(e.left).getText()); inner.set(symbolOf(strip(e.left)), { s: x, ty: o.ty.opt }); const b = expr(e.right, inner);
+        const inner = new Map(env), x = nameIn(env, (strip(e.left) as ts.Identifier).text); inner.set(symbolOf(strip(e.left)), { s: x, ty: o.ty.opt }); const b = expr(e.right, inner);
         if (b.ty !== 'bool' || b.pre.length) return stop('this is outside the subset', e.right);
         return { pre: [], s: `(match ${o.s} with | some ${x} => ${b.s} | none => false)`, ty: 'bool' };
       }
@@ -146,7 +151,7 @@ export function formulas(configPath: string, readSource: (file: string) => strin
         const call = `(${[local.s, ...args.map((a) => arg(a.s))].join(' ')})`; if (!ty.throws) return { pre, s: call, ty: ty.gives };
         const x = temp(); return { pre: [...pre, `let ${x} ← ${call}`], s: x, ty: ty.gives };
       }
-      const f = fn(s, e); for (const p of f.params.slice(args.length)) { if (typeof p.ty !== 'object' || !('opt' in p.ty)) return stop('every argument has to be given', e); args.push({ pre: [], s: 'none', ty: p.ty }); }
+      const f = fn(s, e); if (args.length > f.params.length) return stop('there are more arguments than the function takes', e); for (const p of f.params.slice(args.length)) { if (typeof p.ty !== 'object' || !('opt' in p.ty)) return stop('every argument has to be given', e); args.push({ pre: [], s: 'none', ty: p.ty }); }
       for (const n of f.needs) need(n, opaqueMethods.get(n)!, env, e);
       args.forEach((a, i) => { if (!same(a.ty, f.params[i].ty)) stop('an argument is of another kind than the function takes', e.arguments[i]); });
       const call = `(${[f.name, ...f.needs, ...args.map((a) => arg(a.s))].join(' ')})`; if (!f.throws) return { pre, s: call, ty: f.ret };
@@ -222,14 +227,14 @@ export function formulas(configPath: string, readSource: (file: string) => strin
       for (const d of s.declarationList.declarations) {
         if (!isConst(d) || !d.initializer) return stop('only `const` with a value', d);
         const f = strip(d.initializer); if (ts.isArrowFunction(f)) {
-          const takes = f.parameters.map((p) => typeOf(checker.getTypeAtLocation(p.name), p)), { xs, b, ty } = lambda(f, takes, env), throws = throwing(b), x = nameIn(env, d.name.getText());
+          const takes = f.parameters.map((p) => typeOf(checker.getTypeAtLocation(p.name), p)), { xs, b, ty } = lambda(f, takes, env), throws = throwing(b), x = nameIn(env, (d.name as ts.Identifier).text);
           lines.push(`let ${x} : ${[...takes, ty].map(lean).slice(0, -1).join(' → ')} → ${throws ? 'Option ' : ''}${lean(ty)} := fun ${xs.join(' ')} =>${throws ? ' do' : ''}\n${write(b, throws, '  ')}`); env.set(symbolOf(d.name), { s: x, ty: { takes, gives: ty, throws } }); continue;
         }
         const t = expr(d.initializer, env); lines.push(...t.pre);
         if (ts.isIdentifier(d.name)) { const x = nameIn(env, d.name.text); lines.push(`let ${x} := ${t.s}`); env.set(symbolOf(d.name), { s: x, ty: t.ty }); }
         else if (ts.isArrayBindingPattern(d.name) && typeof t.ty === 'object' && 'pair' in t.ty && t.ty.pair.length === 2 && d.name.elements.length === 2) {
           const p = temp(), kinds = t.ty.pair; lines.push(`let ${p} := ${t.s}`);
-          d.name.elements.forEach((el, i) => { if (ts.isOmittedExpression(el)) return; if (!ts.isIdentifier(el.name) || el.initializer || el.dotDotDotToken) stop('this is outside the subset', el); const x = nameIn(env, el.name.getText()); lines.push(`let ${x} := ${p}.${i + 1}`); env.set(symbolOf(el.name), { s: x, ty: kinds[i] }); });
+          d.name.elements.forEach((el, i) => { if (ts.isOmittedExpression(el)) return; if (!ts.isIdentifier(el.name) || el.initializer || el.dotDotDotToken) stop('this is outside the subset', el); const x = nameIn(env, (el.name as ts.Identifier).text); lines.push(`let ${x} := ${p}.${i + 1}`); env.set(symbolOf(el.name), { s: x, ty: kinds[i] }); });
         } else return stop('this is outside the subset', d);
       }
       const r = body(rest, env, at); return { ...r, lines: [...lines, ...r.lines] };
@@ -246,7 +251,7 @@ export function formulas(configPath: string, readSource: (file: string) => strin
 
   function fn(s: ts.Symbol, at: ts.Node): Fn {
     const had = fns.get(s); if (had) return had; if (busy.has(s)) return stop('a function that calls itself is outside the subset', at); busy.add(s);
-    const d = s.valueDeclaration, f = d && ts.isVariableDeclaration(d) && isConst(d) && d.initializer ? strip(d.initializer) : d;
+    if (s.declarations?.length !== 1) return stop('this function is outside the subset: it is declared more than once', at); const d = s.valueDeclaration, f = d && ts.isVariableDeclaration(d) && isConst(d) && d.initializer ? strip(d.initializer) : d;
     if (!d || !f || !(ts.isFunctionDeclaration(f) || ts.isArrowFunction(f)) || !f.body || !ts.isSourceFile(ts.isFunctionDeclaration(f) ? f.parent : (d as ts.VariableDeclaration).parent.parent.parent)) return stop('this function is outside the subset', at);
     if (f.asteriskToken || f.modifiers?.some((m) => m.kind === K.AsyncKeyword) || f.typeParameters) return stop('this kind of function is outside the subset', f);
     needing.push(new Map()); const env: Env = new Map(), params = f.parameters.map((p) => { if (!ts.isIdentifier(p.name) || p.dotDotDotToken || p.initializer) return stop('this parameter is outside the subset', p); const x = nameIn(env, p.name.text), ty = typeOf(checker.getTypeAtLocation(p.name), p); env.set(symbolOf(p.name), { s: x, ty }); return { x, ty }; });
@@ -261,7 +266,7 @@ export function formulas(configPath: string, readSource: (file: string) => strin
   for (const name of config.functions) { const d = top.find((x) => x.name?.getText() === name) ?? stop(`no ${name} in ${config.file}`); fn(symbolOf(d.name!), d); }
   // a changed function would not be the one that was read
   const names = new Set([...fns.keys(), ...consts.keys()]);
-  const look = (n: ts.Node): void => { if (ts.isBinaryExpression(n) && n.operatorToken.kind >= K.FirstAssignment && n.operatorToken.kind <= K.LastAssignment && ts.isIdentifier(n.left)) { const s = checker.getSymbolAtLocation(n.left); if (s && names.has(s)) stop('this is changed after it is made', n); } ts.forEachChild(n, look); }; look(file);
+  changed(files, checker, names, (n) => stop('this is changed after it is made', n));
   const text = `/-\nMade by awaitproof from ${config.file}, ${config.from}. Don't change it by hand.\n-/\n${['Awaitproof.Big', 'Awaitproof.Js', ...config.imports].map((i) => `import ${i}`).join('\n')}\nset_option autoImplicit false\nset_option linter.unusedVariables false\nnamespace ${config.namespace}\nopen Awaitproof\n\n${defs.join('\n\n')}\n\nend ${config.namespace}\n`;
   return { lean: text, report: [`read from ${config.file}: ${[...fns.values()].map((f) => f.name).join(', ')}`, `could throw: ${[...fns.values()].filter((f) => f.throws).map((f) => f.name).join(', ') || 'none'}`] };
 }

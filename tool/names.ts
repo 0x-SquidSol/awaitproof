@@ -1,0 +1,38 @@
+// Which names the Lean text may use, so that none of them can mean something else than in the TypeScript. Both translators
+// keep three rules: a name of their own has a character that no TypeScript name has, a word that means something in Lean gets
+// a `_`, and nothing inside a function is called like something at the top of a file.
+import ts from 'typescript';
+
+// Names of its own have a character that no TypeScript name has, a small digit: `v₁`.
+export const small = (n: number) => String(n).replace(/\d/g, (d) => '₀₁₂₃₄₅₆₇₈₉'[Number(d)]);
+// Words that mean something in Lean, or that stand in what is written here.
+export const WORDS = `at by do else end from fun have if in let match open show some none then where with and or not true false decide using calc suffices obtain this sorry admit
+  def theorem lemma instance structure class abbrev example inductive coinductive axiom opaque variable universe namespace section import export private protected public meta mutual noncomputable partial unsafe
+  nomatch nofun return for while repeat break continue try catch finally throw mut unless assert notation infix infixl infixr prefix postfix syntax macro macro_rules elab elab_rules declare_syntax_cat set_option attribute deriving extends
+  termination_by decreasing_by forall exists rec Type Prop Sort Int Nat Rat Bool String List Option Unit Big Js Awaitproof`.split(/\s+/);
+
+/** The names at the top of these files: functions, variables, and what is imported. */
+export const topNames = (files: readonly ts.SourceFile[]): string[] => files.flatMap((f) => f.statements.flatMap((x) => {
+  if (ts.isVariableStatement(x)) return x.declarationList.declarations.flatMap((d) => bound(d.name));
+  if ((ts.isFunctionDeclaration(x) || ts.isClassDeclaration(x) || ts.isEnumDeclaration(x)) && x.name) return [x.name.text];
+  const c = ts.isImportDeclaration(x) ? x.importClause : undefined, n = c?.namedBindings;
+  return [...(c?.name ? [c.name.text] : []), ...(n ? (ts.isNamespaceImport(n) ? [n.name.text] : n.elements.map((e) => e.name.text)) : [])];
+}));
+const bound = (n: ts.BindingName): string[] => (ts.isIdentifier(n) ? [n.text] : n.elements.flatMap((e) => (ts.isOmittedExpression(e) ? [] : bound(e.name))));
+
+/** Calls `found` where one of these gets another value: a changed function would not be the one that was read. */
+export function changed(files: readonly ts.SourceFile[], checker: ts.TypeChecker, names: ReadonlySet<ts.Symbol>, found: (n: ts.Node) => void): void {
+  const K = ts.SyntaxKind;
+  const written = (n: ts.Node): void => { // the names in what stands on the left of an `=`
+    if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) return;
+    if (ts.isIdentifier(n)) { const s = ts.isShorthandPropertyAssignment(n.parent) ? checker.getShorthandAssignmentValueSymbol(n.parent) : checker.getSymbolAtLocation(n), of = s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s; if (of && names.has(of)) found(n); }
+    ts.forEachChild(n, written);
+  };
+  const look = (n: ts.Node): void => {
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= K.FirstAssignment && n.operatorToken.kind <= K.LastAssignment) written(n.left);
+    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === K.PlusPlusToken || n.operator === K.MinusMinusToken)) written(n.operand);
+    if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) written(n.initializer);
+    ts.forEachChild(n, look);
+  };
+  files.forEach(look);
+}

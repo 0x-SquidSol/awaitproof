@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
+import { changed, small, topNames, WORDS } from './names.ts';
 
 type Config = {
   root: string; files: string[]; wholeProgram: string[]; entry: { file: string; function: string }; namespace: string; out: string; import: string;
@@ -143,9 +144,11 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // ---- writing Lean ----
   let fresh = 0; const defs: string[] = [], made = new Map<ts.Symbol, Fn>(), pures = new Map<ts.Symbol, { name: string; params: Param[]; ret: string }>(), consts = new Map<string, Term>(), busy = new Set<ts.Symbol>();
   type Env = { vars: Map<ts.Symbol, Term>; tainted: Set<ts.Symbol>; ret: string; at: ts.Node };
-  const RESERVED = new Set(['from', 'open', 'show', 'at', 'end', 'match', 'do', 'if', 'then', 'else', 'let', 'have', 'fun', 'where', 'with', 'in', 'by', 'and', 'or', 'not', 'all', 'o', ...(config.reserved ?? [])]);
-  const nameFor = (text: string, env: Env): string => { const t = RESERVED.has(text) ? text + '_' : text, used = new Set([...env.vars.values()].map((v) => v.s)); let r = t; for (let i = 2; used.has(r); i++) r = `${t}${i}`; return r; };
-  const temp = () => `v${++fresh}`, T = (s: string, ty: string, vars: string[] = []): Term => ({ s, ty, vars });
+  // the last ones are what `show` writes, with the names of `Core.lean`
+  const RESERVED = new Set([...WORDS, 'all', 'o', 'P', 'Val', 'Err', 'Paid', 'Options', 'request', 'Prog', 'Res', 'Flow', 'bind', 'catch_', 'tick', 'join', 'awaitAny', 'anyOf', 'run', 'forkN', 'seq', 'orElse']);
+  const ownFiles = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f)), leanName = (n: string) => (RESERVED.has(n) || /[^A-Za-z0-9_.]/.test(n) ? n.replace(/[^A-Za-z0-9_.]/g, '_') + '_' : n), above = new Set(topNames(ownFiles).map(leanName));
+  const nameFor = (text: string, env: Env): string => { const t = config.reserved?.includes(text) ? text + '_' : leanName(text), used = new Set([...env.vars.values()].map((v) => v.s)); let r = t; for (let i = 2; used.has(r) || above.has(r); i++) r = `${t}${i}`; return r; };
+  const temp = () => `v${small(++fresh)}`, T = (s: string, ty: string, vars: string[] = []): Term => ({ s, ty, vars });
   const other = (n: ts.Node, ty: string): IR => ({ k: 'other', ty, throws: canThrow(n), waits: waits(n), note: '' });
   const bindAll = (b: Bind[], rest: IR): IR => b.reduceRight<IR>((r, x) => ('p' in x ? { k: 'bind', x: x.x, p: x.p, rest: r } : { k: 'let', x: x.x, t: x.t, rest: r }), rest);
   const copy = (env: Env): Env => ({ ...env, vars: new Map(env.vars), tainted: new Set(env.tainted) });
@@ -212,7 +215,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     return no();
   }
   const wrap = (t: Term, want?: string): Term => (want === 'Option Rat' && t.ty === 'Rat' ? T(`(some ${t.s})`, want, t.vars) : t);
-  const bool = (t: Term): Term => T(/^\((\w+) = true\)$/.exec(t.s)?.[1] ?? `(decide ${t.s})`, 'Bool', t.vars);
+  const bool = (t: Term): Term => T(/^\(([^\s()]+) = true\)$/.exec(t.s)?.[1] ?? `(decide ${t.s})`, 'Bool', t.vars);
   const truthy = (t: Term): Term => T(t.ty === 'Bool' ? `(${t.s} = true)` : t.ty === 'String' ? `(${t.s} ≠ "")` : t.ty === 'Rat' ? `(${t.s} ≠ 0)` : t.ty === 'Val' ? `(${t.s}.truthy = true)` : (() => { throw new Inexact(t.s); })(), 'Prop', t.vars);
   function exactTest(node: ts.Node, env: Env): Term {
     const e = strip(node);
@@ -225,8 +228,10 @@ export function translate(configPath: string, readSource: (file: string) => stri
     }
     return truthy(exact(e, env));
   }
-  function moduleConst(name: string, init: ts.Expression): Term {
-    const had = consts.get(name); if (had) return had;
+  // Each thing that is written out has a name of its own: two of them with the same name could be taken for each other.
+  const written = new Map<string, ts.Node>(), claim = (name: string, n: ts.Node): string => { const had = written.get(name); if (had && had !== n) stop(`two things are called ${name}: here and at ${where(had)}`, n); written.set(name, n); return name; };
+  function moduleConst(text: string, init: ts.Expression): Term {
+    const name = claim(leanName(text), init), had = consts.get(name); if (had) return had;
     const t = exact(init, { vars: new Map(), tainted: new Set(), ret: '', at: init }), r = T(name, t.ty);
     defs.push(`/-- ${where(init)} -/\ndef ${name} : ${t.ty} := ${t.s}`); consts.set(name, r); return r;
   }
@@ -247,10 +252,9 @@ export function translate(configPath: string, readSource: (file: string) => stri
         if (!last || !ts.isReturnStatement(last) || !last.expression) throw new Inexact('no return');
         const t = exact(last.expression, env); lines.push(t.s); body = lines.join('\n  '); ret = t.ty;
       } else { const t = exact(f.body, env); body = t.s; ret = t.ty; }
-      const r = { name: leanName(name), params, ret }; defs.push(`/-- ${where(f)} -/\ndef ${r.name} ${params.map((p) => `(${p.x} : ${p.ty})`).join(' ')} : ${ret} :=\n  ${body}`); pures.set(s, r); return r;
+      const r = { name: claim(leanName(name), f), params, ret }; defs.push(`/-- ${where(f)} -/\ndef ${r.name} ${params.map((p) => `(${p.x} : ${p.ty})`).join(' ')} : ${ret} :=\n  ${body}`); pures.set(s, r); return r;
     } finally { busy.delete(s); }
   }
-  const leanName = (n: string) => (['open', 'from'].includes(n) ? n + '_' : n);
 
   // An expression, with whatever has to happen first. What isn't understood and doesn't matter becomes any value.
   function value(node: ts.Expression, env: Env, want?: string, asTest = false): { b: Bind[]; t: Term } {
@@ -467,7 +471,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       else stop('this parameter is outside the subset', p);
     });
     const ir = tidy(functionBody(f, env)), used = free(ir), kept = params.filter((p) => used.has(p.x)), isAsync = !!checker.getPromisedTypeOfPromise(checker.getSignatureFromDeclaration(f)!.getReturnType());
-    const r: Fn = { name: leanName(s.name), node: f, params: kept, ret: env.ret, async: isAsync };
+    const r: Fn = { name: claim(leanName(s.name), f), node: f, params: kept, ret: env.ret, async: isAsync };
     defs.push(`/-- ${where(f)} -/\ndef ${r.name} (o : Options)${kept.map((p) => ` (${p.x} : ${p.ty})`).join('')} : P ${env.ret} := do\n  ${show(ir, 1)}`); busy.delete(s); made.set(s, r); return r;
   }
 
@@ -477,6 +481,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const answer = entryFn.body!.statements.find(ts.isReturnStatement)?.expression, handler = answer && strip(answer); if (!handler || !ts.isArrowFunction(handler)) return stop('the entry has to end with `return (…) => …`', entryFn);
   const env: Env = { vars: new Map(), tainted: new Set(), ret: 'Val', at: handler };
   const ir = tidy(functionBody(handler, env)); if (free(ir).size) for (const x of free(ir)) if (![...env.vars.values()].every((v) => v.s !== x)) stop(`the entry's own parameter ${x} is needed`, handler);
+  for (const f of [...made.keys(), ...pures.keys()]) if (f.declarations?.length !== 1) stop(`${f.name} is declared more than once, which is outside the subset`, f.declarations?.[0]);
+  changed(ownFiles, checker, new Set([...made.keys(), ...pures.keys()]), (n) => stop('this is changed after it is made', n));
   defs.push(`/-- ${where(handler)}: one request, of any kind, from anyone -/\ndef request (o : Options) : P Unit := do\n  let _ ← (do\n      ${show(ir, 3)} : P Val)\n  .ret ()`);
 
   // nothing that matters was left out, anywhere

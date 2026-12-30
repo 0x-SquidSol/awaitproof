@@ -1,0 +1,42 @@
+// What `tool/overlapping.ts` makes of names: small programs whose translation has to be right, and to be Lean, and programs
+// that it has to refuse. Each has a store that can be added to, and is made by `make` in `a.ts`.
+//   node tool/test/overlapping.ts
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Refused, translate } from '../overlapping.ts';
+
+const lean = path.join(import.meta.dirname, '../../lean'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awaitproof-')), config = path.join(dir, 'c.json');
+fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ES2022', moduleResolution: 'bundler', strict: true, noEmit: true, types: [] } }));
+fs.writeFileSync(config, JSON.stringify({ root: '.', files: ['a.ts', 'b.ts'], wholeProgram: ['.'], entry: { file: 'a.ts', function: 'make' }, namespace: 'T', out: 'x.lean', import: 'Awaitproof', types: {}, options: { o: [] }, effects: { 'o.store.add': 'add' }, guarded: {}, owner: [], paid: {}, runsOnce: {}, known: {}, quiet: [] }));
+// `top` stands at the top of a.ts, `inside` in `make`, `call` in what `make` gives back
+type Program = { top?: string; inside?: string; call: string; b?: string };
+const run = ({ top = '', inside = '', call, b = 'export {};' }: Program) => {
+  fs.writeFileSync(path.join(dir, 'b.ts'), b);
+  fs.writeFileSync(path.join(dir, 'a.ts'), `${top}\nexport interface Store { add(n: number): Promise<void> }\nexport function make(o: { store: Store }) {\n${inside}\n  return async (x: number) => { ${call} };\n}\n`);
+  return translate(config).lean;
+};
+const PLUS = "import { plus } from './b';\n", B = 'const LIMIT = 10;\nexport const plus = (x: number) => x + LIMIT;';
+const RIGHT: [string, Program, RegExp[]][] = [
+  ['a constant from another file', { top: PLUS + 'const MINE = 5;', call: 'await o.store.add(plus(MINE));', b: B }, [/def LIMIT : Rat := \(10 : Rat\)/, /def MINE : Rat := \(5 : Rat\)/, /add \(plus MINE\)/]],
+  ['one constant, used twice', { top: 'const LIMIT = 5;', call: 'await o.store.add(LIMIT); await o.store.add(LIMIT);' }, [/^(?![^]*def LIMIT[^]*def LIMIT)[^]*def LIMIT/]],
+  ['a variable called v1', { inside: '  const g = async (v1: number) => { await o.store.add(v1); };', call: 'await g(3);' }, [/\(v1 : Rat\)[^]*add v1/]],
+  ['a variable called decide', { inside: '  const g = async (decide: boolean, k: number) => { if (!decide) await o.store.add(k); };', call: 'await g(true, 3);' }, [/\(decide_ : Bool\)/]],
+  ['a variable with the name of a constant', { top: "import { k as big } from './b';", inside: '  const g = async (k: number) => { await o.store.add(k * 100 + big); };', call: 'await g(3);', b: 'export const k = 7;' }, [/def big : Rat := \(7 : Rat\)/, /add \(\(k2 \* \(100 : Rat\)\) \+ big\)/]],
+];
+const REFUSED: [string, Program, RegExp][] = [
+  ['two constants with one name', { top: PLUS + 'const LIMIT = 5;', call: 'await o.store.add(plus(LIMIT));', b: B }, /two things are called LIMIT/],
+  ['two objects with one name', { top: PLUS + 'const R = { fee: 5 };', call: 'await o.store.add(plus(R.fee));', b: 'const R = { fee: 10 };\nexport const plus = (x: number) => x + R.fee;' }, /two things are called R\.fee/],
+  ['two functions with one name', { top: PLUS + 'const more = (x: number) => x + 1;', call: 'await o.store.add(plus(more(1)));', b: 'const more = (x: number) => x + 2;\nexport const plus = (x: number) => more(x);' }, /two things are called more/],
+  ['a function that is replaced', { top: 'function more(x: number) { return x + 1; }\n[more] = [(x: number) => x + 2];', call: 'await o.store.add(more(1));' }, /changed after it is made/],
+];
+let bad = 0; const say = (ok: boolean, what: string) => { if (!ok) bad++; console.log(`${ok ? 'ok ' : 'BAD'} ${what}`); };
+try {
+  const all: string[] = [];
+  RIGHT.forEach(([name, p, has], i) => { try { const t = run(p), miss = has.find((h) => !h.test(t)); say(!miss, `right: ${name}${miss ? `: no ${miss} in\n${t}` : ''}`); all.push(t.replace(/^import .*$/gm, '').replace(/^(namespace|end) T$/gm, `$1 T${i}`)); } catch (e) { if (!(e instanceof Refused)) throw e; say(false, `right: ${name}: it was refused: ${e.message}`); } });
+  const at = path.join(dir, 'All.lean'); fs.writeFileSync(at, `import Awaitproof\nstructure Options where\ninductive Val where | undefined\nabbrev P (α : Type) := Awaitproof.Prog Unit Unit α\ndef add (_ : Rat) : P Unit := .ret ()\n${all.join('\n')}`);
+  try { execFileSync('lake', ['env', 'lean', at], { cwd: lean, encoding: 'utf8' }); say(true, `Lean accepts all ${all.length}`); } catch (e: any) { say(false, 'Lean accepts them: ' + String(e.stdout).slice(0, 900)); }
+  for (const [name, p, why] of REFUSED) { try { say(false, `refused: ${name}: it was translated:\n${run(p)}`); } catch (e) { if (!(e instanceof Refused)) throw e; say(why.test(e.message), `refused: ${name}: ${e.message.split('\n')[0]}`); } }
+} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+console.log(bad ? `${bad} wrong` : `all ${RIGHT.length + 1 + REFUSED.length} as they should be`); process.exit(bad ? 1 : 0);
