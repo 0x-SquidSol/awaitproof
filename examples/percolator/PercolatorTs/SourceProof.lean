@@ -7,9 +7,9 @@ set_option autoImplicit false
 open Awaitproof Awaitproof.Source LeanSVM.Verify
 
 theorem market_follows (make : ByteArray → Option Pubkey) (data : ByteArray) :
-    Records.source.call make "readMarket" [.bytes data] = result (Records.readMarket make data) marketJs := by follows [marketJs]
+    Records.source.call (web3 make) "readMarket" [.bytes data] = result (Records.readMarket make data) marketJs := by follows [marketJs]
 theorem portfolio_follows (make : ByteArray → Option Pubkey) (data : ByteArray) :
-    Records.source.call make "readPortfolio" [.bytes data] = result (Records.readPortfolio make data) portfolioJs := by
+    Records.source.call (web3 make) "readPortfolio" [.bytes data] = result (Records.readPortfolio make data) portfolioJs := by
   follows [portfolioJs, legJs]
 
 theorem translation_follows : TranslationFollows := fun make data => ⟨market_follows make data, portfolio_follows make data⟩

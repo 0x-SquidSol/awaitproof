@@ -27,8 +27,8 @@ def Test.val : Test → Bool
 def Test.run : Test → (Bool → Out K) → Out K
   | is b, k => k b
   | not t, k => t.run fun b => k !b
-  | and a b, k => a.run fun | true => b.run k | false => k false
-  | or a b, k => a.run fun | true => k true | false => b.run k
+  | and a b, k => a.run fun x => match x with | true => b.run k | false => k x
+  | or a b, k => a.run fun x => match x with | true => k x | false => b.run k
 theorem Test.run_val (t : Test) (k : Bool → Out K) : t.run k = k t.val := by
   induction t generalizing k with
   | is b => rfl

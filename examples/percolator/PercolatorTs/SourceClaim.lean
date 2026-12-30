@@ -10,12 +10,15 @@ the file: `Records.source` is all of `src/next/records.ts` as Node runs it (`Gen
 trust is that page, that `tool/source.ts` wrote down what stands in the file, and that what the file imports can be loaded and leaves
 what JavaScript comes with alone, such as `Object.entries`.
 
-`Records.source.call make "readMarket" [.bytes data]`: load the file, and call the `readMarket` that it exports with a `Buffer`. That
+`Records.source.call (web3 make) "readMarket" [.bytes data]`: load the file, and call the `readMarket` that it exports with a `Buffer`. That
 is the first call. For the later ones there is a check, and no proof: `SourceChangesNothing`.
 -/
 namespace PercolatorTs
 set_option autoImplicit false
 open Awaitproof Awaitproof.Source LeanSVM.Verify Percolator Percolator.Core.Audit
+
+/-- What `records.ts` imports: `new PublicKey(bytes)` does what `make` says. -/
+def web3 (make : ByteArray → Option Pubkey) : World Pubkey := .ofBytes "@solana/web3.js" "PublicKey" make
 
 /-- A market as an object in JavaScript: `u64` is a `bigint`, smaller numbers are a `number`. -/
 def marketJs (m : Rec.Market) : V Pubkey := .obj [
@@ -50,14 +53,14 @@ def portfolioJs (p : ReadPortfolio) : V Pubkey := .obj [
     exactly when the bytes don't look like a market. -/
 def SourceReadsMarket : Prop :=
   ∀ make, KeepsKeys make → ∀ data : ByteArray,
-    Records.source.call make "readMarket" [.bytes data] =
+    Records.source.call (web3 make) "readMarket" [.bytes data] =
       if LooksLikeMarket data then .ok (marketJs (Rec.Market.readBytes data)) else .throws
 
 /-- **The `readPortfolio` in the file gives back what the program reads**: the header, and of the eight places those that are taken. It
     throws exactly when the bytes don't look like a portfolio. -/
 def SourceReadsPortfolio : Prop :=
   ∀ make, KeepsKeys make → ∀ data : ByteArray,
-    Records.source.call make "readPortfolio" [.bytes data] =
+    Records.source.call (web3 make) "readPortfolio" [.bytes data] =
       if LooksLikePortfolio data then .ok (portfolioJs {
         toPortfolio := Rec.Portfolio.readBytes data
         legs := ((List.range 8).map fun j => { toLeg := positionIn data j, place := j }).filter (·.active ≠ 0) })
@@ -71,7 +74,7 @@ def SourceChangesNothing : Prop := Records.source.changesNothing = true
     `ReadClaim.lean` about the keeper use this translation. -/
 def TranslationFollows : Prop :=
   ∀ (make : ByteArray → Option Pubkey) (data : ByteArray),
-    Records.source.call make "readMarket" [.bytes data] = result (Records.readMarket make data) marketJs ∧
-    Records.source.call make "readPortfolio" [.bytes data] = result (Records.readPortfolio make data) portfolioJs
+    Records.source.call (web3 make) "readMarket" [.bytes data] = result (Records.readMarket make data) marketJs ∧
+    Records.source.call (web3 make) "readPortfolio" [.bytes data] = result (Records.readPortfolio make data) portfolioJs
 
 end PercolatorTs

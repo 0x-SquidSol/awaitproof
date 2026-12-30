@@ -9,9 +9,9 @@ import path from 'node:path';
 import ts from 'typescript';
 import { Refused } from './formulas.ts';
 
-type Config = { root: string; file: string; from: string; source: { out: string; name: string } };
+type Config = { root: string; from: string; source: { file: string; out: string; name: string }[] };
 const K = ts.SyntaxKind, ascii = (s: string) => /^[ -~]*$/.test(s), quoted = (s: string) => `"${s.replace(/[\\"]/g, '\\$&')}"`;
-const OPS: Partial<Record<ts.SyntaxKind, string>> = { [K.PlusToken]: '+', [K.MinusToken]: '-', [K.AsteriskToken]: '*', [K.LessThanToken]: '<', [K.LessThanEqualsToken]: '<=', [K.GreaterThanToken]: '>', [K.GreaterThanEqualsToken]: '>=', [K.EqualsEqualsEqualsToken]: '===', [K.ExclamationEqualsEqualsToken]: '!==' };
+const OPS: Partial<Record<ts.SyntaxKind, string>> = { [K.PlusToken]: '+', [K.MinusToken]: '-', [K.AsteriskToken]: '*', [K.SlashToken]: '/', [K.LessThanLessThanToken]: '<<', [K.LessThanToken]: '<', [K.LessThanEqualsToken]: '<=', [K.GreaterThanToken]: '>', [K.GreaterThanEqualsToken]: '>=', [K.EqualsEqualsEqualsToken]: '===', [K.ExclamationEqualsEqualsToken]: '!==' };
 
 /** What Node runs of a file: without the types, which leaves everything else in its place. */
 async function javascript(text: string): Promise<string> {
@@ -29,7 +29,8 @@ export async function source(text: string, name: string): Promise<string> {
   const bare = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) ? bare(e.expression) : e);
 
   const pat = (n: ts.BindingName): string | undefined => {
-    if (ts.isIdentifier(n)) return `(.name ${id(n)})`; if (!ts.isArrayBindingPattern(n)) return undefined;
+    if (ts.isIdentifier(n)) return `(.name ${id(n)})`;
+    if (ts.isObjectBindingPattern(n)) { const parts = n.elements.map((e) => { const x = e.propertyName ?? e.name, p = e.initializer || e.dotDotDotToken || !ts.isIdentifier(x) || !ascii(x.text) ? undefined : pat(e.name); return p && `(${quoted((x as ts.Identifier).text)}, ${p})`; }); return parts.every((p) => p !== undefined) ? `(.obj ${list(parts)})` : undefined; }
     const parts = n.elements.map((e) => { if (ts.isOmittedExpression(e)) return 'none'; const p = e.initializer || e.dotDotDotToken ? undefined : pat(e.name); return p && `some ${p}`; }); return parts.every((p) => p !== undefined) ? `(.list ${list(parts)})` : undefined;
   };
   /** Is a name made here in another way than with a `const` that has a place? It hides that name from the first line on, also below a `return`. */
@@ -56,7 +57,7 @@ export async function source(text: string, name: string): Promise<string> {
       const parts = e.properties.map((p) => (ts.isSpreadAssignment(p) ? `.spread ${exp(p.expression)}` : ts.isShorthandPropertyAssignment(p) ? `.field ${id(p.name)} (.var ${id(p.name)})`
         : ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && ascii(p.name.text) ? `.field ${quoted(p.name.text)} ${exp(p.initializer)}` : undefined)); return parts.every((p) => p !== undefined) ? `(.obj ${list(parts)})` : other(e);
     }
-    if (ts.isArrowFunction(e)) { const f = fn(e); return f ? `(.fn ${f})` : other(e); }
+    if (ts.isArrowFunction(e)) { const f = fn(e); return `(.fn ${f ?? `[] [.other ${other(e).slice(8, -1)}]`})`; } // making it does nothing, and nothing is known about calling it
     if (ts.isPropertyAccessExpression(e)) return e.questionDotToken || !ts.isIdentifier(e.name) ? other(e) : `(.get ${exp(e.expression)} ${id(e.name)})`;
     if (ts.isElementAccessExpression(e)) return e.questionDotToken ? other(e) : `(.at_ ${exp(e.expression)} ${exp(e.argumentExpression)})`;
     if (ts.isCallExpression(e)) {
@@ -66,14 +67,15 @@ export async function source(text: string, name: string): Promise<string> {
     }
     if (ts.isNewExpression(e)) return ts.isIdentifier(e.expression) ? `(.new_ ${id(e.expression)} ${items(e.arguments ?? [])})` : other(e);
     if (ts.isPrefixUnaryExpression(e)) return e.operator === K.ExclamationToken ? `(.not ${exp(e.operand)})` : e.operator === K.MinusToken ? `(.neg ${exp(e.operand)})` : other(e);
+    if (ts.isConditionalExpression(e)) return `(.cond ${exp(e.condition)} ${exp(e.whenTrue)} ${exp(e.whenFalse)})`;
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind, a = () => `${exp(e.left)} ${exp(e.right)}`, sign = OPS[op];
       return op === K.AmpersandAmpersandToken ? `(.and ${a()})` : op === K.BarBarToken ? `(.or ${a()})` : sign ? `(.op "${sign}" ${a()})` : other(e);
     }
     return other(e);
   }
-  // `throw new Error("…")`: what it says is left out, so it may only name things
-  const names = (e: ts.Expression): boolean => { const x = bare(e); return ts.isIdentifier(x) || ts.isStringLiteral(x) || ts.isNoSubstitutionTemplateLiteral(x) || (ts.isPropertyAccessExpression(x) && !x.questionDotToken && names(x.expression)) || (ts.isTemplateExpression(x) && x.templateSpans.every((s) => names(s.expression))); };
+  /** What is worked out for the text of an error. */
+  const told = (e: ts.Expression): ts.Expression[] => { const x = bare(e); return ts.isTemplateExpression(x) ? x.templateSpans.flatMap((s) => told(s.expression)) : ts.isNoSubstitutionTemplateLiteral(x) ? [] : [x]; };
   const block = (s: ts.Statement): string => (ts.isBlock(s) ? stmts(s.statements) : stmts([s]));
   function stmts(l: readonly ts.Statement[]): string { return list(l.flatMap(stmt)); }
   function stmt(s: ts.Statement): string[] {
@@ -84,7 +86,7 @@ export async function source(text: string, name: string): Promise<string> {
     if (ts.isIfStatement(s)) return [`.if_ ${exp(s.expression)} ${block(s.thenStatement)} ${s.elseStatement ? block(s.elseStatement) : '[]'}`];
     if (ts.isBlock(s)) return [`.block ${stmts(s.statements)}`];
     if (ts.isSwitchStatement(s)) { const cs = s.caseBlock.clauses.map((c) => (ts.isCaseClause(c) && ts.isStringLiteral(c.expression) && ascii(c.expression.text) ? `.mk ${quoted(c.expression.text)} ${stmts(c.statements)}` : undefined)); if (cs.every((c) => c !== undefined)) return [`.switch ${exp(s.expression)} ${list(cs)}`]; }
-    if (ts.isThrowStatement(s)) { const e = bare(s.expression); if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'Error' && (e.arguments ?? []).every(names)) return ['.throw']; }
+    if (ts.isThrowStatement(s)) { const e = bare(s.expression); if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'Error' && e.arguments?.length !== undefined) return [`.throw ${items(e.arguments.flatMap(told))}`]; }
     return [`.other ${other(s).slice(8, -1)}`];
   }
 
@@ -92,7 +94,9 @@ export async function source(text: string, name: string): Promise<string> {
   const has = (s: ts.Statement, k: ts.SyntaxKind) => !!(ts.canHaveModifiers(s) && ts.getModifiers(s)?.some((m) => m.kind === k)), out = (s: ts.Statement, x: string) => { if (has(s, K.ExportKeyword)) outside.push([has(s, K.DefaultKeyword) ? 'default' : x, x]); };
   for (const s of file.statements) {
     if (ts.isEmptyStatement(s)) continue;
-    if (ts.isImportDeclaration(s)) { const c = s.importClause, n = c?.namedBindings; if (!c || c.name || !n || !ts.isNamedImports(n) || !n.elements.length) stop('this import is outside the subset', s); else for (const e of n.elements) { if (e.propertyName) stop('this import is outside the subset', e); imports.push(id(e.name)); } }
+    if (ts.isImportDeclaration(s)) { const c = s.importClause, n = c?.namedBindings; const from = quoted((s.moduleSpecifier as ts.StringLiteral).text); if (!ascii(from)) stop('this import is outside the subset', s);
+      if (c && !c.name && n && ts.isNamespaceImport(n)) imports.push(`⟨${id(n.name)}, ${from}, "*"⟩`);
+      else if (!c || c.name || !n || !ts.isNamedImports(n) || !n.elements.length) stop('this import is outside the subset', s); else for (const e of n.elements) imports.push(`⟨${id(e.name)}, ${from}, ${id(e.propertyName ?? e.name)}⟩`); }
     else if (ts.isVariableStatement(s) && (s.declarationList.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const) for (const d of s.declarationList.declarations) { const x = id(d.name); body.push(`.const ${x} ${exp(d.initializer ?? stop('this has no value', d))}`); out(s, x.slice(1, -1)); }
     else if (ts.isFunctionDeclaration(s) && s.name && s.body) { const x = id(s.name); body.push(`.func ${x} ${fn(s) ?? `[] [.other ${other(s).slice(8, -1)}]`}`); out(s, x.slice(1, -1)); }
     else if (ts.isExportDeclaration(s) && !s.moduleSpecifier && s.exportClause && ts.isNamedExports(s.exportClause)) { for (const e of s.exportClause.elements) outside.push([id(e.name).slice(1, -1), id(e.propertyName ?? e.name).slice(1, -1)]); }
@@ -105,13 +109,16 @@ export async function source(text: string, name: string): Promise<string> {
 /** The same as `source`, for a project with a build step: refused if TypeScript's own compiler makes something else of the file than Node.
  *  They differ about `1 + 2 as any * 3`. */
 export async function sourceForBoth(text: string, name: string): Promise<string> {
-  const node = await source(text, name), built = await source(ts.transpile(text, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, verbatimModuleSyntax: true }), name); if (node === built) return node;
+  const node = await source(text, name), built = await source(ts.transpile(text, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, verbatimModuleSyntax: true }), name); const known = (t: string) => t.replace(/\.other "(\\.|[^"\\])*"/g, '.other'); if (known(node) === known(built)) return node; // what isn't covered may be spaced differently
   const a = node.split('\n'), b = built.split('\n'), at = a.findIndex((l, i) => l !== b[i]); throw new Refused(`TypeScript makes something else of this file than Node\n    ${a[at]?.trim().slice(0, 140)}`);
 }
 
 if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {
-  const at = path.resolve(process.argv[2]), config: Config = JSON.parse(fs.readFileSync(at, 'utf8')), dir = path.dirname(at), out = path.resolve(dir, config.source.out); fs.rmSync(out, { force: true });
+  const at = path.resolve(process.argv[2]), config: Config = JSON.parse(fs.readFileSync(at, 'utf8')), dir = path.dirname(at); for (const s of config.source) fs.rmSync(path.resolve(dir, s.out), { force: true });
   try {
-    fs.writeFileSync(out, `import Awaitproof.Source\n/-!\n${config.file}, ${config.from}: its syntax, as Node has it without the types.\nMade by awaitproof. Don't change it by hand.\n-/\n\n${await sourceForBoth(fs.readFileSync(path.resolve(dir, config.root, config.file), 'utf8'), config.source.name)}`); console.log(`written down: ${config.file}`);
+    for (const { file, out, name } of config.source) {
+      const lean = await sourceForBoth(fs.readFileSync(path.resolve(dir, config.root, file), 'utf8'), name);
+      fs.writeFileSync(path.resolve(dir, out), `import Awaitproof.Source\n/-!\n${file}, ${config.from}: its syntax, as Node has it without the types.\nMade by awaitproof. Don't change it by hand.\n-/\n\n${lean}`); console.log(`written down: ${file}`);
+    }
   } catch (e) { if (!(e instanceof Refused)) throw e; console.error('REFUSED ' + e.message); process.exit(1); }
 }

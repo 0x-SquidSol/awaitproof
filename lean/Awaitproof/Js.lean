@@ -89,6 +89,11 @@ structure Consistent (cmp : α → α → Int) (l : List α) : Prop where
   turned : ∀ a ∈ l, ∀ b ∈ l, cmp a b < 0 ↔ 0 < cmp b a
   trans : ∀ a ∈ l, ∀ b ∈ l, ∀ c ∈ l, cmp a b ≤ 0 → cmp b c ≤ 0 → cmp a c ≤ 0
 
+instance (cmp : α → α → Int) (l : List α) : Decidable (Consistent cmp l) :=
+  decidable_of_iff ((∀ a ∈ l, cmp a a = 0) ∧ (∀ a ∈ l, ∀ b ∈ l, cmp a b < 0 ↔ 0 < cmp b a) ∧
+      ∀ a ∈ l, ∀ b ∈ l, ∀ c ∈ l, cmp a b ≤ 0 → cmp b c ≤ 0 → cmp a c ≤ 0)
+    ⟨fun ⟨a, b, c⟩ => ⟨a, b, c⟩, fun ⟨a, b, c⟩ => ⟨a, b, c⟩⟩
+
 /-- An engine's `sort`. -/
 structure Engine where
   sort : {α : Type} → (α → α → Int) → List α → List α

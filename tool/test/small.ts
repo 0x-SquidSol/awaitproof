@@ -1,6 +1,6 @@
 // Small files that read bytes: those that `tool/records.ts` translates, and those that it has to refuse.
 // `Key` is made from two bytes, and throws when there aren't two
-export const KEY = 'export class Key { b: Buffer; constructor(b: Buffer) { if (b.length !== 2) throw new Error(); this.b = b; } }\nexport const nasty = (x: any): any => { for (const k of Object.keys(x)) x[k] = ["u8", 1]; };\n';
+export const KEY = 'export class Key { b: Buffer; constructor(b: Buffer) { if (b.length !== 2) throw new Error(); this.b = b; } text() { return this.b.toString("latin1"); } }\nexport const LIMIT = 7n;\nexport const nasty = (x: any): any => { for (const k of Object.keys(x)) x[k] = ["u8", 1]; };\n';
 export const inputs = [...Array.from({ length: 14 }, (_, n) => Array.from({ length: n }, (_, i) => (i * 37 + n * 101 + 200) % 256)), [65, 66], [65, 66, 0], [65, 66, 9, 0, 0, 255, 255, 1], [1, 2, 0, 0, 7, 0, 0, 0], [255, 255, 255, 255, 255, 255, 255, 255, 255], [0, 66], [67, 66], [65, 0, 3, 0, 5, 6, 7, 128]];
 export const HEAD = "import { Key } from './k.ts';\n", READ = `const T = { a: ["u8", 1], b: ["u16", 2], k: ["key", 4] } as const;
 const read = (d: Buffer, [t, at]: readonly [string, number], base = 0): any => { switch (t) { case "u8": return d.readUInt8(base + at); case "u16": return d.readUInt16LE(base + at); case "key": return new Key(d.subarray(base + at, base + at + 2)); } };
