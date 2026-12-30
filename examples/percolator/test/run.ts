@@ -2,11 +2,33 @@
 import ts from '../../../tool/node_modules/typescript/lib/typescript.js';
 
 export type Input = { l: Record<string, any>; m: Record<string, any>; bps: bigint; gain: bigint };
-type Keeper = { marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint };
-/** The file without its imports, which these two functions don't need: only `U64_MAX`, as `wire.ts` has it. */
+export type Case = { p: { capital: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; ours: number };
+export type Keeper = { isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint };
+/** The file without its imports, which these functions don't need: only `U64_MAX`, as `wire.ts` has it. */
 export async function load(text: string): Promise<Keeper> {
   const js = ts.transpile(text.replace(/^import .*$/gm, ''), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
   return import('data:text/javascript;base64,' + Buffer.from('const U64_MAX = (1n << 64n) - 1n;\n' + js).toString('base64'));
+}
+
+/** What it says about a portfolio, or that it throws. */
+export function decides(k: Keeper, { p, list, missing, ours }: Case): 'yes' | 'no' | 'throws' {
+  const some = (bits: number) => [0, 1, 2].filter((i) => bits & (1 << i)).map(String), markets = new Map(list.map((m, i): [string, any] => [String(i), m]));
+  for (const i of some(missing)) markets.delete(i);
+  try { return k.isUpToDate(p, markets, ours < 0 ? undefined : new Set(some(ours))) ? 'yes' : 'no'; } catch { return 'throws'; }
+}
+
+/** Portfolios in three markets. Most are up to date, or miss it in one place, so that every test in the code decides some of them. */
+export function portfolios(n: number, k: Keeper): Case[] {
+  let s = 777n; const next = () => (s = (s * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n)) >> 11n, upTo = (n: bigint) => next() % n, often = (x: bigint, or: () => bigint) => (upTo(12n) === 0n ? or() : x), u64 = (x: bigint) => x & ((1n << 64n) - 1n);
+  const from = inputs(3 * n).map((i) => i.m); return Array.from({ length: n }, (_, at) => {
+    const list = from.slice(3 * at, 3 * at + 3).map((m) => ({ ...m, markPrice: m.markPrice % 1_000_000n, minMm: m.minMm % 1000n, status: Number(upTo(5n) === 0n), kLong: upTo(4n), kShort: upTo(4n), mmBps: 100n + upTo(400n), imBps: 500n + upTo(500n), realizedPool: often(0n, () => upTo(1000n)), insurance: often(0n, () => upTo(1000n)), insFronted: 0n, totalPosPnl: upTo(1000n) }));
+    const capital = upTo(3n) === 0n ? 0n : 5n, legs = Array.from({ length: Number(upTo(4n)) }, () => {
+      const market = Number(upTo(3n)), m = list[market], side = Number(upTo(3n)), units = side === 1 ? m.rawBasisLong : m.rawBasisShort, l: Record<string, any> = { side, rawBasis: side === 0 ? 0n : upTo(units + 1n), at: market, market: { toBase58: () => String(market) } };
+      l.entryK = often(side === 1 ? m.kLong : m.kShort, () => upTo(4n)); l.posPnl = m.totalPosPnl === 0n ? 0n : often(0n, () => upTo(m.totalPosPnl + 1n));
+      l.cachedMm = u64(often(k.marginNeeded(l, m, m.mmBps), () => upTo(50n))); l.cachedIm = u64(often(k.marginNeeded(l, m, m.imBps), () => upTo(50n))); l.lockedMm = u64(often(l.cachedMm, () => l.cachedMm + upTo(3n) - 1n)); if (l.lockedMm > 0n && capital === 0n) l.lockedMm = often(l.lockedMm - 1n, () => l.lockedMm); return l;
+    });
+    return { p: { capital, legs }, list, missing: upTo(20n) === 0n ? Number(upTo(8n)) : 0, ours: Number(upTo(3n) === 0n ? upTo(8n) : -1n) };
+  });
 }
 
 /** Always the same inputs. Small and round numbers often, so that the edges are met: equal sides, nothing, everything. */

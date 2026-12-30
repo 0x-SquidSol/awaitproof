@@ -1,4 +1,5 @@
 // Turns functions that only work something out, in whole numbers (`bigint`), into Lean definitions that do the same.
+// They may read records, go through a list with `every`, and look things up in a `Map` or a `Set`.
 // What isn't in the subset is an error here, with its place in the file: never skipped, never guessed.
 //
 //   node tool/formulas.ts examples/percolator/keeper.json
@@ -6,6 +7,7 @@
 // A `bigint` becomes an `Int`: exact, of any size, and it may be negative. `a / b` rounds toward 0, as in JavaScript, and
 // throws when b is 0. A function that could throw gives back an `Option`, and `none` means that it threw.
 // A `number` may only be compared, or turned into a `bigint`, so its rounding never matters.
+// A `Map` or a `Set` with texts as keys becomes a function from texts: nothing here changes one.
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -13,19 +15,22 @@ import ts from 'typescript';
 type Config = {
   root: string; file: string; functions: string[]; namespace: string; out: string; imports: string[];
   records: Record<string, string>; // the name of a TypeScript type -> the Lean structure with the same fields
+  // classes that aren't looked into. A method of one is a function that nothing is known about: it becomes a parameter.
+  opaque?: Record<string, { lean: string; methods: Record<string, 'String'> }>;
+  modules?: Record<string, string>; // a package -> a file with the types of what is used from it
   from: string; // where the file comes from, for the first line of what is written
 };
 export class Refused extends Error {}
-type Ty = 'big' | 'num' | 'bool' | { record: string } | { pair: Ty[] };
+type Ty = 'big' | 'num' | 'bool' | 'str' | 'set' | { record: string } | { opaque: string } | { pair: Ty[] } | { list: Ty } | { map: Ty } | { opt: Ty };
 type E = { pre: string[]; s: string; ty: Ty };
-type Fn = { name: string; params: { x: string; ty: Ty }[]; ret: Ty; throws: boolean };
+type Fn = { name: string; params: { x: string; ty: Ty }[]; ret: Ty; throws: boolean; needs: string[] };
 type Env = Map<ts.Symbol, { s: string; ty: Ty }>;
 const K = ts.SyntaxKind;
 
 export function formulas(configPath: string, readSource: (file: string) => string | undefined = () => undefined): { lean: string; report: string[] } {
   const config: Config = JSON.parse(fs.readFileSync(configPath, 'utf8')), root = path.resolve(path.dirname(configPath), config.root), abs = (f: string) => path.resolve(root, f).replace(/\\/g, '/');
   const records = new Map(Object.entries(config.records));
-  const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, strict: true, noEmit: true, skipLibCheck: true, types: [] };
+  const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, strict: true, noEmit: true, skipLibCheck: true, types: [], paths: Object.fromEntries(Object.entries(config.modules ?? {}).map(([m, f]) => [m, [path.resolve(path.dirname(configPath), f).replace(/\\/g, '/')]])) };
   const host = ts.createCompilerHost(options), real = host.getSourceFile.bind(host);
   host.getSourceFile = (f, v, ...r) => { const text = readSource(path.relative(root, f).replace(/\\/g, '/')); return text === undefined ? real(f, v, ...r) : ts.createSourceFile(f, text, v, true); };
   const program = ts.createProgram([abs(config.file)], options, host), checker = program.getTypeChecker(), file = program.getSourceFile(abs(config.file));
@@ -37,23 +42,36 @@ export function formulas(configPath: string, readSource: (file: string) => strin
   const strip = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) || ts.isSatisfiesExpression(e) ? strip(e.expression) : e);
   const symbolOf = (n: ts.Node): ts.Symbol => { const s = checker.getSymbolAtLocation(n) ?? stop('this name leads nowhere', n); return s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s; };
   const isConst = (d: ts.VariableDeclaration) => ts.isVariableDeclarationList(d.parent) && !!(d.parent.flags & ts.NodeFlags.Const);
+  const recordTypes = new Map([...records.keys()].map((name) => { const s = checker.resolveName(name, file, ts.SymbolFlags.Type, false) ?? stop(`no type ${name} in ${config.file}`); return [checker.getDeclaredTypeOfSymbol(s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s), name]; }));
   const typeOf = (t: ts.Type, n: ts.Node): Ty => {
-    const every = (f: number) => (t.isUnion() ? t.types : [t]).every((p) => p.flags & f);
-    return every(ts.TypeFlags.BigIntLike) ? 'big' : every(ts.TypeFlags.NumberLike) ? 'num' : every(ts.TypeFlags.BooleanLike) ? 'bool' : stop(`the type ${checker.typeToString(t)} is outside the subset`, n);
+    const no = () => stop(`the type ${checker.typeToString(t).slice(0, 100)} is outside the subset`, n), record = recordTypes.get(t); if (record) return { record };
+    const parts = t.isUnion() ? t.types : [t], every = (f: number) => parts.every((p) => p.flags & f), args = () => checker.getTypeArguments(t as ts.TypeReference);
+    if (every(ts.TypeFlags.BigIntLike)) return 'big'; if (every(ts.TypeFlags.NumberLike)) return 'num'; if (every(ts.TypeFlags.BooleanLike)) return 'bool'; if (every(ts.TypeFlags.StringLike)) return 'str';
+    if (parts.some((p) => p.flags & ts.TypeFlags.Undefined)) { const rest = checker.getNonNullableType(t); return rest === t || parts.some((p) => p.flags & ts.TypeFlags.Null) ? no() : { opt: typeOf(rest, n) }; }
+    const name = t.symbol?.name ?? '', library = t.symbol?.declarations?.every((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()));
+    if (config.opaque && Object.hasOwn(config.opaque, name) && !library) return { opaque: name };
+    if (checker.isArrayType(t)) return { list: typeOf(args()[0], n) };
+    if (library && (name === 'ReadonlyMap' || name === 'Map') && typeOf(args()[0], n) === 'str') return { map: typeOf(args()[1], n) };
+    if (library && (name === 'ReadonlySet' || name === 'Set') && typeOf(args()[0], n) === 'str') return 'set';
+    return no();
   };
-  const lean = (t: Ty): string => (t === 'bool' ? 'Bool' : typeof t === 'string' ? 'Int' : 'record' in t ? records.get(t.record)! : `(${t.pair.map(lean).join(' × ')})`);
+  const lean = (t: Ty): string => (t === 'bool' ? 'Bool' : t === 'str' ? 'String' : t === 'set' ? '(String → Bool)' : typeof t === 'string' ? 'Int' : 'record' in t ? records.get(t.record)! : 'opaque' in t ? config.opaque![t.opaque].lean
+    : 'list' in t ? `(List ${lean(t.list)})` : 'map' in t ? `(String → Option ${lean(t.map)})` : 'opt' in t ? `(Option ${lean(t.opt)})` : `(${t.pair.map(lean).join(' × ')})`);
+  const isObject = (t: Ty) => t === 'set' || typeof t === 'object' && !('opt' in t); // never false in a test, unlike 0 or ''
   const same = (a: Ty, b: Ty) => JSON.stringify(a) === JSON.stringify(b);
 
   const defs: string[] = [], consts = new Map<ts.Symbol, { s: string; ty: Ty }>(), fns = new Map<ts.Symbol, Fn>(), busy = new Set<ts.Symbol>(), used = new Set<string>();
   const claim = (name: string, n: ts.Node) => { if (used.has(name)) stop(`two things are called ${name}`, n); used.add(name); return name; };
+  const needing: Map<string, string>[] = []; // the opaque methods that the function being read uses
   let fresh = 0; const temp = () => `v${++fresh}`;
   const RESERVED = new Set(['at', 'by', 'do', 'else', 'end', 'from', 'fun', 'have', 'if', 'in', 'let', 'match', 'open', 'show', 'some', 'none', 'then', 'where', 'with']);
   const nameIn = (env: Env, text: string) => { const taken = new Set([...env.values()].map((v) => v.s)); let r = RESERVED.has(text) || /[^A-Za-z0-9_]/.test(text) ? text.replace(/\W/g, '_') + '_' : text; while (taken.has(r) || used.has(r)) r += "'"; return r; };
 
   const prop = (e: E): string => (e.ty === 'bool' ? (/^decide (.*)$/s.exec(e.s)?.[1] ?? `(${e.s} = true)`) : stop(`expected a test: ${e.s}`));
+  const arg = (s: string) => (s.startsWith('decide ') ? `(${s})` : s); // so that it can stand behind a function
   const bool = (p: string, pre: string[]): E => ({ pre, s: `decide ${p}`, ty: 'bool' });
   // `body` as a block that gives back an Option
-  const block = (lines: string[], last: string, pad: string) => (lines.length ? `(do\n${[...lines, `some ${last}`].map((l) => `${pad}  ${l.replace(/\n/g, '\n  ')}`).join('\n')})` : `(some ${last})`);
+  const block = (lines: string[], last: string, pad: string) => (lines.length ? `(do\n${[...lines, `some ${arg(last)}`].map((l) => `${pad}  ${l.replace(/\n/g, '\n  ')}`).join('\n')})` : `(some ${arg(last)})`);
   const choose = (c: string, a: E, b: E, n: ts.Node, pre: string[]): E => {
     if (!same(a.ty, b.ty)) stop('the two sides are different kinds of value', n);
     if (!a.pre.length && !b.pre.length) return { pre, s: `(if ${c} then ${a.s} else ${b.s})`, ty: a.ty };
@@ -76,7 +94,8 @@ export function formulas(configPath: string, readSource: (file: string) => strin
     }
     if (ts.isPropertyAccessExpression(e) && !e.questionDotToken) {
       const b = expr(e.expression, env); if (typeof b.ty !== 'object' || !('record' in b.ty)) return stop('only the fields of a record can be read', e);
-      const ty = typeOf(checker.getTypeAtLocation(e), e); if (ty !== 'big' && ty !== 'num') return stop('only the whole numbers of a record can be read', e);
+      const ty = typeOf(checker.getTypeAtLocation(e), e); if (typeof ty === 'object' && ('list' in ty || 'opaque' in ty)) return { pre: b.pre, s: `${b.s}.${e.name.text}`, ty };
+      if (ty !== 'big' && ty !== 'num') return stop('this field is outside the subset', e);
       return { pre: b.pre, s: `(${b.s}.${e.name.text}.toNat : Int)`, ty };
     }
     if (ts.isPrefixUnaryExpression(e)) {
@@ -87,6 +106,14 @@ export function formulas(configPath: string, readSource: (file: string) => strin
     }
     if (ts.isConditionalExpression(e)) { const c = expr(e.condition, env); if (c.ty !== 'bool') stop('a test has to be true or false', e.condition); return choose(prop(c), expr(e.whenTrue, env), expr(e.whenFalse, env), e, c.pre); }
     if (ts.isArrayLiteralExpression(e) && e.elements.length > 1) { const p = e.elements.map((x) => (ts.isSpreadElement(x) || ts.isOmittedExpression(x) ? stop('this list is outside the subset', x) : expr(x, env))); return { pre: p.flatMap((x) => x.pre), s: `(${p.map((x) => x.s).join(', ')})`, ty: { pair: p.map((x) => x.ty) } }; }
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.AmpersandAmpersandToken && ts.isIdentifier(strip(e.left))) { // `x && …`, where x may be missing
+      const o = expr(e.left, env); if (typeof o.ty === 'object' && 'opt' in o.ty) {
+        if (!isObject(o.ty.opt)) return stop('this could be missing, or be 0 or empty', e.left);
+        const inner = new Map(env), x = nameIn(env, strip(e.left).getText()); inner.set(symbolOf(strip(e.left)), { s: x, ty: o.ty.opt }); const b = expr(e.right, inner);
+        if (b.ty !== 'bool' || b.pre.length) return stop('this is outside the subset', e.right);
+        return { pre: [], s: `(match ${o.s} with | some ${x} => ${b.s} | none => false)`, ty: 'bool' };
+      }
+    }
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind, a = expr(e.left, env), b = expr(e.right, env), pre = [...a.pre, ...b.pre], both = (t: Ty) => a.ty === t && b.ty === t;
       if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) {
@@ -106,16 +133,38 @@ export function formulas(configPath: string, readSource: (file: string) => strin
       if (e.arguments.some(ts.isSpreadElement)) return stop('spread arguments are outside the subset', e);
       const s = symbolOf(e.expression), args = e.arguments.map((a) => expr(a, env)), pre = args.flatMap((a) => a.pre);
       if (e.expression.text === 'BigInt' && s.declarations?.every((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()))) return args.length === 1 && (args[0].ty === 'num' || args[0].ty === 'big') ? { pre, s: args[0].s, ty: 'big' } : stop('this is outside the subset', e);
-      const f = fn(s, e); if (args.length !== f.params.length) return stop('every argument has to be given', e);
+      const f = fn(s, e); for (const p of f.params.slice(args.length)) { if (typeof p.ty !== 'object' || !('opt' in p.ty)) return stop('every argument has to be given', e); args.push({ pre: [], s: 'none', ty: p.ty }); }
+      for (const n of f.needs) needing.at(-1)?.set(n, opaqueMethods.get(n)!);
       args.forEach((a, i) => { if (!same(a.ty, f.params[i].ty)) stop('an argument is of another kind than the function takes', e.arguments[i]); });
-      const call = `(${[f.name, ...args.map((a) => (a.ty === 'bool' ? `(${a.s})` : a.s))].join(' ')})`; if (!f.throws) return { pre, s: call, ty: f.ret };
+      const call = `(${[f.name, ...f.needs, ...args.map((a) => arg(a.s))].join(' ')})`; if (!f.throws) return { pre, s: call, ty: f.ret };
       const x = temp(); return { pre: [...pre, `let ${x} ← ${call}`], s: x, ty: f.ret };
+    }
+    if (ts.isCallExpression(e) && !e.questionDotToken && ts.isPropertyAccessExpression(e.expression) && !e.expression.questionDotToken) {
+      const o = expr(e.expression.expression, env), name = e.expression.name.text, [given] = e.arguments; if (typeof o.ty === 'string' && o.ty !== 'set') return stop('this is outside the subset', e);
+      if (typeof o.ty === 'object' && 'opaque' in o.ty) {
+        const of = config.opaque![o.ty.opaque]; if (!Object.hasOwn(of.methods, name) || given) return stop('this method is outside the subset', e);
+        const type = `${of.lean} → ${of.methods[name]}`; if ((opaqueMethods.get(name) ?? type) !== type) return stop('two classes have a method with this name', e); if (!opaqueMethods.has(name)) claim(name, e);
+        opaqueMethods.set(name, type); (needing.at(-1) ?? stop('this is outside the subset', e)).set(name, type); return { pre: o.pre, s: `(${name} ${o.s})`, ty: 'str' };
+      }
+      if (e.arguments.length !== 1) return stop('this is outside the subset', e);
+      if (o.ty === 'set' || 'map' in (o.ty as object)) {
+        const k = expr(given, env); if (k.ty !== 'str') return stop('the key has to be a text', given);
+        if (o.ty === 'set' && name === 'has') return { pre: [...o.pre, ...k.pre], s: `(${o.s} ${k.s})`, ty: 'bool' };
+        if (typeof o.ty === 'object' && 'map' in o.ty && name === 'get') return { pre: [...o.pre, ...k.pre], s: `(${o.s} ${k.s})`, ty: { opt: o.ty.map } };
+      }
+      const f = strip(given); if (typeof o.ty === 'object' && 'list' in o.ty && name === 'every' && ts.isArrowFunction(f) && !f.modifiers && f.parameters.length === 1 && ts.isIdentifier(f.parameters[0].name) && !f.parameters[0].initializer && !f.parameters[0].dotDotDotToken) {
+        const inner: Env = new Map(env), x = nameIn(env, f.parameters[0].name.text); inner.set(symbolOf(f.parameters[0].name), { s: x, ty: o.ty.list });
+        const b = bodyOf(f, inner); if (!('ty' in b.end) || b.end.ty !== 'bool') return stop('this function has to give back true or false', f);
+        const v = temp(); return { pre: [...o.pre, `let ${v} ← Js.every (fun ${x} => do\n${write(b, true, '    ')}) ${o.s}`], s: v, ty: 'bool' };
+      }
     }
     return stop('this is outside the subset', e);
   }
+  const opaqueMethods = new Map<string, string>();
 
   // The rest of a function, from these statements on, as a value with whatever has to be worked out first.
-  type Body = { lines: string[]; end: { s: string; ty: Ty } | { c: string; a: Body; b: Body; ty: Ty } | { threw: true } };
+  type Body = { lines: string[]; end: { s: string; ty: Ty } | { c: string; a: Body; b: Body; ty: Ty } | { missing: string; x: string; a: Body; b: Body; ty: Ty } | { threw: true } };
+  const bodyOf = (f: ts.FunctionDeclaration | ts.ArrowFunction, env: Env): Body => (ts.isBlock(f.body!) ? body(f.body.statements, env, f) : (({ pre, s, ty }) => ({ lines: pre, end: { s, ty } }))(expr(f.body as ts.Expression, env)));
   function body(list: readonly ts.Statement[], env: Env, at: ts.Node): Body {
     const [s, ...rest] = list; if (!s) return stop('this function can end without giving anything back', at);
     if (ts.isReturnStatement(s)) { const t = expr(s.expression ?? stop('a return without a value', s), env); return { lines: t.pre, end: { s: t.s, ty: t.ty } }; }
@@ -123,6 +172,15 @@ export function formulas(configPath: string, readSource: (file: string) => strin
     if (ts.isBlock(s)) { if (rest.length && !leaves(s)) return stop('a block here is outside the subset', s); return body(s.statements, new Map(env), s); }
     if (ts.isIfStatement(s)) {
       if (!leaves(s.thenStatement)) return stop('an `if` has to end in a return or a throw', s);
+      const test = strip(s.expression), what = ts.isPrefixUnaryExpression(test) && test.operator === K.ExclamationToken ? strip(test.operand) : undefined;
+      if (what && ts.isIdentifier(what)) { // `if (!x) return …`, where x may be missing: after it, x is there
+        const o = expr(what, env); if (typeof o.ty === 'object' && 'opt' in o.ty) {
+          if (!isObject(o.ty.opt)) return stop('this could be missing, or be 0 or empty', what); if (s.elseStatement) return stop('an `else` here is outside the subset', s);
+          const inner = new Map(env), x = nameIn(env, what.text); inner.set(symbolOf(what), { s: x, ty: o.ty.opt }); const a = body([s.thenStatement], new Map(env), s), b = body(rest, inner, s), ty = 'ty' in a.end ? a.end.ty : 'ty' in b.end ? b.end.ty : undefined;
+          if (!ty) return { lines: [], end: { threw: true } }; if ('ty' in b.end && !same(ty, b.end.ty)) stop('this function gives back different kinds of value', s);
+          return { lines: [], end: { missing: o.s, x, a, b, ty } };
+        }
+      }
       const c = expr(s.expression, env); if (c.ty !== 'bool') stop('a test has to be true or false', s.expression);
       const a = body([s.thenStatement], new Map(env), s), b = body(s.elseStatement ? [s.elseStatement, ...rest] : rest, new Map(env), s), ty = 'ty' in a.end ? a.end.ty : 'ty' in b.end ? b.end.ty : undefined;
       if (!ty) return { lines: c.pre, end: { threw: true } }; if ('ty' in b.end && !same(ty, b.end.ty)) stop('this function gives back different kinds of value', s);
@@ -144,9 +202,9 @@ export function formulas(configPath: string, readSource: (file: string) => strin
     return stop(`${K[s.kind]} is outside the subset`, s);
   }
   const leaves = (s: ts.Statement): boolean => ts.isReturnStatement(s) || ts.isThrowStatement(s) || (ts.isBlock(s) && s.statements.length > 0 && leaves(s.statements.at(-1)!)) || (ts.isIfStatement(s) && !!s.elseStatement && leaves(s.thenStatement) && leaves(s.elseStatement));
-  const throwing = (b: Body): boolean => 'threw' in b.end || b.lines.some((l) => l.includes('←')) || ('c' in b.end && (throwing(b.end.a) || throwing(b.end.b)));
+  const throwing = (b: Body): boolean => 'threw' in b.end || b.lines.some((l) => l.includes('←')) || ('a' in b.end && (throwing(b.end.a) || throwing(b.end.b)));
   const write = (b: Body, some: boolean, pad: string): string => {
-    const end = b.end, last = 'threw' in end ? 'none' : 'c' in end ? `if ${end.c} then${nested(end.a, some, pad)}\n${pad}else${nested(end.b, some, pad)}` : some ? `some ${end.s}` : end.s;
+    const end = b.end, last = 'threw' in end ? 'none' : 'missing' in end ? `match ${end.missing} with\n${pad}| none =>${nested(end.a, some, pad)}\n${pad}| some ${end.x} =>${nested(end.b, some, pad)}` : 'c' in end ? `if ${end.c} then${nested(end.a, some, pad)}\n${pad}else${nested(end.b, some, pad)}` : some ? `some ${arg(end.s)}` : end.s;
     return [...b.lines, last].map((l, i) => (i < b.lines.length ? pad + l.replace(/\n/g, '\n' + pad) : pad + l)).join('\n');
   };
   const nested = (b: Body, some: boolean, pad: string): string => (some && b.lines.length ? ' do' : '') + '\n' + write(b, some, pad + '  ');
@@ -156,11 +214,11 @@ export function formulas(configPath: string, readSource: (file: string) => strin
     const d = s.valueDeclaration, f = d && ts.isVariableDeclaration(d) && isConst(d) && d.initializer ? strip(d.initializer) : d;
     if (!d || !f || !(ts.isFunctionDeclaration(f) || ts.isArrowFunction(f)) || !f.body || !ts.isSourceFile(ts.isFunctionDeclaration(f) ? f.parent : (d as ts.VariableDeclaration).parent.parent.parent)) return stop('this function is outside the subset', at);
     if (f.asteriskToken || f.modifiers?.some((m) => m.kind === K.AsyncKeyword) || f.typeParameters) return stop('this kind of function is outside the subset', f);
-    const env: Env = new Map(), params = f.parameters.map((p) => { if (!ts.isIdentifier(p.name) || p.dotDotDotToken || p.initializer || p.questionToken) return stop('this parameter is outside the subset', p); const x = nameIn(env, p.name.text), named = p.type && ts.isTypeReferenceNode(p.type) && ts.isIdentifier(p.type.typeName) && !p.type.typeArguments ? p.type.typeName.text : '', ty: Ty = records.has(named) ? { record: named } : typeOf(checker.getTypeAtLocation(p), p); env.set(symbolOf(p.name), { s: x, ty }); return { x, ty }; });
-    const b: Body = ts.isBlock(f.body) ? body(f.body.statements, env, f) : (({ pre, s, ty }) => ({ lines: pre, end: { s, ty } }))(expr(f.body, env));
+    needing.push(new Map()); const env: Env = new Map(), params = f.parameters.map((p) => { if (!ts.isIdentifier(p.name) || p.dotDotDotToken || p.initializer) return stop('this parameter is outside the subset', p); const x = nameIn(env, p.name.text), ty = typeOf(checker.getTypeAtLocation(p.name), p); env.set(symbolOf(p.name), { s: x, ty }); return { x, ty }; });
+    const b = bodyOf(f, env), needs = [...needing.pop()!];
     if (!('ty' in b.end)) return stop('this function always throws', f);
-    const r: Fn = { name: claim(s.name, f), params, ret: b.end.ty, throws: throwing(b) };
-    defs.push(`/-- ${where(d)} -/\ndef ${r.name} ${params.map((p) => `(${p.x} : ${lean(p.ty)})`).join(' ')} : ${r.throws ? `Option ${lean(r.ret)} := do` : `${lean(r.ret)} :=`}\n${write(b, r.throws, '  ')}`);
+    const r: Fn = { name: claim(s.name, f), params, ret: b.end.ty, throws: throwing(b), needs: needs.map(([n]) => n) };
+    defs.push(`/-- ${where(d)} -/\ndef ${r.name} ${needs.map(([n, t]) => `(${n} : ${t}) `).join('')}${params.map((p) => `(${p.x} : ${lean(p.ty)})`).join(' ')} : ${r.throws ? `Option ${lean(r.ret)} := do` : `${lean(r.ret)} :=`}\n${write(b, r.throws, '  ')}`);
     busy.delete(s); fns.set(s, r); return r;
   }
 
@@ -169,7 +227,7 @@ export function formulas(configPath: string, readSource: (file: string) => strin
   // a changed function would not be the one that was read
   const names = new Set([...fns.keys(), ...consts.keys()]);
   const look = (n: ts.Node): void => { if (ts.isBinaryExpression(n) && n.operatorToken.kind >= K.FirstAssignment && n.operatorToken.kind <= K.LastAssignment && ts.isIdentifier(n.left)) { const s = checker.getSymbolAtLocation(n.left); if (s && names.has(s)) stop('this is changed after it is made', n); } ts.forEachChild(n, look); }; look(file);
-  const text = `/-\nMade by awaitproof from ${config.file}, ${config.from}. Don't change it by hand.\n-/\n${['Awaitproof.Big', ...config.imports].map((i) => `import ${i}`).join('\n')}\nset_option autoImplicit false\nset_option linter.unusedVariables false\nnamespace ${config.namespace}\nopen Awaitproof\n\n${defs.join('\n\n')}\n\nend ${config.namespace}\n`;
+  const text = `/-\nMade by awaitproof from ${config.file}, ${config.from}. Don't change it by hand.\n-/\n${['Awaitproof.Big', 'Awaitproof.Js', ...config.imports].map((i) => `import ${i}`).join('\n')}\nset_option autoImplicit false\nset_option linter.unusedVariables false\nnamespace ${config.namespace}\nopen Awaitproof\n\n${defs.join('\n\n')}\n\nend ${config.namespace}\n`;
   return { lean: text, report: [`read from ${config.file}: ${[...fns.values()].map((f) => f.name).join(', ')}`, `could throw: ${[...fns.values()].filter((f) => f.throws).map((f) => f.name).join(', ') || 'none'}`] };
 }
 

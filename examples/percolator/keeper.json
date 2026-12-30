@@ -1,10 +1,25 @@
 {
   "root": "source",
   "file": "src/next/keeper.ts",
-  "functions": ["marginNeeded", "payable"],
+  "functions": ["marginNeeded", "payable", "isUpToDate"],
   "namespace": "Keeper",
   "out": "PercolatorTs/Generated.lean",
-  "imports": ["Percolator.Records"],
-  "records": { "Leg": "Percolator.Rec.Leg", "Market": "Percolator.Rec.Market" },
-  "from": "percolator-cli at 5a4afcd5a6e47d8caf303e1f781306943dab4779 (Apache-2.0)"
+  "imports": ["PercolatorTs.Portfolio"],
+  "records": {
+    "Leg": "Percolator.Rec.Leg",
+    "Market": "Percolator.Rec.Market",
+    "Portfolio": "PercolatorTs.Portfolio"
+  },
+  "from": "percolator-cli at 5a4afcd5a6e47d8caf303e1f781306943dab4779 (Apache-2.0)",
+  "opaque": {
+    "PublicKey": {
+      "lean": "LeanSVM.Verify.Pubkey",
+      "methods": {
+        "toBase58": "String"
+      }
+    }
+  },
+  "modules": {
+    "@solana/web3.js": "web3.d.ts"
+  }
 }

@@ -118,4 +118,71 @@ theorem payable_matches : PayableMatches := by
   have ⟨_, _, gains, _⟩ := sums [p] (by simp) (by simpa using own) l.market (each l hl).1
   exact pays _ _ (Nat.le_trans (held hl (·.posPnl.toNat)) gains)
 
+/-! ### The decision -/
+
+theorem side_flat (l : Rec.Leg) : ((l.side.toNat : Int) = Keeper.FLAT) ↔ l.side = SIDE_FLAT := by
+  have : SIDE_FLAT.toNat = 0 := rfl
+  rw [← UInt8.toNat_inj, this]; unfold Keeper.FLAT; omega
+
+theorem index_same (l : Rec.Leg) (m : Rec.Market) : Keeper.indexOf l m = ↑(index m l.side).toNat := by
+  unfold Keeper.indexOf index
+  by_cases s : l.side = SIDE_LONG
+  · rw [ite_eq_left ((side_long l).mpr (by simp [s])), ite_eq_left s]
+  · rw [ite_eq_right (fun x => s (by simpa using (side_long l).mp x)), ite_eq_right s]
+
+theorem eq64 (a b : UInt64) : ((a.toNat : Int) = b.toNat) ↔ a = b := by rw [← UInt64.toNat_inj]; omega
+theorem le64 (a b : UInt64) : ((a.toNat : Int) ≤ b.toNat) ↔ a ≤ b := by rw [UInt64.le_iff_toNat_le]; omega
+theorem zero64 (a : UInt64) : ((a.toNat : Int) = 0) ↔ a = 0 := by rw [← UInt64.toNat_inj]; simp
+
+theorem gives_back {α : Type} (x : Option α) : (x >>= fun v => some v) = x := by cases x <;> rfl
+
+theorem ours_match {toBase58 : Pubkey → String} {c : Chain} {pid dex p : Pubkey} {P : Portfolio} {markets : String → Option Rec.Market} (ours : Option (String → Bool))
+    (sane : Sane c pid dex) (own : PortfolioOf c pid dex p) (read : HasRead toBase58 c p P markets) :
+    ∃ answer, Keeper.isUpToDate toBase58 P markets ours = some answer ∧
+      (answer = true ↔ ∀ l ∈ positions c p, (∀ o, ours = some o → o (toBase58 l.market) = true) → Current c p l) := by
+  have capital : P.capital = (portfolioAt c p).capital := congrArg Rec.Portfolio.capital read.header
+  unfold Keeper.isUpToDate
+  rw [read.legs]
+  rw [gives_back]
+  refine Awaitproof.Js.every_iff fun l hl => ?_
+  have market : Keeper.marketOf toBase58 markets l = some (marketAt c l.market) := by unfold Keeper.marketOf; rw [read.markets l hl]
+  have needed := margin_matches c pid dex p sane own l hl
+  have paid := payable_matches c pid dex p sane own l hl
+  simp only [market, needed, paid, index_same, side_flat, eq64, le64, capital, zero64, Option.bind_eq_bind, Option.bind_some, gives_back]
+  unfold Current mm im
+  simp only [Int.natCast_inj, Int.natCast_eq_zero]
+  generalize payable (marketAt c l.market) (marketAt c l.market).totalPosPnl.toNat l.posPnl.toNat = pays
+  generalize marginNeeded l (marketAt c l.market) (marketAt c l.market).mmBps = keeps
+  generalize marginNeeded l (marketAt c l.market) (marketAt c l.market).imBps = opens
+  cases ours with
+  | none => by_cases f : l.side = SIDE_FLAT <;> by_cases e : l.entryK = index (marketAt c l.market) l.side <;> by_cases h1 : l.cachedMm.toNat = keeps <;> by_cases h2 : l.cachedIm.toNat = opens <;> by_cases h3 : pays = 0 <;> simp [f, e, h1, h2, h3] <;>
+      -- only where the code asks in another order
+      by_cases h4 : l.lockedMm ≤ l.cachedMm <;> simp [h4] <;> by_cases h5 : (portfolioAt c p).capital = 0 <;> simp [h5] <;> by_cases h6 : l.lockedMm = l.cachedMm <;> simp [h6]
+  | some o =>
+    cases mine : o (toBase58 l.market) with
+    | false => exact ⟨true, by simp [mine], by simp [mine]⟩
+    | true => by_cases f : l.side = SIDE_FLAT <;> by_cases e : l.entryK = index (marketAt c l.market) l.side <;> by_cases h1 : l.cachedMm.toNat = keeps <;> by_cases h2 : l.cachedIm.toNat = opens <;> by_cases h3 : pays = 0 <;> simp [f, e, h1, h2, h3, mine] <;>
+      by_cases h4 : l.lockedMm ≤ l.cachedMm <;> simp [h4] <;> by_cases h5 : (portfolioAt c p).capital = 0 <;> simp [h5] <;> by_cases h6 : l.lockedMm = l.cachedMm <;> simp [h6]
+
+/-- `UpToDate` is `Current` for every position: it asks about the capital once, and `isUpToDate` at each position. -/
+theorem up_to_date_iff {c : Chain} {p : Pubkey} : UpToDate c p ↔ ∀ l ∈ positions c p, Current c p l := by
+  constructor
+  · intro ⟨settled, pays, full⟩ l hl
+    exact ⟨settled l hl, (pays l hl).1, (pays l hl).2, full.imp id fun f => f l hl⟩
+  · intro all
+    refine ⟨fun l hl => (all l hl).1, fun l hl => ⟨(all l hl).2.1, (all l hl).2.2.1⟩, ?_⟩
+    by_cases z : (portfolioAt c p).capital = 0
+    · exact .inl z
+    · exact .inr fun l hl => (all l hl).2.2.2.resolve_left z
+
+theorem up_to_date_matches : UpToDateMatches := by
+  intro toBase58 c pid dex p P markets sane own read
+  have ⟨answer, e, i⟩ := ours_match none sane own read
+  exact ⟨answer, e, by rw [i, up_to_date_iff]; exact ⟨fun h l hl => h l hl (by simp), fun h l hl _ => h l hl⟩⟩
+
+theorem ours_matches : OursMatches := by
+  intro toBase58 c pid dex p P markets ours sane own read
+  have ⟨answer, e, i⟩ := ours_match (some ours) sane own read
+  exact ⟨answer, e, by rw [i]; exact ⟨fun h l hl o => h l hl (by simpa using o), fun h l hl o => h l hl (o ours rfl)⟩⟩
+
 end PercolatorTs
