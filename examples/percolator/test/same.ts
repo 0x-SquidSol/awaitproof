@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { decides, inputs, load, portfolios } from './run.ts';
+import { decides, inputs, lists, load, portfolios, risks } from './run.ts';
 const here = path.join(import.meta.dirname, '..'), k = await load(fs.readFileSync(path.join(here, 'source/src/next/keeper.ts'), 'utf8')), all = inputs(3000);
 // also what `Sane` rules out, where the two formulas may differ but the translation may not: units that don't add up
 const odd = inputs(1000).map((i) => ({ ...i, l: { ...i.l, side: 1 + (Number(i.bps) % 2), rawBasis: 7n }, m: { ...i.m, rawBasisLong: i.bps % 5n, oiLong: i.bps % 3n } }));
@@ -12,6 +12,11 @@ const lines = cases.map(({ p, list, missing, ours }, i) => [p.capital, missing, 
   ...p.legs.flatMap((l) => [l.at, l.side, l.rawBasis, l.entryK, l.posPnl, l.cachedMm, l.cachedIm, l.lockedMm])].join(' ') + ` ${['no', 'yes', 'throws'].indexOf(said[i])}`);
 console.log(`isUpToDate says ${(['yes', 'no', 'throws'] as const).map((x) => `${x} ${said.filter((y) => y === x).length} times`).join(', ')}`);
 const decided = path.join(here, '.lake/decided.txt'); fs.writeFileSync(decided, lines.join('\n'));
+const near = risks(4000), listed = near.map((c) => lists(k, c));
+const takes = near.map(({ p, list, missing, slot }, i) => [slot, missing, p.capital, p.totalLockedMm, p.totalMm, ...list.flatMap((m) => [m.status, m.markPrice, m.lastOracleSlot, m.maxStaleness, m.oiLong, m.oiShort, m.rawBasisLong, m.rawBasisShort]),
+  ...p.legs.flatMap((l) => [l.at, l.side, l.rawBasis, l.posPnl, l.cachedMm, l.lockedMm])].join(' ') + `|${listed[i]}`);
+console.log(`takeable lists ${[0, 1, 2, 3, 4].map((n) => `${n}: ${listed.filter((x) => x !== 'throws' && (x === 'nobody' ? 0 : x.split(',').length) === n).length} times`).join(', ')}; it throws ${listed.filter((x) => x === 'throws').length} times`);
+const taken = path.join(here, '.lake/taken.txt'); fs.writeFileSync(taken, takes.join('\n'));
 const data = path.join(here, '.lake/same.txt'), lean = path.join(here, '.lake/Same.lean'); fs.writeFileSync(data, rows.join('\n'));
 fs.writeFileSync(lean, `import PercolatorTs.Generated
 open Percolator
@@ -40,6 +45,27 @@ def decided (r : String) : Bool :=
     let answer := Keeper.isUpToDate (fun k => toString k.w0.toNat) P (fun key => if has missing key then none else ms[key.toNat!]?) (if ours < 0 then none else some (has ours))
     rest.getLast! == (match answer with | some false => 0 | some true => 1 | none => 2)
   | _ => false
+def riskMarket : List Int → Rec.Market
+  | [status, mark, last, stale, ol, os, rl, rs] => { Rec.Market.readBytes ByteArray.empty with status := UInt8.ofNat status.toNat, markPrice := u mark, lastOracleSlot := u last, maxStaleness := u stale, oiLong := u ol, oiShort := u os, rawBasisLong := u rl, rawBasisShort := u rs }
+  | _ => Rec.Market.readBytes ByteArray.empty
+-- the place of a position is kept in \`marketId\`, which \`takeable\` doesn't read
+def riskLegs (n : Nat) : List Int → List Rec.Leg
+  | m :: side :: raw :: gain :: mm :: lock :: rest => { Rec.Leg.readBytes ByteArray.empty with marketId := UInt64.ofNat n, market := { LeanSVM.Verify.Pubkey.zero with w0 := u m }, side := UInt8.ofNat side.toNat, rawBasis := u raw, posPnl := u gain, cachedMm := u mm, lockedMm := u lock } :: riskLegs (n + 1) rest
+  | _ => []
+def taken (r : String) : Bool :=
+  match r.splitOn "|" with
+  | [given, said] => match (given.splitOn " ").map String.toInt! with
+    | slot :: missing :: capital :: locked :: margins :: rest =>
+      let ms := #[riskMarket (rest.take 8), riskMarket ((rest.drop 8).take 8), riskMarket ((rest.drop 16).take 8)]
+      let P : PercolatorTs.Portfolio := { toPortfolio := { Rec.Portfolio.readBytes ByteArray.empty with capital := u capital, totalLockedMm := u locked, totalMm := u margins }, legs := riskLegs 0 (rest.drop 24) }
+      let answer := Keeper.takeable (fun k => toString k.w0.toNat) Awaitproof.Js.insertion P (fun key => if key.toInt! = missing then none else ms[key.toNat!]?) slot
+      said == (match answer with | none => "throws" | some [] => "nobody" | some l => ",".intercalate (l.map fun x => toString x.marketId.toNat))
+    | _ => false
+  | _ => false
+#eval show IO Unit from do
+  let rows := (← IO.FS.lines ${JSON.stringify(taken.replace(/\\/g, '/'))})
+  IO.println s!"takeovers: {(rows.filter taken).size} of {rows.size} the same"
+  for r in (rows.filter (!taken ·)).toList.take 2 do IO.println s!"DIFFERENT {r}"
 #eval show IO Unit from do
   let rows := (← IO.FS.lines ${JSON.stringify(decided.replace(/\\/g, '/'))})
   IO.println s!"decisions: {(rows.filter decided).size} of {rows.size} the same"
@@ -49,4 +75,4 @@ def decided (r : String) : Bool :=
   IO.println s!"sums: {(rows.filter check).size} of {rows.size} the same"
   for r in (rows.filter (!check ·)).toList.take 3 do IO.println s!"DIFFERENT {r}"
 `);
-const out = execFileSync('lake', ['env', 'lean', lean], { cwd: here, encoding: 'utf8' }); console.log(out.trim()); process.exit(out.includes(`sums: ${rows.length} of ${rows.length} the same`) && out.includes(`decisions: ${lines.length} of ${lines.length} the same`) ? 0 : 1);
+const out = execFileSync('lake', ['env', 'lean', lean], { cwd: here, encoding: 'utf8' }); console.log(out.trim()); process.exit(out.includes(`sums: ${rows.length} of ${rows.length} the same`) && out.includes(`decisions: ${lines.length} of ${lines.length} the same`) && out.includes(`takeovers: ${takes.length} of ${takes.length} the same`) ? 0 : 1);

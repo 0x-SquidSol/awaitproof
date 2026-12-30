@@ -3,7 +3,8 @@ import ts from '../../../tool/node_modules/typescript/lib/typescript.js';
 
 export type Input = { l: Record<string, any>; m: Record<string, any>; bps: bigint; gain: bigint };
 export type Case = { p: { capital: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; ours: number };
-export type Keeper = { isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint };
+export type Risk = { p: { capital: bigint; totalLockedMm: bigint; totalMm: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; slot: bigint };
+export type Keeper = { takeable(p: object, markets: Map<string, any>, slot: bigint): Record<string, any>[]; contractsOf(l: object, m: object): bigint; isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint };
 /** The file without its imports, which these functions don't need: only `U64_MAX`, as `wire.ts` has it. */
 export async function load(text: string): Promise<Keeper> {
   const js = ts.transpile(text.replace(/^import .*$/gm, ''), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
@@ -15,6 +16,26 @@ export function decides(k: Keeper, { p, list, missing, ours }: Case): 'yes' | 'n
   const some = (bits: number) => [0, 1, 2].filter((i) => bits & (1 << i)).map(String), markets = new Map(list.map((m, i): [string, any] => [String(i), m]));
   for (const i of some(missing)) markets.delete(i);
   try { return k.isUpToDate(p, markets, ours < 0 ? undefined : new Set(some(ours))) ? 'yes' : 'no'; } catch { return 'throws'; }
+}
+
+/** The places of the positions that it lists, in its order, or that it throws. */
+export function lists(k: Keeper, { p, list, missing, slot }: Risk): string {
+  const markets = new Map(list.map((m, i): [string, any] => [String(i), m])); if (missing >= 0) markets.delete(String(missing));
+  try { return k.takeable(p, markets, slot).map((l) => l.n).join(',') || 'nobody'; } catch { return 'throws'; }
+}
+
+/** Portfolios that are often near a limit: small numbers, so that both sides of a comparison are often equal, and sides that were cut. */
+export function risks(n: number): Risk[] {
+  let s = 4242n; const next = () => (s = (s * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n)) >> 11n, upTo = (n: bigint) => next() % n, seldom = <T>(x: T, or: () => T) => (upTo(10n) === 0n ? or() : x);
+  return Array.from({ length: n }, () => {
+    const list = Array.from({ length: 3 }, () => { const oiLong = upTo(6n), oiShort = upTo(6n); return { status: Number(seldom(0n, () => upTo(4n))), markPrice: seldom(7n, () => 0n), lastOracleSlot: upTo(6n), maxStaleness: 2n + upTo(4n), oiLong, oiShort, rawBasisLong: oiLong + (upTo(2n) === 0n ? 0n : upTo(20n)), rawBasisShort: oiShort + (upTo(2n) === 0n ? 0n : upTo(20n)) }; });
+    const legs = Array.from({ length: Number(upTo(5n)) }, (_, n) => {
+      const at = Number(upTo(3n)), m = list[at], side = Number(seldom(1n + upTo(2n), () => 0n)), cachedMm = upTo(40n);
+      return { n, at, side, rawBasis: side === 0 ? 0n : upTo((side === 1 ? m.rawBasisLong : m.rawBasisShort) + 1n), posPnl: upTo(2n) === 0n ? 0n : upTo(12n), cachedMm, lockedMm: seldom(upTo(cachedMm + 1n), () => cachedMm + upTo(3n)), market: { toBase58: () => String(at) } };
+    });
+    const sum = (f: 'cachedMm' | 'lockedMm' | 'posPnl') => legs.reduce((a, l) => a + l[f], 0n), totalLockedMm = seldom(sum('lockedMm'), () => upTo(60n)), capital = upTo(20n);
+    return { p: { capital, totalLockedMm, totalMm: upTo(3n) === 0n ? capital + totalLockedMm + sum('posPnl') + upTo(3n) : sum('cachedMm'), legs }, list, missing: upTo(30n) === 0n ? Number(upTo(3n)) : -1, slot: upTo(11n) };
+  });
 }
 
 /** Portfolios in three markets. Most are up to date, or miss it in one place, so that every test in the code decides some of them. */
