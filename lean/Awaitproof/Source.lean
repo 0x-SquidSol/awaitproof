@@ -24,7 +24,7 @@ deriving Inhabited
 
 mutual
 inductive Exp where
-  | num (n : Nat) | big (n : Nat) | str (s : String) | bool (b : Bool)
+  | num (n : Int) | big (n : Int) | str (s : String) | bool (b : Bool)
   | var (x : String)
   | list (items : List Item)
   | obj (parts : List Part)
