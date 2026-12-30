@@ -40,6 +40,19 @@ theorem filter_eq {f : α → Option Bool} {P : α → Prop} [DecidablePred P] :
     · have : b = false := by cases b with | false => rfl | true => exact absurd (i.mp rfl) p
       simp [filter, e, more, p, this]
 
+/-- `list.map(f)`: what `f` gives for each element, in the same order. If `f` throws, so does this. -/
+def map {β : Type} (f : α → Option β) : List α → Option (List β)
+  | [] => some []
+  | a :: rest => do
+    let b ← f a
+    let more ← map f rest
+    some (b :: more)
+
+/-- When `f` never throws here, `map` is the usual one. -/
+theorem map_eq {β : Type} {f : α → Option β} {g : α → β} : ∀ {l : List α}, (∀ a ∈ l, f a = some (g a)) → map f l = some (l.map g)
+  | [], _ => rfl
+  | a :: rest, h => by simp [map, h a (by simp), map_eq (l := rest) fun x hx => h x (by simp [hx])]
+
 /-- `list.reduce(f, start)`: from the first to the last. If `f` throws, so does this. -/
 def reduce {β : Type} (f : β → α → Option β) (start : β) : List α → Option β
   | [] => some start
@@ -52,6 +65,15 @@ theorem reduce_sum {f : Int → α → Option Int} {g : α → Nat} : ∀ {l : L
   | a :: rest, start, h => by
     simp only [reduce, h a (by simp), Option.bind_eq_bind, Option.bind_some, List.map_cons, List.sum_cons]
     rw [reduce_sum fun x hx => h x (by simp [hx])]
+    simp only [Option.some.injEq]; omega
+
+/-- The same for steps that may add less than nothing. -/
+theorem reduce_sum_int {f : Int → α → Option Int} {g : α → Int} : ∀ {l : List α} {start : Int},
+    (∀ a ∈ l, ∀ sum, f sum a = some (sum + g a)) → reduce f start l = some (start + (l.map g).sum)
+  | [], start, _ => by simp [reduce]
+  | a :: rest, start, h => by
+    simp only [reduce, h a (by simp), Option.bind_eq_bind, Option.bind_some, List.map_cons, List.sum_cons]
+    rw [reduce_sum_int fun x hx => h x (by simp [hx])]
     simp only [Option.some.injEq]; omega
 
 /-! ### Sorting

@@ -1,5 +1,5 @@
 // Turns functions that only work something out, in whole numbers (`bigint`), into Lean definitions that do the same.
-// They may read records, go through a list with `every`, `filter`, `reduce` and `sort`, and look things up in a `Map` or a `Set`.
+// They may read records, go through a list with `every`, `filter`, `map`, `reduce` and `sort`, and look things up in a `Map` or a `Set`.
 // What isn't in the subset is an error here, with its place in the file: never skipped, never guessed.
 //
 //   node tool/formulas.ts examples/percolator/keeper.json
@@ -8,7 +8,7 @@
 // throws when b is 0. A function that could throw gives back an `Option`, and `none` means that it threw.
 // A `number` may only be compared, or turned into a `bigint`, so its rounding never matters.
 // A `Map` or a `Set` with texts as keys becomes a function from texts: nothing here changes one.
-// `sort` changes its list, so it may only stand right behind `filter`, which makes a new one. How an engine sorts is left
+// `sort` changes its list, so it may only stand right behind `filter` or `map`, which make a new one. How an engine sorts is left
 // open (`Js.Engine`): the order is known only once the comparison is proved to be consistent.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,14 +17,14 @@ import { changed, small, topNames, WORDS } from './names.ts';
 
 type Config = {
   root: string; file: string; functions: string[]; namespace: string; out: string; imports: string[];
-  records: Record<string, string>; // the name of a TypeScript type -> the Lean structure with the same fields
+  records: Record<string, string>; // a TypeScript type, such as `Leg` or `At<Leg>` -> the Lean structure with the same fields
   // classes that aren't looked into. A method of one is a function that nothing is known about: it becomes a parameter.
   opaque?: Record<string, { lean: string; methods: Record<string, 'String'> }>;
   modules?: Record<string, string>; // a package -> a file with the types of what is used from it
   from: string; // where the file comes from, for the first line of what is written
 };
 export class Refused extends Error {}
-type Ty = 'big' | 'num' | 'bool' | 'str' | 'set' | { record: string } | { opaque: string } | { pair: Ty[] } | { list: Ty } | { map: Ty } | { opt: Ty } | { takes: Ty[]; gives: Ty; throws: boolean };
+type Ty = 'big' | 'num' | 'bool' | 'str' | 'set' | { record: string } | { opaque: string } | { pair: Ty[] } | { list: Ty } | { map: Ty } | { opt: Ty } | { fields: [string, Ty][] } | { takes: Ty[]; gives: Ty; throws: boolean };
 type E = { pre: string[]; s: string; ty: Ty };
 type Fn = { name: string; params: { x: string; ty: Ty }[]; ret: Ty; throws: boolean; needs: string[] };
 type Env = Map<ts.Symbol, { s: string; ty: Ty }>;
@@ -45,9 +45,12 @@ export function formulas(configPath: string, readSource: (file: string) => strin
   const strip = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) || ts.isSatisfiesExpression(e) ? strip(e.expression) : e);
   const symbolOf = (n: ts.Node): ts.Symbol => { const s = checker.getSymbolAtLocation(n) ?? stop('this name leads nowhere', n); return s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s; };
   const isConst = (d: ts.VariableDeclaration) => ts.isVariableDeclarationList(d.parent) && !!(d.parent.flags & ts.NodeFlags.Const);
-  const recordTypes = new Map([...records.keys()].map((name) => { const s = checker.resolveName(name, file, ts.SymbolFlags.Type, false) ?? stop(`no type ${name} in ${config.file}`); return [checker.getDeclaredTypeOfSymbol(s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s), name]; }));
+  const declared = (name: string) => { const s = checker.resolveName(name, file, ts.SymbolFlags.Type, false) ?? stop(`no type ${name} in ${config.file}`); return checker.getDeclaredTypeOfSymbol(s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s); };
+  const recordTypes = new Map([...records.keys()].filter((name) => !name.includes('<')).map((name) => [declared(name), name]));
+  const generic = [...records.keys()].filter((name) => name.includes('<')).map((name) => { const [, of, given] = /^(\w+)<(\w+)>$/.exec(name) ?? stop(`${name} is not a name, or a name with one type`); return { name, of: declared(of), given: declared(given) }; });
+  const recordOf = (t: ts.Type) => { const target = (t as ts.TypeReference).target as ts.GenericType | undefined, one = target?.typeParameters?.length === 1 ? checker.getTypeArguments(t as ts.TypeReference)[0] : undefined; return one && target !== t ? generic.find((g) => g.of === target && g.given === one)?.name : undefined; };
   const typeOf = (t: ts.Type, n: ts.Node): Ty => {
-    const no = () => stop(`the type ${checker.typeToString(t).slice(0, 100)} is outside the subset`, n), record = recordTypes.get(t); if (record) return { record };
+    const no = () => stop(`the type ${checker.typeToString(t).slice(0, 100)} is outside the subset`, n), record = recordTypes.get(t) ?? recordOf(t); if (record) return { record };
     const parts = t.isUnion() ? t.types : [t], every = (f: number) => parts.every((p) => p.flags & f), args = () => checker.getTypeArguments(t as ts.TypeReference);
     if (every(ts.TypeFlags.BigIntLike)) return 'big'; if (every(ts.TypeFlags.NumberLike)) return 'num'; if (every(ts.TypeFlags.BooleanLike)) return 'bool'; if (every(ts.TypeFlags.StringLike)) return 'str';
     if (parts.some((p) => p.flags & ts.TypeFlags.Undefined)) { const rest = checker.getNonNullableType(t); return rest === t || parts.some((p) => p.flags & ts.TypeFlags.Null) ? no() : { opt: typeOf(rest, n) }; }
@@ -59,7 +62,7 @@ export function formulas(configPath: string, readSource: (file: string) => strin
     return no();
   };
   const lean = (t: Ty): string => (t === 'bool' ? 'Bool' : t === 'str' ? 'String' : t === 'set' ? '(String → Bool)' : typeof t === 'string' ? 'Int' : 'record' in t ? records.get(t.record)! : 'opaque' in t ? config.opaque![t.opaque].lean
-    : 'takes' in t ? stop('a function can only be called') : 'list' in t ? `(List ${lean(t.list)})` : 'map' in t ? `(String → Option ${lean(t.map)})` : 'opt' in t ? `(Option ${lean(t.opt)})` : `(${t.pair.map(lean).join(' × ')})`);
+    : 'takes' in t ? stop('a function can only be called') : 'list' in t ? `(List ${lean(t.list)})` : 'map' in t ? `(String → Option ${lean(t.map)})` : 'opt' in t ? `(Option ${lean(t.opt)})` : 'fields' in t ? `(${t.fields.map(([, f]) => lean(f)).join(' × ')})` : `(${t.pair.map(lean).join(' × ')})`);
   const isObject = (t: Ty) => t === 'set' || typeof t === 'object' && !('opt' in t) && !('takes' in t); // never false in a test, unlike 0 or ''
   const same = (a: Ty, b: Ty) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -90,6 +93,8 @@ export function formulas(configPath: string, readSource: (file: string) => strin
     const x = temp(); return { pre: [...pre, `let ${x} : ${lean(a.ty)} ← if ${c} then ${block(a.pre, a.s, '  ')} else ${block(b.pre, b.s, '  ')}`], s: x, ty: a.ty };
   };
 
+  // An object that is made here, such as `{ p, result }`, is the values of its fields, in the order of their names.
+  const field = (o: E, fields: [string, Ty][], name: ts.Node): E => { const i = fields.findIndex(([n]) => n === name.getText()); return i < 0 ? stop('there is no such field', name) : { pre: o.pre, s: fields.length === 1 ? o.s : o.s + '.2'.repeat(i) + (i < fields.length - 1 ? '.1' : ''), ty: fields[i][1] }; };
   function expr(node: ts.Expression, env: Env): E {
     const e = strip(node);
     if (ts.isBigIntLiteral(e)) { const t = e.text.replace(/n$/, '').replace(/_/g, ''); return { pre: [], s: `(${BigInt(t)} : Int)`, ty: 'big' }; }
@@ -99,14 +104,15 @@ export function formulas(configPath: string, readSource: (file: string) => strin
       const s = symbolOf(e), v = env.get(s) ?? consts.get(s); if (v) return typeof v.ty === 'object' && 'takes' in v.ty ? stop('a function can only be called', e) : { pre: [], ...v };
       const d = s.valueDeclaration;
       if (d && ts.isVariableDeclaration(d) && isConst(d) && d.initializer && ts.isSourceFile(d.parent.parent.parent)) {
-        const t = expr(d.initializer, new Map()); if (t.pre.length) stop('a constant that could throw', d); const name = claim(s.name, d);
+        const t = expr(d.initializer, new Map()); if (t.pre.length) stop('a constant that could throw', d); if (typeof t.ty !== 'string' || t.ty === 'set') stop('a constant with parts could be changed after it is made', d); const name = claim(s.name, d);
         defs.push(`/-- ${where(d)} -/\ndef ${name} : ${lean(t.ty)} := ${t.s}`); consts.set(s, { s: name, ty: t.ty }); return { pre: [], s: name, ty: t.ty };
       }
       return stop('this name is outside the subset', e);
     }
     if (ts.isPropertyAccessExpression(e) && !e.questionDotToken) {
-      const b = expr(e.expression, env); if (typeof b.ty !== 'object' || !('record' in b.ty)) return stop('only the fields of a record can be read', e);
-      const ty = typeOf(checker.getTypeAtLocation(e), e); if (typeof ty === 'object' && ('list' in ty || 'opaque' in ty)) return { pre: b.pre, s: `${b.s}.${e.name.text}`, ty };
+      const b = expr(e.expression, env); if (typeof b.ty === 'object' && 'fields' in b.ty) return field(b, b.ty.fields, e.name);
+      if (typeof b.ty !== 'object' || !('record' in b.ty)) return stop('only the fields of a record can be read', e);
+      const ty = typeOf(checker.getTypeAtLocation(e), e); if (typeof ty === 'object' && ('list' in ty || 'opaque' in ty || 'record' in ty)) return { pre: b.pre, s: `${b.s}.${e.name.text}`, ty };
       if (ty !== 'big' && ty !== 'num') return stop('this field is outside the subset', e);
       return { pre: b.pre, s: `(${b.s}.${e.name.text}.toNat : Int)`, ty };
     }
@@ -117,6 +123,14 @@ export function formulas(configPath: string, readSource: (file: string) => strin
       return stop('this is outside the subset', e);
     }
     if (ts.isConditionalExpression(e)) { const c = expr(e.condition, env); if (c.ty !== 'bool') stop('a test has to be true or false', e.condition); return choose(prop(c), expr(e.whenTrue, env), expr(e.whenFalse, env), e, c.pre); }
+    if (ts.isObjectLiteralExpression(e) && e.properties.length) {
+      const given = e.properties.map((p): [string, E] => {
+        if (ts.isShorthandPropertyAssignment(p)) { const s = checker.getShorthandAssignmentValueSymbol(p) ?? stop('this name leads nowhere', p), v = env.get(s) ?? stop('this name is outside the subset', p); if (typeof v.ty === 'object' && 'takes' in v.ty) stop('a function can only be called', p); return [p.name.text, { pre: [], ...v }]; }
+        if (!ts.isPropertyAssignment(p) || !ts.isIdentifier(p.name) || p.name.text === '__proto__') return stop('this object is outside the subset', p); return [p.name.text, expr(p.initializer, env)];
+      });
+      const sorted = [...given].sort(([a], [b]) => (a < b ? -1 : 1)); if (new Set(given.map(([n]) => n)).size !== given.length) return stop('a field is there twice', e);
+      return { pre: given.flatMap(([, x]) => x.pre), s: sorted.length === 1 ? sorted[0][1].s : `(${sorted.map(([, x]) => x.s).join(', ')})`, ty: { fields: sorted.map(([n, x]) => [n, x.ty]) } };
+    }
     if (ts.isArrayLiteralExpression(e) && e.elements.length > 1) { const p = e.elements.map((x) => (ts.isSpreadElement(x) || ts.isOmittedExpression(x) ? stop('this list is outside the subset', x) : expr(x, env))); return { pre: p.flatMap((x) => x.pre), s: `(${p.map((x) => x.s).join(', ')})`, ty: { pair: p.map((x) => x.ty) } }; }
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.AmpersandAmpersandToken && ts.isIdentifier(strip(e.left))) { // `x && …`, where x may be missing
       const o = expr(e.left, env); if (typeof o.ty === 'object' && 'opt' in o.ty) {
@@ -175,8 +189,12 @@ export function formulas(configPath: string, readSource: (file: string) => strin
           const { xs, b, ty } = lambda(f, [of], env); if (ty !== 'bool') return stop('this function has to give back true or false', f);
           const v = temp(); return { pre: [...o.pre, `let ${v} ← Js.${name} (fun ${xs[0]} => do\n${write(b, true, '    ')}) ${o.s}`], s: v, ty: name === 'every' ? 'bool' : o.ty };
         }
+        if (name === 'map') {
+          const { xs, b, ty } = lambda(f, [of], env), v = temp();
+          return { pre: [...o.pre, `let ${v} ← Js.map (fun ${xs[0]} => do\n${write(b, true, '    ')}) ${o.s}`], s: v, ty: { list: ty } };
+        }
         if (name === 'sort') {
-          const list = strip(e.expression.expression); if (!ts.isCallExpression(list) || !ts.isPropertyAccessExpression(list.expression) || list.expression.name.text !== 'filter') return stop('`sort` changes the list, so it may only stand right behind `filter`', e);
+          const list = strip(e.expression.expression); if (!ts.isCallExpression(list) || !ts.isPropertyAccessExpression(list.expression) || !['filter', 'map'].includes(list.expression.name.text)) return stop('`sort` changes the list, so it may only stand right behind `filter` or `map`', e);
           const { xs, b, ty } = lambda(f, [of, of], env); if (ty !== 'num' || throwing(b)) return stop('this function has to give back a number, and never throw', f);
           need('engine', 'Js.Engine', env, e);
           const v = temp(); return { pre: [...o.pre, `let ${v} := engine.sort (fun ${xs.join(' ')} =>\n${write(b, false, '    ')}) ${o.s}`], s: v, ty: o.ty };
@@ -194,8 +212,17 @@ export function formulas(configPath: string, readSource: (file: string) => strin
   // A function inside another: it sees the names around it, which never change.
   function lambda(f: ts.ArrowFunction, kinds: Ty[], env: Env): { xs: string[]; b: Body; ty: Ty } {
     if (f.modifiers || f.typeParameters || f.parameters.length !== kinds.length) return stop('this kind of function is outside the subset', f);
-    const inner: Env = new Map(env), xs = f.parameters.map((p, i) => { if (!ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken || p.questionToken) return stop('this parameter is outside the subset', p); const x = nameIn(inner, p.name.text); inner.set(symbolOf(p.name), { s: x, ty: kinds[i] }); return x; });
-    const b = bodyOf(f, inner); return 'ty' in b.end ? { xs, b, ty: b.end.ty } : stop('this function always throws', f);
+    const inner: Env = new Map(env), parts: string[] = [], xs = f.parameters.map((p, i) => {
+      if (p.initializer || p.dotDotDotToken || p.questionToken) return stop('this parameter is outside the subset', p); const kind = kinds[i];
+      if (ts.isObjectBindingPattern(p.name) && typeof kind === 'object' && 'fields' in kind) { // `({ p }) => …`
+        const o = temp(); for (const el of p.name.elements) {
+          if (!ts.isIdentifier(el.name) || el.initializer || el.dotDotDotToken || (el.propertyName && !ts.isIdentifier(el.propertyName))) return stop('this parameter is outside the subset', el);
+          const x = nameIn(inner, el.name.text), part = field({ pre: [], s: o, ty: kind }, kind.fields, el.propertyName ?? el.name); parts.push(`let ${x} := ${part.s}`); inner.set(symbolOf(el.name), { s: x, ty: part.ty });
+        }
+        return o;
+      }
+      if (!ts.isIdentifier(p.name)) return stop('this parameter is outside the subset', p); const x = nameIn(inner, p.name.text); inner.set(symbolOf(p.name), { s: x, ty: kinds[i] }); return x; });
+    const b = bodyOf(f, inner); b.lines.unshift(...parts); return 'ty' in b.end ? { xs, b, ty: b.end.ty } : stop('this function always throws', f);
   }
 
   // The rest of a function, from these statements on, as a value with whatever has to be worked out first.
