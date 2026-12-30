@@ -44,7 +44,8 @@ follows.
 - **`readMarket` and `readPortfolio` read what the program reads.** Out of any bytes, every field is the one that
   percolator-lean's `Records.lean` says it is. They throw exactly when the size or the first four letters are wrong. The
   same page puts this together with `isUpToDate`: from the raw bytes of a portfolio and its markets to the right answer.
-  The other eight readers in that file aren't covered.
+  The other eight readers in that file aren't covered. These two promises are also proved about the TypeScript itself,
+  without trusting the translation (see below).
 - `marginNeeded` is `Accounts.marginNeeded`, `payable` is `Positions.payable`, and `contractsOf` is
   `Positions.contracts`.
 
@@ -54,7 +55,8 @@ with any number of markets. Both sides come from the real files, at fixed commit
 [`TakeoverClaim.lean`](examples/percolator/PercolatorTs/TakeoverClaim.lean),
 [`RefreshClaim.lean`](examples/percolator/PercolatorTs/RefreshClaim.lean),
 [`ClearClaim.lean`](examples/percolator/PercolatorTs/ClearClaim.lean) and
-[`ReadClaim.lean`](examples/percolator/PercolatorTs/ReadClaim.lean). No bug was found. Without `Sane`, the two
+[`ReadClaim.lean`](examples/percolator/PercolatorTs/ReadClaim.lean), and
+[`SourceClaim.lean`](examples/percolator/PercolatorTs/SourceClaim.lean) for the TypeScript itself. No bug was found. Without `Sane`, the two
 versions of `marginNeeded` can differ, when a side counts no units although somebody has a position on it. `Sane` rules
 that out.
 
@@ -65,19 +67,47 @@ cd tool && npm ci && cd ../examples/percolator     # needs Node 24 and Lean (ela
 node get-source.ts                                 # keeper.ts and what it imports
 node ../../tool/formulas.ts keeper.json            # TypeScript -> Lean
 node ../../tool/records.ts records.json
+node ../../tool/source.ts records.json             # the same file as it is, to check the translation with
 lake build                                         # checks the proof; the first time takes about 20 minutes
 node test/same.ts                                  # Node and Lean: the same answers to 16,000 made-up inputs
 node test/same-records.ts                          # and the same out of 4,000 made-up accounts
 node test/break.ts                                 # 53 wrong versions lose the proof, 12 harmless ones keep it
 node test/break-records.ts                         # the same for records.ts: 29 wrong, 6 harmless
+node test/break-source.ts                          # what if the translation were wrong? takes about 10 minutes
 ```
 
 On Windows, use a short folder: the dependencies have long paths.
 
+## Checking the translation
+
+For `readMarket` and `readPortfolio`, Lean also checks that the translation is right, for all bytes:
+
+1. `tool/source.ts` writes the whole of `records.ts` down in Lean: its syntax, after Node took the types out, and nothing about
+   what it means. If TypeScript's own compiler makes something else of the file than Node, it is refused.
+   What another build tool makes of it isn't looked at.
+2. [`Source.lean`](lean/Awaitproof/Source.lean) says what running such a file does. Those are the rules for this small part of
+   TypeScript, and what they don't know is `stuck`, which is never the same as an answer.
+3. Lean runs the file by these rules, with bytes that it doesn't know, and compares that with the translation.
+
+So a mistake in `tool/records.ts` can't make a wrong promise come true there. `test/break-source.ts` tries it: it changes
+the TypeScript and leaves the translation as it was.
+
+What is left to trust is less, but not nothing:
+
+- The rules, and `tool/source.ts`. `tool/test/source.ts` runs hundreds of small files in Node and by the rules, most of them
+  random: the rules may say `stuck`, but never something else than Node. A review still found files where they did, none of
+  them like `records.ts`. That is fixed and tested, and there can be more.
+- That what the file imports can be loaded, and leaves what JavaScript comes with alone.
+- That one call doesn't change what a later one gives. The rules are about a file that was just loaded. For the rest there is
+  a check in Lean that looks for anything in the file that could change a table, but no proof that this check is enough.
+
+For the keeper and for overlapping calls, nothing checks the translation like this yet.
+
 ## What you still have to trust
 
-- **The translation.** It isn't proved. For `tool/formulas.ts`, `tool/test/formulas.ts` and `test/same.ts` compare it
-  with Node. For `tool/records.ts`, `tool/test/records.ts` and `test/same-records.ts` do. For `tool/overlapping.ts`
+- **The translation**, but for `readMarket` and `readPortfolio` only what stands above. For `tool/formulas.ts`, `tool/test/formulas.ts` and `test/same.ts` compare it
+  with Node. For `tool/records.ts`, `tool/test/records.ts` and `test/same-records.ts` do, also for files where nobody has
+  proved it. For `tool/overlapping.ts`
   there are only a few small tests. Reviews found mistakes: unlucky names, such as a variable called `v1` or two files
   that each have a `LIMIT`, objects that are changed after they are made, and functions that go by another name
   outside their file. What was found is fixed and tested, and there can be more. It also trusts that nobody replaced
@@ -113,5 +143,5 @@ As of December 2026, we know of no other tool that proves something about any nu
 
 ## Licence
 
-[Apache 2.0](LICENSE). `Generated.lean` and `GeneratedRecords.lean` in `examples/percolator/PercolatorTs` are made from percolator-cli, which is under
+[Apache 2.0](LICENSE). `Generated.lean`, `GeneratedRecords.lean` and `GeneratedSource.lean` in `examples/percolator/PercolatorTs` are made from percolator-cli, which is under
 [Apache 2.0](examples/percolator/LICENSE-percolator) too.
