@@ -203,7 +203,8 @@ try {
     answers += g.length - n; stuck += n; if (!n) whole++;
   }
   // where TypeScript's own compiler makes something else of a file than Node, `sourceForBoth` refuses it
-  for (const [name, text, same] of [['types between numbers', exp('1 + 2 as any * 3'), false], ['types in brackets', exp('(1 + 2 as any) * 3'), true], ['only types', 'type T = 1;\nconst a = 1;\n' + body('declare const a = 5; return [a as T, a!];'), true]] as const) { let said = true; try { await sourceForBoth(text, 'S'); } catch (e) { if (!(e instanceof Refused) || !/than Node/.test(e.message)) wrong(`${name}: ${e}`); said = false; } if (said !== same) wrong(`${name}: TypeScript and Node ${said ? 'are said to agree' : 'are said to differ'}`); }
+  for (const [name, text, same] of [['types between numbers', exp('1 + 2 as any * 3'), false], ['types in brackets', exp('(1 + 2 as any) * 3'), true], ['only types', 'type T = 1;\nconst a = 1;\n' + body('declare const a = 5; return [a as T, a!];'), true],
+    ['a type that is imported like a value', 'import { T } from "./t.js";\n' + body('const a: T = 5; return a;'), true]] as const) { let said = true; try { await sourceForBoth(text, 'S'); } catch (e) { if (!(e instanceof Refused) || !/than Node/.test(e.message)) wrong(`${name}: ${e}`); said = false; } if (said !== same) wrong(`${name}: TypeScript and Node ${said ? 'are said to agree' : 'are said to differ'}`); }
   for (const [name, text, why] of NO) { try { await source(text, 'S'); wrong(`${name}: it was written down`); } catch (e) { if (!(e instanceof Refused) || !why.test(e.message)) wrong(`${name}: ${e}`); } }
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 console.log(`${KNOWN.length} files that the rules cover, ${STUCK.length} that they don't, ${LOUD.length} that may change something, ${NO.length} that can't be written down, ${cases.length - KNOWN.length - STUCK.length - LOUD.length} others`);

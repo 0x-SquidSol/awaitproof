@@ -5,7 +5,7 @@ import PercolatorTs.GeneratedSource
 # The same promises, about the TypeScript itself
 
 In `ReadClaim.lean` the left side is a translation, and one has to trust `tool/records.ts` that it is right. Here the left side is
-the file: `Records.source` is all of `src/next/records.ts` as Node runs it (`GeneratedSource.lean`), and
+the file: `Records.source` is all of `src/next/records.ts` without its types (`GeneratedSource.lean`), and
 `lean/Awaitproof/Source.lean` says what running it does. So for these promises nobody has to trust the translation. What is left to
 trust is that page, that `tool/source.ts` wrote down what stands in the file, and that what the file imports can be loaded and leaves
 what JavaScript comes with alone, such as `Object.entries`.

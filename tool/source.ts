@@ -107,10 +107,20 @@ export async function source(text: string, name: string): Promise<string> {
 }
 
 /** The same as `source`, for a project with a build step: refused if TypeScript's own compiler makes something else of the file than Node.
- *  They differ about `1 + 2 as any * 3`. */
+ *  They differ about `1 + 2 as any * 3`. One difference is allowed: by default the compiler also leaves out what is imported and never used
+ *  as a value. Node keeps that, and then can't load the file if it was only a type. */
 export async function sourceForBoth(text: string, name: string): Promise<string> {
-  const node = await source(text, name), built = await source(ts.transpile(text, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, verbatimModuleSyntax: true }), name); const known = (t: string) => t.replace(/\.other "(\\.|[^"\\])*"/g, '.other'); if (known(node) === known(built)) return node; // what isn't covered may be spaced differently
-  const a = node.split('\n'), b = built.split('\n'), at = a.findIndex((l, i) => l !== b[i]); throw new Refused(`TypeScript makes something else of this file than Node\n    ${a[at]?.trim().slice(0, 140)}`);
+  const options = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }, node = await source(text, name);
+  const known = (t: string) => t.replace(/\.other "(\\.|[^"\\])*"/g, '.other'); // what isn't covered may be spaced differently
+  const apart = (t: string) => { const all = known(t).split('\n'), at = all.findIndex((l) => l.startsWith('  imports := ')); return { imports: all[at].match(/⟨[^⟩]*⟩/g) ?? [], rest: all.toSpliced(at, 1) }; };
+  const a = apart(node);
+  for (const verbatimModuleSyntax of [true, false]) {
+    const b = apart(await source(ts.transpile(text, { ...options, verbatimModuleSyntax }), name)), at = a.rest.findIndex((l, i) => l !== b.rest[i]);
+    if (at >= 0 || a.rest.length !== b.rest.length) throw new Refused(`TypeScript makes something else of this file than Node\n    ${a.rest[at]?.trim().slice(0, 140)}`);
+    const gone = a.imports.filter((i) => !b.imports.includes(i)), isUsed = (i: string) => a.rest.some((l) => l.includes(i.slice(1, i.indexOf(','))));
+    if (b.imports.some((i) => !a.imports.includes(i)) || gone.some((i) => verbatimModuleSyntax || isUsed(i))) throw new Refused(`TypeScript makes something else of the imports of this file than Node\n    ${gone[0] ?? ''}`);
+  }
+  return node;
 }
 
 if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {
@@ -118,7 +128,7 @@ if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {
   try {
     for (const { file, out, name } of config.source) {
       const lean = await sourceForBoth(fs.readFileSync(path.resolve(dir, config.root, file), 'utf8'), name);
-      fs.writeFileSync(path.resolve(dir, out), `import Awaitproof.Source\n/-!\n${file}, ${config.from}: its syntax, as Node has it without the types.\nMade by awaitproof. Don't change it by hand.\n-/\n\n${lean}`); console.log(`written down: ${file}`);
+      fs.writeFileSync(path.resolve(dir, out), `import Awaitproof.Source\n/-!\n${file}, ${config.from}: its syntax, without the types.\nMade by awaitproof. Don't change it by hand.\n-/\n\n${lean}`); console.log(`written down: ${file}`);
     }
   } catch (e) { if (!(e instanceof Refused)) throw e; console.error('REFUSED ' + e.message); process.exit(1); }
 }

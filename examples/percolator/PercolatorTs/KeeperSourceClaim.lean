@@ -6,13 +6,14 @@ import PercolatorTs.KeeperJs
 /-!
 # The promises about `keeper.ts`, about the TypeScript itself
 
-As in `SourceClaim.lean`: the left side is the file, as Node runs it, and nobody has to trust the translation in `Generated.lean`.
+As in `SourceClaim.lean`: the left side is the file without its types, and nobody has to trust the translation in `Generated.lean`.
 `KeeperFollows` says that the translation does what the file does. So all promises that are made with it are about the file, also
 those that aren't written down again here.
 
 What is left to trust is `lean/Awaitproof/Source.lean`, that `tool/source.ts` wrote down what stands in `keeper.ts` and in `wire.ts`,
 what `keeperImports` says about `@solana/web3.js`, and that everything the two files import can be loaded and leaves alone what
-JavaScript comes with. Each promise is about a call right after the file was loaded. `SourceKeepsNothing` is for the later calls.
+JavaScript comes with. (Node alone can't load these two: they import types without saying so, and `core.ts` as `core.js`.
+percolator-cli builds them first. That leaves out the imports that are only types, and nothing here depends on them.) Each promise is about a call right after the file was loaded. `SourceKeepsNothing` is for the later calls.
 -/
 namespace PercolatorTs
 set_option autoImplicit false
@@ -27,7 +28,8 @@ def keeper (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (f
   Keeper.source.call (keeperImports ofText toBase58) f args
 
 /-- **The translation does what the file does**: for every portfolio, all markets and every number. When one throws, so does the other.
-    A list that is sorted is the same too: with the sort that keeps equal elements in their places, as the standard asks. -/
+    A list that is sorted is the same too: with the sort that keeps equal elements in their places, as the standard asks. Two positions
+    that differ in nothing but their `place` count as the same here. -/
 def KeeperFollows : Prop :=
   ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String), WireLoads ofText →
     (∀ (l : PlacedLeg) (m : Rec.Market) (bps : Int),
@@ -81,7 +83,8 @@ def SourceDead : Prop :=
       (∀ l, l ∈ answer ↔ l ∈ P.legs ∧ Dead c l.toLeg) ∧ (answer.map (·.market)).Nodup
 
 /-- **The `toRefresh` in the file lists exactly the portfolios that aren't up to date**, the largest losers first (as in
-    `RefreshMatches`). It never throws, and what it lists are elements of the list that it was given. -/
+    `RefreshMatches`). It never throws, and what it lists are elements of the list that it was given. If a portfolio was given twice, this
+    doesn't say that both are listed. -/
 def SourceRefresh : Prop :=
   ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (c : Chain) (pid dex : Pubkey) (portfolios : List ReadAt)
     (markets : String → Option Rec.Market) (ours : Option (String → Bool)),

@@ -1,6 +1,6 @@
 import Awaitproof.Source
 /-!
-src/next/wire.ts, percolator-cli at 5a4afcd5a6e47d8caf303e1f781306943dab4779 (Apache-2.0): its syntax, as Node has it without the types.
+src/next/wire.ts, percolator-cli at 5a4afcd5a6e47d8caf303e1f781306943dab4779 (Apache-2.0): its syntax, without the types.
 Made by awaitproof. Don't change it by hand.
 -/
 
