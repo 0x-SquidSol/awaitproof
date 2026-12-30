@@ -19,4 +19,105 @@ theorem every_iff {f : α → Option Bool} {P : α → Prop} : ∀ {l : List α}
     | true => exact ⟨t, by simp [every, e, et], by rw [it]; simp [i.mp rfl]⟩
     | false => exact ⟨false, by simp [every, e], by simp; intro p; exact absurd (i.mpr p) (by simp)⟩
 
+/-- `list.filter(f)`: the elements for which `f` gives `true`, in the same order. If `f` throws, so does this. -/
+def filter (f : α → Option Bool) : List α → Option (List α)
+  | [] => some []
+  | a :: rest => do
+    let keep ← f a
+    let more ← filter f rest
+    some (if keep then a :: more else more)
+
+/-- When `f` never throws here, and says whether `P`, then `filter` keeps those that are `P`. -/
+theorem filter_eq {f : α → Option Bool} {P : α → Prop} [DecidablePred P] : ∀ {l : List α},
+    (∀ a ∈ l, ∃ b, f a = some b ∧ (b = true ↔ P a)) → filter f l = some (l.filter fun a => decide (P a))
+  | [], _ => rfl
+  | a :: rest, h => by
+    have ⟨b, e, i⟩ := h a (by simp)
+    have more := filter_eq (l := rest) (fun x hx => h x (by simp [hx]))
+    by_cases p : P a
+    · have : b = true := i.mpr p
+      simp [filter, e, more, p, this]
+    · have : b = false := by cases b with | false => rfl | true => exact absurd (i.mp rfl) p
+      simp [filter, e, more, p, this]
+
+/-- `list.reduce(f, start)`: from the first to the last. If `f` throws, so does this. -/
+def reduce {β : Type} (f : β → α → Option β) (start : β) : List α → Option β
+  | [] => some start
+  | a :: rest => do reduce f (← f start a) rest
+
+/-- When each step adds `g a`, then `reduce` gives the sum. -/
+theorem reduce_sum {f : Int → α → Option Int} {g : α → Nat} : ∀ {l : List α} {start : Int},
+    (∀ a ∈ l, ∀ sum, f sum a = some (sum + g a)) → reduce f start l = some (start + ((l.map g).sum : Nat))
+  | [], start, _ => by simp [reduce]
+  | a :: rest, start, h => by
+    simp only [reduce, h a (by simp), Option.bind_eq_bind, Option.bind_some, List.map_cons, List.sum_cons]
+    rw [reduce_sum fun x hx => h x (by simp [hx])]
+    simp only [Option.some.injEq]; omega
+
+/-! ### Sorting
+
+What `list.sort(cmp)` gives is up to the engine, unless `cmp` is consistent for the elements of the list. So a sort is
+something unknown here, that keeps what the standard promises (ECMA-262, `SortCompare`) and nothing else. Whoever wants
+to know the order has to prove first that `cmp` is consistent. -/
+
+/-- `cmp` puts these elements in an order, where some may be equal. -/
+structure Consistent (cmp : α → α → Int) (l : List α) : Prop where
+  self : ∀ a ∈ l, cmp a a = 0
+  turned : ∀ a ∈ l, ∀ b ∈ l, cmp a b < 0 ↔ 0 < cmp b a
+  trans : ∀ a ∈ l, ∀ b ∈ l, ∀ c ∈ l, cmp a b ≤ 0 → cmp b c ≤ 0 → cmp a c ≤ 0
+
+/-- An engine's `sort`. -/
+structure Engine where
+  sort : {α : Type} → (α → α → Int) → List α → List α
+  sorts : ∀ {α : Type} (cmp : α → α → Int) (l : List α), Consistent cmp l →
+    (sort cmp l).Perm l ∧ (sort cmp l).Pairwise fun a b => cmp a b ≤ 0
+
+/-! There is such a sort, so what is assumed of an engine doesn't contradict itself. Tests run with this one. -/
+
+def put (cmp : α → α → Int) (a : α) : List α → List α
+  | [] => [a]
+  | b :: rest => if cmp a b ≤ 0 then a :: b :: rest else b :: put cmp a rest
+
+theorem put_perm (cmp : α → α → Int) (a : α) : ∀ l, (put cmp a l).Perm (a :: l)
+  | [] => .refl _
+  | b :: rest => by
+    unfold put; split
+    · exact .refl _
+    · exact ((put_perm cmp a rest).cons b).trans (.swap a b rest)
+
+theorem put_sorted {cmp : α → α → Int} {a : α} : ∀ {l : List α}, Consistent cmp (a :: l) →
+    l.Pairwise (fun a b => cmp a b ≤ 0) → (put cmp a l).Pairwise fun a b => cmp a b ≤ 0
+  | [], _, _ => by simp [put]
+  | b :: rest, c, h => by
+    have ⟨first, more⟩ := List.pairwise_cons.mp h
+    unfold put; split
+    · rename_i le
+      refine List.pairwise_cons.mpr ⟨fun x hx => ?_, h⟩
+      cases hx with
+      | head => exact le
+      | tail _ hx => exact c.trans a (by simp) b (by simp) x (.tail _ (.tail _ hx)) le (first x hx)
+    · rename_i gt
+      have sub : ∀ x, x ∈ a :: rest → x ∈ a :: b :: rest := fun x hx => by
+        cases hx with | head => simp | tail _ hx => exact .tail _ (.tail _ hx)
+      refine List.pairwise_cons.mpr ⟨fun x hx => ?_, put_sorted ⟨fun x hx => c.self x (sub x hx),
+        fun x hx y hy => c.turned x (sub x hx) y (sub y hy),
+        fun x hx y hy z hz => c.trans x (sub x hx) y (sub y hy) z (sub z hz)⟩ more⟩
+      cases (put_perm cmp a rest).mem_iff.mp hx with
+      | head => have := (c.turned b (by simp) a (by simp)).mpr (by omega); omega
+      | tail _ hx => exact first x hx
+
+def insertion : Engine where
+  sort cmp l := l.foldr (put cmp) []
+  sorts cmp l := by
+    induction l with
+    | nil => intro _; exact ⟨.refl _, .nil⟩
+    | cons a rest ih =>
+      intro c
+      have ⟨perm, sorted⟩ := ih ⟨fun x hx => c.self x (by simp [hx]), fun x hx y hy => c.turned x (by simp [hx]) y (by simp [hy]),
+        fun x hx y hy z hz => c.trans x (by simp [hx]) y (by simp [hy]) z (by simp [hz])⟩
+      have sub : ∀ x, x ∈ a :: rest.foldr (put cmp) [] → x ∈ a :: rest := fun x hx => ((perm.cons a).mem_iff).mp hx
+      exact ⟨(put_perm cmp a _).trans (perm.cons a), put_sorted ⟨fun x hx => c.self x (sub x hx),
+        fun x hx y hy => c.turned x (sub x hx) y (sub y hy),
+        fun x hx y hy z hz => c.trans x (sub x hx) y (sub y hy) z (sub z hz)⟩ sorted⟩
+
 end Awaitproof.Js
