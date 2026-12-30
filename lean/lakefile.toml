@@ -1,0 +1,5 @@
+name = "awaitproof"
+defaultTargets = ["Awaitproof"]
+
+[[lean_lib]]
+name = "Awaitproof"

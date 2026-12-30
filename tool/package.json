@@ -1,0 +1,1 @@
+{ "name": "awaitproof", "version": "0.0.1", "private": true, "type": "module", "engines": { "node": ">=24" }, "dependencies": { "typescript": "5.9.3" } }
