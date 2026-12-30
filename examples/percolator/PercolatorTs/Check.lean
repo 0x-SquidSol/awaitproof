@@ -3,6 +3,7 @@ import PercolatorTs.TakeoverProof
 import PercolatorTs.ClearProof
 import PercolatorTs.RefreshProof
 import PercolatorTs.ReadProof
+import PercolatorTs.SourceProof
 open PercolatorTs
 #check (up_to_date_matches : UpToDateMatches)
 #check (ours_matches : OursMatches)
@@ -21,6 +22,10 @@ open PercolatorTs
 #check (portfolio_read : PortfolioRead)
 #check (reads_right : ReadsRight)
 #check (up_to_date_from_bytes : UpToDateFromBytes)
+#check (source_reads_market : SourceReadsMarket)
+#check (source_reads_portfolio : SourceReadsPortfolio)
+#check (translation_follows : TranslationFollows)
+#check (source_changes_nothing : SourceChangesNothing)
 #print axioms up_to_date_matches
 #print axioms ours_matches
 #print axioms margin_matches
@@ -38,3 +43,7 @@ open PercolatorTs
 #print axioms portfolio_read
 #print axioms reads_right
 #print axioms up_to_date_from_bytes
+#print axioms source_reads_market
+#print axioms source_reads_portfolio
+#print axioms translation_follows
+#print axioms source_changes_nothing
