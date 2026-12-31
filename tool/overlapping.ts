@@ -373,6 +373,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
   }
   // Whether something in it is followed: a value from guarded state or from a known call.
   const hasKnown = (n: ts.Node) => own(n, (x) => ts.isCallExpression(x) && (pathOf(x.expression) ?? '') in config.known);
+  // A test on numbers, texts and yes or no that is understood completely, such as `n <= 0`.
+  const understood = (e: ts.Expression, env: Env): boolean => { try { const { vars } = exactTest(e, env), all = [...env.vars.values()]; return vars.length > 0 && vars.every((x) => all.some((v) => v.s === x && SIMPLE_TYPES.has(v.ty))); } catch (x) { if (!(x instanceof Inexact)) throw x; return false; } };
   const followed = (n: ts.Node, env: Env) => hasKnown(n) || own(n, (x) => ts.isIdentifier(x) && env.tainted.has(symbolOf(x)!));
   function test(node: ts.Expression, env: Env): { b: Bind[]; t: Term } {
     const e = strip(node) as ts.Expression;
@@ -511,7 +513,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       }
       return bindAll(binds, after());
     }
-    if (!matters(s) && !(ts.isIfStatement(s) && (returns(s) || own(s, ts.isThrowStatement)) && tainted(s.expression)) && !ts.isReturnStatement(s) && !ts.isThrowStatement(s) && !jumps(s)) {
+    if (!matters(s) && !(ts.isIfStatement(s) && (returns(s) || own(s, ts.isThrowStatement)) && (tainted(s.expression) || understood(s.expression, env))) && !ts.isReturnStatement(s) && !ts.isThrowStatement(s) && !jumps(s)) {
       const throws = canThrow(s), w = waits(s);
       if (!returns(s)) return !throws && !w ? after() : { k: 'then', how: 'bind', p: { k: 'other', ty: 'Unit', throws, waits: w, note: '' }, rest: after() };
       if (mode === 'unit') stop('a return here is outside the subset', s);
@@ -620,7 +622,14 @@ export function translate(configPath: string, readSource: (file: string) => stri
   for (const s of [...relevant]) fns.get(s)!.parameters.forEach((p) => { if (ts.isIdentifier(p.name) && promiseMaker(p)) relevant.add(symbolOf(p.name)!); });
   const answer = entryFn.body!.statements.find(ts.isReturnStatement)?.expression, handler = answer && strip(answer); if (!handler || !ts.isArrowFunction(handler)) return stop('the entry has to end with `return (…) => …`', entryFn);
   const env: Env = { vars: new Map(), tainted: new Set(), ret: 'Val', at: handler };
-  const ir = tidy(functionBody(handler, env)); // its own parameters come from outside, so they aren't in `env`: they can be anything
+  // Its own parameters come from outside: any value, but the same one each time, unless the code changes it. Not so for objects, whose fields can change.
+  const asked: Bind[] = [], ask = (p: ts.BindingName): void => {
+    if (!ts.isIdentifier(p)) { for (const x of p.elements) if (!ts.isOmittedExpression(x)) ask(x.name); return; }
+    const s = symbolOf(p), ty = typeAt(p); if (s) env.tainted.add(s); if (!constant(s) || !SIMPLE_TYPES.has(ty)) return;
+    const x = nameFor(p.text, env); env.vars.set(s, T(x, ty, [x])); asked.push({ x, p: { k: 'other', ty, throws: false, waits: false, note: '' } });
+  };
+  handler.parameters.forEach((p) => ask(p.name));
+  const ir = tidy(bindAll(asked, functionBody(handler, env)));
   for (const f of [...made.keys(), ...pures.keys()]) if (f.declarations?.length !== 1) stop(`${f.name} is declared more than once, which is outside the subset`, f.declarations?.[0]);
   changed(ownFiles, checker, new Set([...made.keys(), ...pures.keys()]), (n) => stop('this is changed after it is made', n));
   for (const s of [...made.keys(), ...pures.keys()]) { const p = s.declarations?.[0]?.parent; if (p) read(p); }
