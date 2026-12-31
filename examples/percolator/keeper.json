@@ -1,7 +1,7 @@
 {
   "root": "source",
   "file": "src/next/keeper.ts",
-  "functions": ["marginNeeded", "payable", "isUpToDate", "contractsOf", "takeable", "deadLegs", "toRefresh", "spare", "affordable"],
+  "functions": ["marginNeeded", "payable", "isUpToDate", "contractsOf", "takeable", "deadLegs", "toRefresh", "spare", "affordable", "takerFor"],
   "source": [
     { "file": "src/next/keeper.ts", "out": "PercolatorTs/GeneratedKeeperSource.lean", "name": "Keeper.source" },
     { "file": "src/next/wire.ts", "out": "PercolatorTs/GeneratedWireSource.lean", "name": "Wire.source" }
@@ -20,7 +20,8 @@
     "PublicKey": {
       "lean": "LeanSVM.Verify.Pubkey",
       "methods": {
-        "toBase58": "String"
+        "toBase58": "String",
+        "equals": "="
       }
     }
   },

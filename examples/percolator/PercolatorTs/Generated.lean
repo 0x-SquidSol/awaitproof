@@ -204,4 +204,22 @@ def affordable (money : Int) (m : Percolator.Rec.Market) : Option Int := do
     let v₅₁ ← Big.div ((money * BPS) * COIN) ((m.imBps.toNat : Int) * (m.markPrice.toNat : Int))
     some v₅₁
 
+/-- src/next/keeper.ts:129 -/
+def takerFor (engine : Js.Engine) (takers : (List PercolatorTs.At)) (l : Percolator.Rec.Leg) (m : Percolator.Rec.Market) : Option (Option (Int × PercolatorTs.At)) := do
+  let v₅₄ ← Js.filter (fun v₅₂ => do
+      let value := v₅₂.value
+      let v₅₃ ← Js.find (fun x => do
+          some (decide (x.market = l.market))) value.legs
+      let own := v₅₃
+      some (match own with | some own' => decide (((own'.side.toNat : Int) = FLAT) ∨ ((own'.side.toNat : Int) = (l.side.toNat : Int))) | none => decide ((value.legs.length : Int) < (8 : Int)))) takers
+  let v₅₆ ← Js.map (fun taker => do
+      let v₅₅ ← (affordable (spare taker.value) m)
+      some (v₅₅, taker)) v₅₄
+  let v₅₇ ← Js.filter (fun t => do
+      some (decide (t.1 > (0 : Int)))) v₅₆
+  let v₅₈ := engine.sort (fun a b =>
+      (if (a.1 > b.1) then (-(1 : Int)) else (if (a.1 < b.1) then (1 : Int) else (0 : Int)))) v₅₇
+  let fitting := v₅₈
+  some fitting[0]?
+
 end Keeper

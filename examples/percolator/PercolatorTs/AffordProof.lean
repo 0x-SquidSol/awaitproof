@@ -30,9 +30,8 @@ theorem divUp_mul_lt (x : Nat) {d : Nat} (pos : 0 < d) : divUp x d * d < x + d :
 /-! ### The amount -/
 
 /-- What the answer is, in numbers without a sign. -/
-theorem amount (money : Nat) {m : Rec.Market} (rate : HasRate m) : Keeper.affordable money m =
+theorem amount_of (money : Nat) {m : Rec.Market} (price : m.markPrice ≠ 0) (im : m.imBps ≠ 0) : Keeper.affordable money m =
     some ↑(if money ≤ m.minMm.toNat then 0 else money * 10000 * 1000000 / (m.imBps.toNat * m.markPrice.toNat)) := by
-  have ⟨price, im, _⟩ := rate
   have p : m.markPrice.toNat ≠ 0 := fun h => price (UInt64.toNat_inj.mp h)
   have i : m.imBps.toNat ≠ 0 := fun h => im (UInt64.toNat_inj.mp h)
   unfold Keeper.affordable Keeper.BPS Keeper.COIN
@@ -44,6 +43,8 @@ theorem amount (money : Nat) {m : Rec.Market} (rate : HasRate m) : Keeper.afford
     have turn : (m.markPrice.toNat : Int) * m.imBps.toNat = m.imBps.toNat * m.markPrice.toNat := Int.mul_comm ..
     try rw [turn]
     rw [e, ← Int.natCast_mul, Awaitproof.Big.div_pos (Nat.mul_ne_zero i p)]; rfl
+theorem amount (money : Nat) {m : Rec.Market} (rate : HasRate m) : Keeper.affordable money m =
+    some ↑(if money ≤ m.minMm.toNat then 0 else money * 10000 * 1000000 / (m.imBps.toNat * m.markPrice.toNat)) := amount_of money rate.1 rate.2.1
 
 theorem nothing_without : NothingWithout := by
   intro money m none_
