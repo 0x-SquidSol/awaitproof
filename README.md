@@ -46,6 +46,12 @@ follows.
   can be more, but then the margin is only 1 of the smallest units of money above it. On a side that was cut, the margin
   also has a cushion, which `affordable` leaves out. This one goes to the program too: a taker with the money for the
   whole position asks for enough, and the takeover succeeds, if everything else is as the program wants it.
+- **`takerFor` picks the portfolio that takes a position over.** It is one that can: flat or on the same side in this
+  market, or with a free place. Of those it is one that can carry the most contracts, by `affordable`. The answer is `null`
+  exactly when none of them can carry any. The program never lets anybody else take over. If one of those that can has the
+  money for the whole position, one is picked, and asked for all of it. The program then does the takeover, if the one
+  that was picked has nothing in this market yet, the side wasn't cut, the rate divides evenly (as 5% does), and
+  everything else is as the program wants it.
 - **`readMarket` and `readPortfolio` read what the program reads.** Out of any bytes, every field is the one that
   percolator-lean's `Records.lean` says it is. They throw exactly when the size or the first four letters are wrong. The
   same page puts this together with `isUpToDate`: from the raw bytes of a portfolio and its markets to the right answer.
@@ -61,7 +67,8 @@ with any number of markets. Both sides come from the real files, at fixed commit
 [`TakeoverClaim.lean`](examples/percolator/PercolatorTs/TakeoverClaim.lean),
 [`RefreshClaim.lean`](examples/percolator/PercolatorTs/RefreshClaim.lean),
 [`ClearClaim.lean`](examples/percolator/PercolatorTs/ClearClaim.lean),
-[`AffordClaim.lean`](examples/percolator/PercolatorTs/AffordClaim.lean) and
+[`AffordClaim.lean`](examples/percolator/PercolatorTs/AffordClaim.lean),
+[`TakerClaim.lean`](examples/percolator/PercolatorTs/TakerClaim.lean) and
 [`ReadClaim.lean`](examples/percolator/PercolatorTs/ReadClaim.lean), and
 [`SourceClaim.lean`](examples/percolator/PercolatorTs/SourceClaim.lean) and
 [`KeeperSourceClaim.lean`](examples/percolator/PercolatorTs/KeeperSourceClaim.lean) for the TypeScript itself.
@@ -88,10 +95,10 @@ lake build                                         # checks the proof; the first
 node test/same.ts                                  # Node and Lean: the same answers to 20,000 made-up inputs
 node test/same-records.ts                          # and the same out of 4,000 made-up accounts
 node test/lean-errors.ts                           # what the next four count as a lost proof, and what not
-node test/break.ts                                 # 61 wrong versions lose the proof, 15 harmless ones keep it
+node test/break.ts                                 # 70 wrong versions lose the proof, 19 harmless ones keep it
 node test/break-records.ts                         # the same for records.ts: 29 wrong, 6 harmless
-node test/break-source.ts                          # what if the translation were wrong? takes about 10 minutes
-node test/break-keeper-source.ts                   # the same for the keeper, about 5 minutes
+node test/break-source.ts                          # what if the translation were wrong? takes about 3 minutes
+node test/break-keeper-source.ts                   # the same for the keeper, about 7 minutes
 ```
 
 The last four run Lean more than 200 times, three at once. Each takes up to 1.5 GB. `LEAN_JOBS=1` in front, or another number, changes
@@ -104,7 +111,7 @@ On Windows, use a short folder: the dependencies have long paths.
 For the functions in the example, Lean also checks that the translation is right, for all bytes, and for every portfolio and market
 that `records.ts` can make of them:
 `readMarket` and `readPortfolio` in `records.ts`, and `isUpToDate`, `takeable`, `toRefresh`, `deadLegs`, `marginNeeded`, `payable`,
-`contractsOf`, `spare` and `affordable` in `keeper.ts`.
+`contractsOf`, `spare`, `affordable` and `takerFor` in `keeper.ts`.
 
 1. `tool/source.ts` writes the whole file down in Lean: its syntax, after Node took the types out, and nothing about
    what it means. If TypeScript's own compiler makes something else of the file than Node, it is refused. Only an import
@@ -114,7 +121,7 @@ that `records.ts` can make of them:
 2. [`Source.lean`](lean/Awaitproof/Source.lean) says what running such a file does. Those are the rules for this small part of
    TypeScript, and what they don't know is `stuck`, which is never the same as an answer.
 3. Lean runs the file by these rules, with bytes, portfolios and markets that it doesn't know, and compares that with the
-   translation. For lists it does so for one element, and general theorems about `every`, `filter`, `map`, `reduce` and `sort`
+   translation. For lists it does so for one element, and general theorems about `every`, `filter`, `find`, `map`, `reduce` and `sort`
    ([`Loops.lean`](lean/Awaitproof/Loops.lean)) make that a proof for lists of any length.
 
 So a mistake in `tool/records.ts` or `tool/formulas.ts` can't make a wrong promise come true there. `test/break-source.ts` and
@@ -130,7 +137,8 @@ What is left to trust is less, but not nothing:
   a check in Lean that looks for anything in the file that could change a table, but no proof that this check is enough.
   `keeper.ts` has no tables: Lean checks that all it makes when it is loaded are functions and numbers.
 - For the keeper, that `sort` does what the standard says for a consistent comparison, that `toBase58()` gives a text that depends
-  on the key alone, and that `new PublicKey("Tokenkeg…")` in `wire.ts` doesn't throw.
+  on the key alone, that `equals()` says whether two keys are the same, and that `new PublicKey("Tokenkeg…")` in `wire.ts`
+  doesn't throw.
 
 For overlapping calls, nothing checks the translation like this yet.
 
@@ -153,7 +161,8 @@ For overlapping calls, nothing checks the translation like this yet.
   one of that moment. The comments there say that with more than 100 accounts a portfolio can be newer than its
   market, and then this proof says nothing about the answer. That a `PublicKey` made from 32 bytes keeps them, and
   leaves the account as it is, is assumed about `@solana/web3.js`. What the keeper does with the answers isn't
-  covered: which of its portfolios takes over, and whether the transaction gets through.
+  covered, such as whether the transaction gets through. For `takerFor`, the portfolios that it is given are the program's own,
+  as they are on the chain at that moment (`OwnRead`).
 - **The JavaScript engine's `sort`:** that it keeps what the standard promises, for a comparison that is consistent.
   That the keeper's is consistent is proved.
 
