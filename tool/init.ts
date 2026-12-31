@@ -8,7 +8,7 @@ import { FILE, NotReady, type Proof, read } from './check.ts';
 import { CLAIMS, once } from './overlapping.ts';
 import { ROLES } from './words.ts';
 
-type Found = { file: string; fn: ts.FunctionDeclaration };
+type Found = { file: string; name: string; fn: ts.FunctionDeclaration | ts.ArrowFunction };
 type Called = { path: string; call: ts.CallExpression };
 const SHAPE = `awaitproof looks for functions that are given what they use, and give back the function that handles one request:
 
@@ -18,7 +18,9 @@ const SHAPE = `awaitproof looks for functions that are given what they use, and 
         await bank.refund(order);
         return 'paid back';
       };
-    }`;
+    }
+
+It can also be an arrow function in a \`const\`: \`export const makeRefunds = (…) => async (order: string) => { … }\`.`;
 
 /** Questions on the terminal. The answers can also come from a file or another program. */
 function terminal(say: (text: string) => void) {
@@ -42,13 +44,19 @@ export async function init(project: string, only: string | undefined, say: (text
   if (chosen && !fs.existsSync(chosen)) throw new NotReady(`There is no file ${only}.`);
   const program = ts.createProgram(chosen ? [...new Set([...settings.fileNames, chosen])] : settings.fileNames, settings.options), checker = program.getTypeChecker();
   const files = program.getSourceFiles().filter((f) => !f.isDeclarationFile && !program.isSourceFileFromExternalLibrary(f) && (!chosen || path.resolve(f.fileName) === path.resolve(chosen)));
-  const found: Found[] = files.flatMap((f) => f.statements.flatMap((s) => { const r = ts.isFunctionDeclaration(s) && s.name && s.body?.statements.find(ts.isReturnStatement)?.expression; return r && ts.isArrowFunction(bare(r)) ? [{ file: path.relative(project, f.fileName).replace(/\\/g, '/'), fn: s as ts.FunctionDeclaration }] : []; }));
+  // Every function at the top of a file, also an arrow function in a `const`, that gives back an arrow function.
+  const functions = (s: ts.Statement): Omit<Found, 'file'>[] => {
+    if (ts.isFunctionDeclaration(s)) return s.name && s.body ? [{ name: s.name.text, fn: s }] : []; if (!ts.isVariableStatement(s) || !(s.declarationList.flags & ts.NodeFlags.Const)) return [];
+    return s.declarationList.declarations.flatMap((d) => { const f = d.initializer && bare(d.initializer); return ts.isIdentifier(d.name) && f && ts.isArrowFunction(f) ? [{ name: d.name.text, fn: f }] : []; });
+  };
+  const givesBack = ({ body }: Found['fn']) => (ts.isBlock(body!) ? body.statements.find(ts.isReturnStatement)?.expression : body);
+  const found: Found[] = files.flatMap((f) => f.statements.flatMap(functions).filter(({ fn }) => { const r = givesBack(fn); return !!r && ts.isArrowFunction(bare(r)); }).map((x) => ({ file: path.relative(project, f.fileName).replace(/\\/g, '/'), ...x })));
   if (!found.length) throw new NotReady(`There is no function here that awaitproof can look at${only ? `, in ${only}` : ''}.\n\n${SHAPE}\n\nOften it is enough to move the part that matters into a function like that.`);
 
   const { ask, pick, close } = terminal(say);
   try {
-    if (found.length === 1) say(`This is about ${found[0].fn.name!.text} in ${found[0].file}.`);
-    const { file, fn } = found.length === 1 ? found[0] : await pick('Which function is it about?', found.map((f) => [`${f.fn.name!.text}  (${f.file})`, f] as const));
+    if (found.length === 1) say(`This is about ${found[0].name} in ${found[0].file}.`);
+    const { file, name: called, fn } = found.length === 1 ? found[0] : await pick('Which function is it about?', found.map((f) => [`${f.name}  (${f.file})`, f] as const));
     const claim = await pick('What has to hold, however many requests come in at the same time?', [['Never more than a limit leaves, such as money or messages', 'limit'], ['Nothing is paid, sent or used twice', 'once'], ['No balance goes below zero', 'balance']] as const);
     const each = claim === 'limit' && (await pick('Is it one limit for all together?', [['Yes, one for all together', false], ['No, each person, day or other thing has its own', true]] as const));
 
@@ -62,7 +70,7 @@ export async function init(project: string, only: string | undefined, say: (text
       return !whole && ts.isVariableDeclaration(d) && (ts.isSourceFile(d.parent.parent.parent) || d.parent.parent.parent === fn.body);
     };
     const look = (n: ts.Node): void => { if (ts.isCallExpression(n) && isOutside(n.expression, true)) { const p = pathOf(n.expression); if (p && !calls.some((c) => c.path === p)) calls.push({ path: p, call: n }); } ts.forEachChild(n, look); };
-    look(fn.body!); if (!calls.length) throw new NotReady(`${fn.name!.text} calls nothing that it was given, so there is nothing to prove about it.\n\n${SHAPE}`);
+    look(fn.body!); if (!calls.length) throw new NotReady(`${called} calls nothing that it was given, so there is nothing to prove about it.\n\n${SHAPE}`);
 
     const kind = (t: ts.Type): string => { const p = (checker as unknown as { getPromisedTypeOfPromise(t: ts.Type): ts.Type | undefined }).getPromisedTypeOfPromise(t); if (p) return kind(p); const is = (f: ts.TypeFlags) => (t.isUnion() ? t.types : [t]).every((x) => !!(x.flags & f)); return is(ts.TypeFlags.NumberLike) ? 'Rat' : is(ts.TypeFlags.StringLike) ? 'String' : is(ts.TypeFlags.BooleanLike) ? 'Bool' : ''; };
     const effects: Record<string, string> = {}, effectArgs: Record<string, number[]> = {}, others: string[] = []; let limitArg: ts.Expression | undefined;
@@ -90,7 +98,7 @@ export async function init(project: string, only: string | undefined, say: (text
       const options: [string, string][] = [], number = (n: ts.Node) => kind(checker.getTypeAtLocation(n)) === 'Rat';
       for (const s of fn.getSourceFile().statements) if (ts.isVariableStatement(s) && s.declarationList.flags & ts.NodeFlags.Const) for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && number(d.name)) options.push([`${d.name.text}, which is ${d.initializer ? short(d.initializer) : 'a number'}`, d.name.text]);
       const names = (n: ts.BindingName): ts.Identifier[] => (ts.isIdentifier(n) ? [n] : n.elements.flatMap((x) => (ts.isOmittedExpression(x) ? [] : names(x.name)))), given = (name: string) => `${name}, which is set when the program starts`;
-      const atStart = fn.body!.statements.flatMap((x) => (ts.isVariableStatement(x) && x.declarationList.flags & ts.NodeFlags.Const ? [...x.declarationList.declarations] : []));
+      const atStart = (ts.isBlock(fn.body!) ? [...fn.body.statements] : []).flatMap((x) => (ts.isVariableStatement(x) && x.declarationList.flags & ts.NodeFlags.Const ? [...x.declarationList.declarations] : []));
       for (const n of [...fn.parameters, ...atStart].flatMap((p) => names(p.name))) if (number(n)) options.push([given(n.text), n.text]);
       for (const p of fn.parameters) if (ts.isIdentifier(p.name)) for (const x of checker.getTypeAtLocation(p).getProperties()) if (kind(checker.getTypeOfSymbol(x)) === 'Rat') options.push([`${p.name.text}.${x.name}`, `${p.name.text}.${x.name}`]);
       const told = limitArg && pathOf(limitArg); limit = options.find(([, v]) => v === told)?.[1];
@@ -102,9 +110,9 @@ export async function init(project: string, only: string | undefined, say: (text
     // ---- what is written ----
     // What else is called on a store that matters has to be named too, so that nothing is overlooked.
     const on = (p: string) => p.slice(0, p.lastIndexOf('.')), harmless = others.filter((p) => p.includes('.') && Object.keys(effects).some((e) => on(e) === on(p)));
-    const text = fn.name!.text, base = text.replace(/^(make|create|build)(?=[A-Z])/, '').replace(/^[A-Z]/, (c) => c.toLowerCase()); const same = [...had].find(([, p]) => p?.claim === claim && p.entry?.file === file && p.entry.function === text)?.[0];
-    let name = same !== undefined && (await pick(`${FILE} already has this about ${text}, as "${same}".`, [['Put the new answers in its place', true], ['Keep it, and add this one', false]] as const)) ? same : base; for (let i = 2; name !== same && had.has(name); i++) name = `${base}-${i}`;
-    const proof: Proof = { claim, ...(limit !== undefined ? { limit } : {}), entry: { file, function: text }, effects, ...(Object.keys(effectArgs).length ? { effectArgs } : {}), ...(harmless.length ? { harmless } : {}) };
+    const base = called.replace(/^(make|create|build)(?=[A-Z])/, '').replace(/^[A-Z]/, (c) => c.toLowerCase()); const same = [...had].find(([, p]) => p?.claim === claim && p.entry?.file === file && p.entry.function === called)?.[0];
+    let name = same !== undefined && (await pick(`${FILE} already has this about ${called}, as "${same}".`, [['Put the new answers in its place', true], ['Keep it, and add this one', false]] as const)) ? same : base; for (let i = 2; name !== same && had.has(name); i++) name = `${base}-${i}`;
+    const proof: Proof = { claim, ...(limit !== undefined ? { limit } : {}), entry: { file, function: called }, effects, ...(Object.keys(effectArgs).length ? { effectArgs } : {}), ...(harmless.length ? { harmless } : {}) };
     fs.writeFileSync(path.join(project, FILE), `${JSON.stringify({ proofs: Object.fromEntries(had.set(name, proof)) }, null, 2)}\n`);
     say(`\n${FILE} now has the proof "${name}". Next time, \`awaitproof\` checks it without asking.`);
     return name;

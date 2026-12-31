@@ -68,6 +68,16 @@ const TESTS: (() => Promise<void>)[] = [
     want('one by its name', await run('refunds', {}, ['check', 'refunds']), 0, '1 of 1 proved');
     want('all, and one of them is wrong now', await run('refunds', { 'src/refunds.ts': example('refunds').replace("if (!(await refunds.claim(order))) return 'already paid back';", 'await refunds.claim(order);') }), 1, 'NOT PROVED  refunds', 'PROVED  wallet', '1 of 2 proved');
   },
+  async () => { // the same with arrow functions: the same questions, settings and answers
+    const arrow = (t: string) => t.replace(/^export function (\w+)\((.*)\) \{$([^]*?)^\}$/m, 'export const $1 = ($2) => {$3};'), short = (t: string) => arrow(t).replace(/=> \{\n  return ([^]*?^  \});\n\};$/m, '=>\n  $1\n;');
+    want('an arrow function in two steps', await run('arrow', { 'src/refunds.ts': arrow(TWO_STEPS) }, [], [2, 1, 1, 3]), 1, 'This is about makeRefunds in src/refunds.ts.', 'NOT PROVED  refunds', 'lost after `bank.refund` (src/refunds.ts:7)');
+    want('an arrow function without a `return`', await run('arrow', { 'src/refunds.ts': short(example('refunds')) }, ['init'], [2, 4, 3, 3, 1]), 0, 'PROVED  refunds');
+    say(JSON.stringify(settings('arrow').refunds.entry) === JSON.stringify(REFUNDS.entry), 'its settings', JSON.stringify(settings('arrow')));
+    want('two arrow functions, and one that isn\'t meant', await run('arrow', { 'src/gifts.ts': `export const twice = (n: number) => n * 2;\n${short(gifts(APART, 'limit'))}` }, ['init'], [1, 1, 2, 'x', 7, 2, 1, 2, 2]), 0, '1. makeGifts  (src/gifts.ts)\n  2. makeRefunds', 'The limit is `limit`.', 'PROVED  gifts');
+    say(JSON.stringify(settings('arrow').gifts) === JSON.stringify(GIFTS), 'the settings of the second', JSON.stringify(settings('arrow')));
+    want('a limit taken once in an arrow function', await run('arrow', { 'src/gifts.ts': arrow(gifts('budget: Budget, bank: Bank, o: { limit: number }', 'limit', '\n  const limit = o.limit;')) }, ['check', 'gifts']), 0, 'PROVED  gifts');
+    want('an arrow function in a `let`', await run('arrow', { 'src/gifts.ts': arrow(gifts(APART, 'limit')).replace('export const makeGifts', 'export let makeGifts') }, ['check', 'gifts']), 2, 'makeGifts has to be a `const`');
+  },
   async () => {
     want('a limit for each person, that is taken apart', await run('apart', { 'src/gifts.ts': gifts(APART, 'limit') }, ['--lean', 'lean'], [1, 2, 'x', 7, 2, 1, 2, 2]), 0, 'A number from 1 to 4', 'The limit is `limit`.', 'PROVED  gifts', 'Never more than `limit` leaves, for each one');
     say(JSON.stringify(settings('apart')) === JSON.stringify({ gifts: GIFTS }), 'its settings', JSON.stringify(settings('apart')));
