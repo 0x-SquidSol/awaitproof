@@ -152,7 +152,7 @@ if you try, you will see that the proof is lost.
 | `"balance"` | No balance goes below zero | `Balance.NeverBelowZero (Code.request o)` |
 
 `Code.LIMIT` is a `const LIMIT` in your file. If the limit comes from outside, as in `makeGifts(o: { …; limit: number })`, write `o.limit`, and add `"options": { "o": ["limit"] }` to
-the settings.
+the settings. Your code can't change it then.
 
 ### Say what your calls are
 
@@ -204,12 +204,13 @@ First look for a real mistake. These are the usual ones:
 - an amount that can be negative
 
 It can also be that the code is right and `prove_claim` doesn't see it. Then look at `Code.lean`: `Prog.anyOf` stands where the tool doesn't follow a value, such as `amount / 2`. A constant or a check
-of its own often helps.
+of its own often helps. The most common one is a value that is read twice, such as `request.id` or `String(id)`: the tool doesn't know that it is the same both times. Give it a name
+first, `const id = request.id`, and use that.
 
 ## What a proof here doesn't say
 
 - That your store and your bank do what the settings say. What is assumed about each call stands in [`Claims.lean`](lean/Awaitproof/Claims.lean).
-- Anything about other programs, or other files, that change the same store. The tool stops if it sees one of them in the same project with the same name, but not under another name.
+- Anything about other programs, or other functions, that change the same store. The tool stops if it sees one of them in the same project with the same name, but not under another name.
 - Anything about rounding. `number` is exact in Lean, so count in whole cents.
 - That the store keeps what it was told. One that is only in memory forgets everything when the server starts again.
 - That something good happens. It only says that the bad thing never does.
