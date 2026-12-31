@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { amounts, carries, crowds, dead, decides, inputs, lists, load, portfolios, refreshes, risks } from './run.ts';
+import { amounts, carries, crowds, dead, decides, inputs, lists, load, offers, picks, portfolios, refreshes, risks } from './run.ts';
 const here = path.join(import.meta.dirname, '..'), k = await load(fs.readFileSync(path.join(here, 'source/src/next/keeper.ts'), 'utf8')), all = inputs(3000);
 // also what `Sane` rules out, where the two formulas may differ but the translation may not: units that don't add up
 const odd = inputs(1000).map((i) => ({ ...i, l: { ...i.l, side: 1 + (Number(i.bps) % 2), rawBasis: 7n }, m: { ...i.m, rawBasisLong: i.bps % 5n, oiLong: i.bps % 3n } }));
@@ -25,6 +25,9 @@ console.log(`toRefresh lists ${[0, 1, 2, 3, 4, 5].map((n) => `${n}: ${order.filt
 const money = amounts(4000), carried = money.map((c) => carries(k, c)), spent = path.join(here, '.lake/carried.txt'), count = (f: (x: string) => boolean) => carried.filter((x) => f(x.split(' ')[1])).length;
 fs.writeFileSync(spent, money.map(({ p, money, m }, i) => [p.capital, p.totalLockedMm, p.totalIm, money, m.minMm, m.imBps, m.markPrice, carried[i].replace('throws', '-1')].join(' ')).join('\n'));
 console.log(`affordable says 0 ${count((x) => x === '0')} times, more than 64 bits hold ${count((x) => x !== 'throws' && BigInt(x) >= 1n << 64n)} times; it throws ${count((x) => x === 'throws')} times`);
+const asked = offers(4000), chosen = asked.map((c) => picks(k, c)), offered = path.join(here, '.lake/offered.txt');
+fs.writeFileSync(offered, asked.map(({ takers, l, m }, i) => [[l.at, l.side, m.minMm, m.imBps, m.markPrice].join(' '), ...takers.map((p) => [p.capital, p.totalLockedMm, p.totalIm, ...p.legs.flatMap((l) => [l.at, l.side])].join(' '))].join(';') + `|${chosen[i]}`).join('\n'));
+console.log(`takerFor picks the first ${chosen.filter((x) => x.startsWith('0 ')).length} times, another one ${chosen.filter((x) => /^[1-9]\d* /.test(x)).length} times, nobody ${chosen.filter((x) => x === 'nobody').length} times; it throws ${chosen.filter((x) => x === 'throws').length} times`);
 const data = path.join(here, '.lake/same.txt'), lean = path.join(here, '.lake/Same.lean'); fs.writeFileSync(data, rows.join('\n'));
 fs.writeFileSync(lean, `import PercolatorTs.Generated
 open Percolator
@@ -96,6 +99,28 @@ def carried (r : String) : Bool :=
     let m := { Rec.Market.readBytes ByteArray.empty with minMm := u minMm, imBps := u rate, markPrice := u mark }
     Keeper.spare P == spare && (Keeper.affordable money m).getD (-1) == contracts
   | _ => false
+def places : List Int → List Rec.Leg
+  | at_ :: side :: rest => { Rec.Leg.readBytes ByteArray.empty with market := { LeanSVM.Verify.Pubkey.zero with w0 := u at_ }, side := UInt8.ofNat side.toNat } :: places rest
+  | _ => []
+def offered (r : String) : Bool :=
+  let ints (s : String) := (s.splitOn " ").map String.toInt!
+  match r.splitOn "|" with
+  | [given, said] => match given.splitOn ";" with
+    | head :: rest => match ints head with
+      | [at_, side, minMm, rate, mark] =>
+        let takers : List PercolatorTs.At := (List.range rest.length).zipWith (fun i s => match ints s with
+          | capital :: locked :: margins :: ls => { key := { LeanSVM.Verify.Pubkey.zero with w0 := UInt64.ofNat i }, value := { toPortfolio := { Rec.Portfolio.readBytes ByteArray.empty with capital := u capital, totalLockedMm := u locked, totalIm := u margins }, legs := places ls } }
+          | _ => { key := LeanSVM.Verify.Pubkey.zero, value := { toPortfolio := Rec.Portfolio.readBytes ByteArray.empty, legs := [] } }) rest
+        let m := { Rec.Market.readBytes ByteArray.empty with minMm := u minMm, imBps := u rate, markPrice := u mark }
+        said == (match Keeper.takerFor Awaitproof.Js.insertion takers ((places [at_, side]).headD (Rec.Leg.readBytes ByteArray.empty)) m with
+          | none => "throws" | some none => "nobody" | some (some (n, t)) => s!"{t.key.w0.toNat} {n}")
+      | _ => false
+    | _ => false
+  | _ => false
+#eval show IO Unit from do
+  let rows := (← IO.FS.lines ${JSON.stringify(offered.replace(/\\/g, '/'))})
+  IO.println s!"takers: {(rows.filter offered).size} of {rows.size} the same"
+  for r in (rows.filter (!offered ·)).toList.take 2 do IO.println s!"DIFFERENT {r}"
 #eval show IO Unit from do
   let rows := (← IO.FS.lines ${JSON.stringify(spent.replace(/\\/g, '/'))})
   IO.println s!"amounts: {(rows.filter carried).size} of {rows.size} the same"
@@ -117,4 +142,4 @@ def carried (r : String) : Bool :=
   IO.println s!"sums: {(rows.filter check).size} of {rows.size} the same"
   for r in (rows.filter (!check ·)).toList.take 3 do IO.println s!"DIFFERENT {r}"
 `);
-const out = execFileSync('lake', ['env', 'lean', lean], { cwd: here, encoding: 'utf8' }); console.log(out.trim()); process.exit(out.includes(`sums: ${rows.length} of ${rows.length} the same`) && out.includes(`decisions: ${lines.length} of ${lines.length} the same`) && out.includes(`takeovers and dead positions: ${takes.length} of ${takes.length} the same`) && out.includes(`refreshes: ${many.length} of ${many.length} the same`) && out.includes(`amounts: ${money.length} of ${money.length} the same`) ? 0 : 1);
+const out = execFileSync('lake', ['env', 'lean', lean], { cwd: here, encoding: 'utf8' }); console.log(out.trim()); process.exit(out.includes(`sums: ${rows.length} of ${rows.length} the same`) && out.includes(`decisions: ${lines.length} of ${lines.length} the same`) && out.includes(`takeovers and dead positions: ${takes.length} of ${takes.length} the same`) && out.includes(`refreshes: ${many.length} of ${many.length} the same`) && out.includes(`amounts: ${money.length} of ${money.length} the same`) && out.includes(`takers: ${asked.length} of ${asked.length} the same`) ? 0 : 1);

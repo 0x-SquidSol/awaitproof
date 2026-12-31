@@ -59,11 +59,20 @@ export const BAD: Wrong[] = [
   ['forgets the locks', 'p.capital + p.totalLockedMm - p.totalIm', 'p.capital - p.totalIm', 'spare_matches'],
   ['has less than nothing to spare', 'max(p.capital + p.totalLockedMm - p.totalIm, 0n)', 'p.capital + p.totalLockedMm - p.totalIm', 'spare_matches'],
   ['leaves only the smaller margins', '- p.totalIm, 0n)', '- p.totalMm, 0n)', 'spare_matches'],
-  ['carries as much as the smaller margin allows', '(m.imBps * m.markPrice)', '(m.mmBps * m.markPrice)', 'amount'],
-  ['carries only what the money buys', '(money * BPS * COIN) / (m.imBps * m.markPrice)', '(money * COIN) / m.markPrice', 'amount'],
-  ['rounds what it carries up', '(money * BPS * COIN) / (m.imBps * m.markPrice)', 'divUp(money * BPS * COIN, m.imBps * m.markPrice)', 'amount'],
+  ['carries as much as the smaller margin allows', '(m.imBps * m.markPrice)', '(m.mmBps * m.markPrice)', 'amount_of'],
+  ['carries only what the money buys', '(money * BPS * COIN) / (m.imBps * m.markPrice)', '(money * COIN) / m.markPrice', 'amount_of'],
+  ['rounds what it carries up', '(money * BPS * COIN) / (m.imBps * m.markPrice)', 'divUp(money * BPS * COIN, m.imBps * m.markPrice)', 'amount_of'],
   ['forgets that there may be no price', 'm.markPrice === 0n || money <= m.minMm', 'money <= m.minMm', 'nothing_without'],
-  ['carries something with less than the least margin', 'm.markPrice === 0n || money <= m.minMm', 'm.markPrice === 0n', 'nothing_without amount'],
+  ['carries something with less than the least margin', 'm.markPrice === 0n || money <= m.minMm', 'm.markPrice === 0n', 'nothing_without amount_of'],
+  ['picks somebody on the other side', 'own.side === FLAT || own.side === l.side', 'own.side === FLAT || own.side !== l.side', 'picks'],
+  ['picks nobody with a flat position', 'own.side === FLAT || own.side === l.side', 'own.side === l.side', 'picks'],
+  ['picks somebody with no free place', 'value.legs.length < 8', 'value.legs.length <= 8', 'picks'],
+  ['looks for a place on the same side, not in the same market', 'x.market.equals(l.market)', 'x.side === l.side', 'picks'],
+  ['picks by the money, not by what is to spare', 'affordable(spare(taker.value), m)', 'affordable(taker.value.capital, m)', 'picks'],
+  ['picks somebody who can carry nothing', 't.contracts > 0n', 't.contracts >= 0n', 'picks'],
+  ['picks who can carry least', '(a.contracts > b.contracts ? -1 : a.contracts < b.contracts ? 1 : 0)', '(a.contracts < b.contracts ? -1 : a.contracts > b.contracts ? 1 : 0)', 'picks'],
+  ['picks the first who can carry something', '(a.contracts > b.contracts ? -1 : a.contracts < b.contracts ? 1 : 0)', '0', 'picks'],
+  ['picks the second', 'fitting[0]', 'fitting[1]', 'picks'],
 ];
 export const FINE: Case[] = [
   ['nothing', 'const COIN', 'const COIN'],
@@ -81,6 +90,10 @@ export const FINE: Case[] = [
   ['the price before the rate', '(m.imBps * m.markPrice)', '(m.markPrice * m.imBps)'],
   ['looks at the money before the price', 'm.markPrice === 0n || money <= m.minMm', 'money <= m.minMm || m.markPrice === 0n'],
   ['the locks before the money', 'p.capital + p.totalLockedMm - p.totalIm', 'p.totalLockedMm + p.capital - p.totalIm'],
+  ['the side before whether it is flat', 'own.side === FLAT || own.side === l.side', 'own.side === l.side || own.side === FLAT'],
+  ['up to seven places', 'value.legs.length < 8', 'value.legs.length <= 7'],
+  ['compares the markets the other way round', 'x.market.equals(l.market)', 'l.market.equals(x.market)'],
+  ['compares the contracts the other way round', '(a.contracts > b.contracts ? -1 : a.contracts < b.contracts ? 1 : 0)', '(a.contracts < b.contracts ? 1 : a.contracts > b.contracts ? -1 : 0)'],
 ];
 export const REFUSED: Case[] = [
   ["changes the portfolio's own list", 'const lacks =', 'p.legs.sort((a, b) => (a.side < b.side ? -1 : 1));\n  const lacks ='],
@@ -90,4 +103,5 @@ export const REFUSED: Case[] = [
   ['a loop', 'const isCut', 'for (;;) {}\n  const isCut'],
   ['sorts the list that it was given', 'return portfolios.filter(', 'return portfolios.sort((a, b) => 0).filter('],
   ['a variable that changes', 'const isCut = units > all;', 'let isCut = units > all;'],
+  ['trusts that somebody is there', 'fitting[0] ?? null', 'fitting[0]!'],
 ];

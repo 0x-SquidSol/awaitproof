@@ -5,8 +5,9 @@ export type Input = { l: Record<string, any>; m: Record<string, any>; bps: bigin
 export type Case = { p: { capital: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; ours: number };
 export type Risk = { p: { capital: bigint; totalLockedMm: bigint; totalMm: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; slot: bigint };
 export type Crowd = { all: Case['p'][]; list: Record<string, any>[]; missing: number; ours: number };
-export type Keeper = { deadLegs(p: object, markets: Map<string, any>): Record<string, any>[]; toRefresh(l: object[], markets: Map<string, any>, ours?: Set<string>): { key: number }[]; takeable(p: object, markets: Map<string, any>, slot: bigint): Record<string, any>[]; contractsOf(l: object, m: object): bigint; isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint; spare(p: object): bigint; affordable(money: bigint, m: object): bigint };
+export type Keeper = { deadLegs(p: object, markets: Map<string, any>): Record<string, any>[]; toRefresh(l: object[], markets: Map<string, any>, ours?: Set<string>): { key: number }[]; takeable(p: object, markets: Map<string, any>, slot: bigint): Record<string, any>[]; contractsOf(l: object, m: object): bigint; isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint; spare(p: object): bigint; affordable(money: bigint, m: object): bigint; takerFor(takers: object[], l: object, m: object): { taker: { key: number }; contracts: bigint } | null };
 export type Amount = { p: Record<string, bigint>; money: bigint; m: Record<string, bigint> };
+export type Offer = { takers: { capital: bigint; totalLockedMm: bigint; totalIm: bigint; legs: { at: number; side: number }[] }[]; l: { at: number; side: number }; m: Record<string, bigint> };
 /** The file without its imports, which these functions don't need: only `U64_MAX`, as `wire.ts` has it. */
 export async function load(text: string): Promise<Keeper> {
   const js = ts.transpile(text.replace(/^import .*$/gm, ''), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
@@ -53,6 +54,19 @@ export function amounts(n: number): Amount[] {
     const minMm = some(), rate = 1n + (next() % 10_000n);
     return { p: { capital: some(), totalLockedMm: some(), totalIm: some(), totalMm: some() }, money: one(some(), minMm, minMm + 1n, 10n ** 12n), m: { minMm, imBps: one(rate, rate, 300n, 500n, 0n), mmBps: 1n + (next() % 10_000n), markPrice: one(some(), some(), 1n, 100_000n) } };
   });
+}
+
+/** Who takes a position, and how many contracts of it, or that nobody can, or that it throws. */
+export function picks(k: Keeper, { takers, l, m }: Offer): string {
+  const market = (at: number) => ({ at, equals: (other: { at: number }) => other.at === at });
+  try { const x = k.takerFor(takers.map((p, key) => ({ key, value: { ...p, legs: p.legs.map((l) => ({ ...l, market: market(l.at) })) } })), { ...l, market: market(l.at) }, m); return x === null ? 'nobody' : `${x.taker.key} ${x.contracts}`; } catch { return 'throws'; }
+}
+
+/** Up to five takers with up to eight places. Often in the market of the position, with no free place, or carrying as much as another one. */
+export function offers(n: number): Offer[] {
+  let s = 555n; const next = () => (s = (s * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n)) >> 11n, upTo = (n: number) => Number(next() % BigInt(n)), seldom = <T>(x: T, or: () => T) => (upTo(12) === 0 ? or() : x);
+  return Array.from({ length: n }, () => ({ l: { at: upTo(3), side: seldom(1 + upTo(2), () => 0) }, m: { minMm: BigInt(upTo(6)), imBps: seldom(500n, () => BigInt(upTo(3))), markPrice: seldom(10_000_000n, () => BigInt(upTo(3)) * 7_000_000n) },
+    takers: Array.from({ length: upTo(6) }, () => ({ capital: BigInt(upTo(25)), totalLockedMm: BigInt(upTo(6)), totalIm: BigInt(upTo(8)), legs: Array.from({ length: [0, 1, 2, 7, 8, 8][upTo(6)] }, (_, i) => ({ at: i + seldom(0, () => upTo(2)) + (upTo(3) === 0 ? 3 : 0), side: upTo(3) })) })) }));
 }
 
 /** Up to five portfolios in the same three markets. Some are up to date, and the others won or lost amounts that are often close together. */
