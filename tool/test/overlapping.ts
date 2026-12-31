@@ -114,6 +114,7 @@ const RIGHT: [string, Program, RegExp[]][] = [
 ];
 const NO_AWAIT = /needs an `await` right here/;
 const REFUSED: [string, Program, RegExp][] = [
+  ...['(o as any).limit = 5', "(o as any)['limit']++", '[(o as any).limit] = [5]', 'delete (o as any).limit'].map((e): [string, Program, RegExp] => [`\`${e}\`, where the settings say that it is an option`, { call: `${e}; await o.store.add(1);`, settings: { options: { o: ['limit'] } } }, /this changes an option|is passed on whole/]),
   ['a label', { inside: '  const t = async () => { a: for (;;) { await o.store.add(1); break a; } };', call: 'await t();' }, /outside the subset/],
   ['`continue` with a label', { inside: '  const t = async () => { a: for (const x of [1]) { for (;;) { await o.store.add(x); continue a; } } };', call: 'await t();' }, /outside the subset/],
   ['`for await`', { inside: '  const t = async () => { for await (const n of [1]) await o.store.add(n); };', call: 'await t();' }, /outside the subset/],

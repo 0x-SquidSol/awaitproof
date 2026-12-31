@@ -174,7 +174,7 @@ For overlapping calls, nothing checks the translation like this yet.
   changed after they are made, functions that go by another name outside their file, a forgotten `await` that was read as if it was there, arguments that
   were worked out in another order than in JavaScript, a limit that the code itself changed, `NaN`, and a second function in the same file that wasn't noticed.
   What was found is fixed and tested, and there can be more. It also trusts that your types are true (a function that gives back a promise doesn't
-  say `void`), that nobody replaced what JavaScript comes with, such as `Array.prototype.filter`, and that no other file changes a table that is
+  say `void`), that nobody replaced what JavaScript comes with, such as `Array.prototype.filter`, with a claim of your own that nobody changes what its settings name in `"options"`, and that no other file changes a table that is
   exported (it has to be `as const`, and TypeScript stops most ways of changing that, but not all).
 - **The claim.** A proof is about what the claim says, and nothing else.
 - **`wholeNumbers`**, if your settings have it: that nobody calls these functions with `NaN` or a fraction.

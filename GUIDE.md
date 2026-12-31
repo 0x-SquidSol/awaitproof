@@ -145,8 +145,9 @@ if you try, you will see that the proof is lost.
 | `"once"` | Nothing is paid, sent or used twice |
 | `"balance"` | No balance goes below zero |
 
-With `"limit"`, `"limit"` also says which one: a `const` at the top of a file, such as `"LIMIT"`, a number, or something that your function is given, such as `"limit"` in
-`makeGifts({ budget, bank, limit }: …)` or `"o.limit"` in `makeGifts(o: …)`. Your code can't change it then.
+With `"limit"`, `"limit"` also says which one: a number, or the name of a `const` at the top of a file or of something that your function is given once, such as `limit` in
+`makeGifts({ budget, bank, limit }: …)`. If it is given an object, take the limit out at the start, before the `return`: `const limit = o.limit`. The tool refuses `o.limit` itself,
+because whoever made that object can still change it.
 
 ### Say what your calls are
 

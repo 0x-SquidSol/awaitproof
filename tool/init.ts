@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import ts from 'typescript';
 import { FILE, NotReady, type Proof, read } from './check.ts';
-import { CLAIMS } from './overlapping.ts';
+import { CLAIMS, once } from './overlapping.ts';
 import { ROLES } from './words.ts';
 
 type Found = { file: string; fn: ts.FunctionDeclaration };
@@ -90,10 +90,12 @@ export async function init(project: string, only: string | undefined, say: (text
       const options: [string, string][] = [], number = (n: ts.Node) => kind(checker.getTypeAtLocation(n)) === 'Rat';
       for (const s of fn.getSourceFile().statements) if (ts.isVariableStatement(s) && s.declarationList.flags & ts.NodeFlags.Const) for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && number(d.name)) options.push([`${d.name.text}, which is ${d.initializer ? short(d.initializer) : 'a number'}`, d.name.text]);
       const names = (n: ts.BindingName): ts.Identifier[] => (ts.isIdentifier(n) ? [n] : n.elements.flatMap((x) => (ts.isOmittedExpression(x) ? [] : names(x.name)))), given = (name: string) => `${name}, which is set when the program starts`;
-      for (const n of fn.parameters.flatMap((p) => names(p.name))) if (number(n)) options.push([given(n.text), n.text]);
-      for (const p of fn.parameters) if (ts.isIdentifier(p.name)) for (const x of checker.getTypeAtLocation(p).getProperties()) if (kind(checker.getTypeOfSymbol(x)) === 'Rat') options.push([given(`${p.name.text}.${x.name}`), `${p.name.text}.${x.name}`]);
+      const atStart = fn.body!.statements.flatMap((x) => (ts.isVariableStatement(x) && x.declarationList.flags & ts.NodeFlags.Const ? [...x.declarationList.declarations] : []));
+      for (const n of [...fn.parameters, ...atStart].flatMap((p) => names(p.name))) if (number(n)) options.push([given(n.text), n.text]);
+      for (const p of fn.parameters) if (ts.isIdentifier(p.name)) for (const x of checker.getTypeAtLocation(p).getProperties()) if (kind(checker.getTypeOfSymbol(x)) === 'Rat') options.push([`${p.name.text}.${x.name}`, `${p.name.text}.${x.name}`]);
       const told = limitArg && pathOf(limitArg); limit = options.find(([, v]) => v === told)?.[1];
-      if (limit) say(`\nThe limit is \`${limit}\`.`); else limit = await pick<string | undefined>('What is the limit?', [...options, ['A number that I type in', undefined]]);
+      limit ??= await pick<string | undefined>('What is the limit?', [...options, ['A number that I type in', undefined]]);
+      if (limit?.includes('.')) throw new NotReady(`\n${once(limit)}. Then ask again. Nothing was written.`); if (limit) say(`\nThe limit is \`${limit}\`.`);
       while (limit === undefined) { const a = await ask('\nThe number: '); if (/^\d+(\.\d+)?$/.test(a)) limit = Number(a); else say('Only digits, such as 100 or 2.5, please.'); }
     }
 

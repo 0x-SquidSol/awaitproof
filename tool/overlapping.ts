@@ -13,10 +13,11 @@ export type Config = {
   // Only `entry`, `effects` and either `claim` or `import` have to be there. `settings` below says what stands for the others.
   root: string; files: string[]; wholeProgram: string[]; entry: { file: string; function: string }; namespace: string; out: string; import: string;
   claim?: string; // one of the ready-made claims in `lean/Awaitproof/Claims.lean`: limit, once or balance. `effects` then says which of its calls each one is.
-  limit?: string | number; // for the claim `limit`: a `const` at the top, such as LIMIT, an option, such as o.limit, or a number. Only for `theorem`, below.
+  limit?: string | number; // for the claim `limit`: a `const` at the top or at the start of the entry, a parameter of the entry, or a number. Only for `theorem`, below.
   byType?: boolean; // the names in `guarded` were made from `effects`, so another thing with that name only counts if it could be the same by its type
   harmless?: string[]; // what else can be called on something that holds guarded state, and doesn't change what the claim is about
-  types: Record<string, string>; options: Record<string, string[]>; effects: Record<string, string>; effectArgs?: Record<string, number[]>; guarded: Record<string, string>;
+  options: Record<string, string[]>; // for a page of one's own: `{"o": ["limit"]}` takes it for granted that `o.limit` stays the same. The tool only looks whether this code changes it.
+  types: Record<string, string>; effects: Record<string, string>; effectArgs?: Record<string, number[]>; guarded: Record<string, string>;
   owner: string[]; paid: Record<string, { lean: string; made: string }>; runsOnce: Record<string, string>; known: Record<string, { lean: string; type: string; fields: Record<string, string>; args?: number[] }>; quiet: string[];
   // known: calls that the Lean side describes. `args` are the places of the arguments that it is told, counted from 0; without it, none.
   receipt?: { field: string; type: string; optional: string[] }; // what the answer to a paid call says that it used
@@ -55,6 +56,8 @@ type Fn = { name: string; node: ts.FunctionLikeDeclaration; params: Param[]; ret
 
 /** JSON in which nothing is there that isn't written there: `effects.toString` is undefined. */
 export const parse = (text: string): unknown => JSON.parse(text, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.assign(Object.create(null), v) : v));
+/** What to do about `o.limit`: whoever made the object `o` can still change it. */
+export const once = (p: string) => { const name = p.split('.').at(-1); return `\`${p}\` could change while the program runs, so take it once: \`const ${name} = ${p}\` at the start of the function, or \`{ ${name} }\` in its parameters`; };
 // The settings, with what stands for those that were left out.
 function settings(configPath: string, given?: Partial<Config>): Config {
   const none = () => Object.create(null), c = given ?? parse(fs.readFileSync(configPath, 'utf8')) as Partial<Config>, bad = (what: string): never => { throw new Refused(`${path.basename(configPath)}: ${what}`); };
@@ -64,9 +67,10 @@ function settings(configPath: string, given?: Partial<Config>): Config {
   if (c.claim === undefined && !c.import) return bad('"claim" or "import" has to be there');
   const known = c.claim ? CLAIMS[c.claim].calls : undefined;
   if (known) for (const [p, name] of Object.entries(c.effects)) if (!Object.hasOwn(known, name)) return bad(`"${p}" can't be "${name}": the claim "${c.claim}" knows ${Object.keys(known).join(', ')}`);
-  if (c.limit !== undefined && !(typeof c.limit === 'number' ? /^\d+(\.\d+)?$/ : /^[\w$]+(\.[\w$]+)?$/).test(String(c.limit))) return bad('"limit" has to be a number, a constant such as "LIMIT", or an option such as "o.limit"');
-  const first = c.entry.file.split('/'), [on, field] = String(typeof c.limit === 'string' ? c.limit : '').split('.');
-  if (field) c.options = Object.assign(none(), c.options, { [on]: [...new Set([...(c.options?.[on] ?? []), field])] });
+  if (c.claim && c.options) return bad('"options" is only for a page of your own. With a ready-made claim, take the value once, as in `const limit = o.limit` at the start of the function, and it is followed');
+  if (typeof c.limit === 'string' && /^[\w$]+(\.[\w$]+)+$/.test(c.limit)) return bad(`"limit": ${once(c.limit)}, and write "limit": "${c.limit.split('.').at(-1)}"`);
+  if (c.limit !== undefined && !(typeof c.limit === 'number' ? /^\d+(\.\d+)?$/ : /^[\w$]+$/).test(String(c.limit))) return bad('"limit" has to be a number, or the name of a constant or a parameter, such as "LIMIT"');
+  const first = c.entry.file.split('/');
   return {
     root: '.', files: [c.entry.file], wholeProgram: [first.length > 1 ? first[0] : '.'], namespace: 'Code', out: 'Code.lean', import: 'Awaitproof.ProveClaim', types: none(), options: none(), owner: [], paid: none(), runsOnce: none(), known: none(), quiet: [],
     guarded: Object.assign(none(), Object.fromEntries(Object.keys(c.effects).map((p) => p.split('.')).filter((p) => p.length > 1).map((p) => [p[p.length - 2], c.entry!.file]))), ...c, byType: !c.guarded,
@@ -149,16 +153,27 @@ export function translate(configPath: string, readSource: (file: string) => stri
   for (let size = -1; size !== relevant.size;) { size = relevant.size; for (const [s, f] of fns) if (f.body && effectsIn(f.body).length) relevant.add(s); }
   const matters = (n: ts.Node) => effectsIn(n).length > 0;
 
-  // With a ready-made claim, the options are what the settings name of the entry's own parameter. It never goes anywhere whole.
-  if (ready) for (const p of entryFn.parameters) if (ts.isIdentifier(p.name)) config.options[p.name.text] ??= [];
-  if (ready && Object.values(config.options).filter((l) => l.length).length > 1) stop('only one parameter can have options');
-  // `limit` in `make({ store, limit }: …)` is one too, if nothing changes it: a variable of its own, which stays the same for all requests.
-  const ownOptions = new Map<string, string>(), ownOption = (s: ts.Symbol): Term | undefined => {
-    let d: ts.Node | undefined = s.declarations?.[0]; while (d && (ts.isBindingElement(d) || ts.isBindingName(d))) d = d.parent;
-    const ty = typeName(checker.getTypeOfSymbol(s)), name = leanName(s.name); if (!ready || !d || !ts.isParameter(d) || d.parent !== entryFn || !constant(s) || !SIMPLE_TYPES.has(ty)) return undefined;
-    ownOptions.set(name, ty); return T(`o.${name}`, ty, ['o']);
+  // With a ready-made claim, the options are the variables that the entry gets or makes at its start, before there is any request: `limit` in
+  // `make({ store, limit })`, `make(store, limit)` or `const limit = o.limit`. Each has one value for all requests. `o.limit` itself is none:
+  // whoever made `o` can change it later.
+  const ownOptions = new Map<string, { ty: string; s: ts.Symbol }>(), looking = new Set<ts.Symbol>(), atStart = (d: ts.Node) => ts.isVariableDeclaration(d) && d.parent.parent.parent === entryFn.body;
+  const fromEntry = (e: ts.Node): boolean => { const x = strip(e), d = ts.isIdentifier(x) ? symbolOf(x)?.declarations?.[0] : undefined; return ts.isPropertyAccessExpression(x) ? fromEntry(x.expression) : !!d && ts.isParameter(d) && d.parent === entryFn; };
+  // Whether this is made only of what the entry was given and of what is known. Anything else, such as `Number(text)`, could be NaN.
+  const isGiven = (n: ts.Node): boolean => {
+    const e = strip(n), K = ts.SyntaxKind; if (fromEntry(e)) return true; try { exact(e, newEnv('', e)); return true; } catch (x) { if (!(x instanceof Inexact)) throw x; }
+    return ts.isBinaryExpression(e) && [K.QuestionQuestionToken, K.BarBarToken, K.PlusToken, K.MinusToken, K.AsteriskToken].includes(e.operatorToken.kind) && isGiven(e.left) && isGiven(e.right);
   };
-  const optionFields = (): string => [...[...ownOptions].map(([x, ty]) => { if (Object.values(config.options).some((l) => l.includes(x))) stop(`two options are called \`${x}\``, entryFn); return `\n  ${x} : ${ty}`; }), ...Object.entries(config.options).flatMap(([name, fields]) => { const p = entryFn.parameters.find((p) => p.name.getText() === name) ?? stop(`${config.entry.function} has no parameter ${name}`, entryFn);
+  const ownOption = (s: ts.Symbol): Term | undefined => {
+    let d: ts.Node | undefined = s.declarations?.find(isVariable); if (!ready || !d || !constant(s)) return undefined; const parts: ts.Expression[] = [];
+    while (ts.isBindingElement(d) || ts.isBindingName(d)) { if (ts.isBindingElement(d) && d.initializer) parts.push(d.initializer); d = d.parent; }
+    const ty = typeName(checker.getTypeOfSymbol(s)), name = leanName(s.name); if (!SIMPLE_TYPES.has(ty)) return undefined;
+    if (!ts.isParameter(d)) { // `looking`: one that is made of itself has no value
+      if (!ts.isVariableDeclaration(d) || !atStart(d) || !d.initializer || looking.has(s)) return undefined;
+      looking.add(s); try { if (![d.initializer, ...parts].every(isGiven)) return undefined; } finally { looking.delete(s); }
+    } else if (d.parent !== entryFn) return undefined;
+    const had = ownOptions.get(name); if (had && had.s !== s) stop(`two things are called ${name}`, d); ownOptions.set(name, { ty, s }); return T(`o.${name}`, ty, ['o']);
+  };
+  const optionFields = (): string => [...[...ownOptions].map(([x, { ty }]) => `\n  ${x} : ${ty}`), ...Object.entries(config.options).flatMap(([name, fields]) => { const p = entryFn.parameters.find((p) => p.name.getText() === name) ?? stop(`${config.entry.function} has no parameter ${name}`, entryFn);
     return fields.map((x) => { const s = checker.getPropertyOfType(checker.getTypeAtLocation(p), x), ty = s && typeName(checker.getTypeOfSymbol(s)); if (!ty || !SIMPLE_TYPES.has(ty)) return stop(`\`${name}.${x}\` isn't a number, a text, or yes or no`, p); return `\n  ${x} : ${ty}`; }); })].join('');
   // Lean has one value for an option, so nothing may change it: here, or through another name for the same object.
   const optionField = new Set(Object.entries(config.options).flatMap(([name, fields]) => { const p = entryFn.parameters.find((p) => p.name.getText() === name); return p ? fields.flatMap((x) => checker.getPropertyOfType(checker.getTypeAtLocation(p), x)?.declarations ?? []) : []; }));
@@ -539,7 +554,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
         const types = args.map((a) => a.ty), list = (l: string[]) => l.map((x) => WORD[x] ?? 'something else').join(' and ') || 'nothing', ty = typeAt(e);
         if (types.join() !== c.takes.join()) stop(`\`${config.effects[p]}\` has to be told ${list(c.takes)}, and this tells it ${list(types)}: "effectArgs" can say which arguments count, such as {"${p}": [1]}`, e);
         if (c.gives !== 'Unit' && ty !== c.gives) stop(`\`${config.effects[p]}\` answers with ${WORD[c.gives]}, and this doesn't`, e);
-        told.forEach((t, i) => { if (t && couldBeNaN(t, env)) stop(NAN, e.arguments[i]); });
+        told.forEach((t, i) => { if (t && couldBeNaN(t, env)) stop(fromEntry(e.arguments[i]) ? once(e.arguments[i].getText()) : NAN, e.arguments[i]); });
         const r = done(first, `${promise ? 'later' : 'now'} (${[config.effects[p], ...args.map((a) => a.s)].join(' ')})`, c.gives, args.flatMap((a) => a.vars), awaited && !promise); if (c.gives === 'Rat') env.real.add(r.t.s); if (ty === c.gives) return r;
         const x = temp(); return { b: [...r.b, { x, p: { k: 'other', ty, throws: false, waits: false, note: '' } }], t: T(x, ty, [x]) }; // an answer that the claim doesn't know
       }
@@ -760,13 +775,12 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // the limit that the claim is about
   function limit(l: string | number): string {
     if (typeof l === 'number') return `(${l} : Rat)`;
-    const [name, field] = l.split('.'); if (field) return optionFields().includes(`\n  ${field} : Rat`) ? `o.${field}` : stop(`\`${l}\` isn't a number, so it can't be the limit`, entryFn);
-    let s = checker.resolveName(name, entryFn, ts.SymbolFlags.Variable, false); if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
-    const own = s && ownOption(s); if (own) return own.ty === 'Rat' ? own.s : stop(`\`${name}\` isn't a number, so it can't be the limit`, entryFn);
-    const d = s?.declarations?.[0]; if (!d) return stop(`there is no \`${name}\` in ${config.entry.file}, which the settings name as the limit`);
-    if (!constant(s) || !ts.isVariableDeclaration(d) || !ts.isSourceFile(d.parent.parent.parent) || !d.initializer) return stop('the limit has to be a `const` at the top of a file, or an option, such as `o.limit` or `{ limit }`, that nothing changes', d);
+    let s = checker.resolveName(l, answer!.parent, ts.SymbolFlags.Variable, false); if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
+    const own = s && ownOption(s); if (own) return own.ty === 'Rat' ? own.s : stop(`\`${l}\` isn't a number, so it can't be the limit`, entryFn);
+    const d = s?.declarations?.[0]; if (!d) return stop(`there is no \`${l}\` in ${config.entry.file}, which the settings name as the limit`);
+    if (!constant(s) || !ts.isVariableDeclaration(d) || !ts.isSourceFile(d.parent.parent.parent) || !d.initializer) return stop('the limit has to have one value: a `const` at the top of a file, a parameter that nothing changes, or a `const` at the start of the function that takes it from a parameter', d);
     try { const t = moduleConst(s.name, d.initializer); return t.ty === 'Rat' ? `${config.namespace}.${t.s}` : stop('the limit has to be a number', d); }
-    catch (e) { if (!(e instanceof Inexact)) throw e; return stop(`the tool can't work out what \`${name}\` is. If it isn't known before the program runs, take it as an option, such as \`o.limit\` or \`{ limit }\``, d); }
+    catch (e) { if (!(e instanceof Inexact)) throw e; return stop(`the tool can't work out what \`${l}\` is. If it isn't known before the program runs, give it to ${config.entry.function} as a parameter`, d); }
   }
   const about = `(${config.namespace}.request o)`, theorem = config.claim === 'once' ? `Once.NeverTwice ${about}` : config.claim === 'balance' ? `Balance.NeverBelowZero ${about}` : config.claim === 'limit' && config.limit !== undefined ? `Limit.NeverMoreThan ${limit(config.limit)} ${about}` : undefined;
   handler.parameters.forEach((p) => ask(p.name));
@@ -805,7 +819,9 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (ts.isPropertyAccessExpression(n) || (ts.isIdentifier(n) && !isDeclName(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n))) {
       if (!inside(n, entryFn) || !ts.isExpression(n) || ts.isTypeElement(n.parent)) return; let up: ts.Node = n; while (ts.isParenthesizedExpression(up.parent) || ts.isNonNullExpression(up.parent) || ts.isAsExpression(up.parent)) up = up.parent;
       const p = pathOf(n), q = up.parent; if (!p) return; const tested = (x: ts.Node): boolean => ts.isPrefixUnaryExpression(x.parent) || (ts.isConditionalExpression(x.parent) && x.parent.condition === x) || (ts.isIfStatement(x.parent) && x.parent.expression === x);
-      if (p in config.options && !ts.isPropertyAccessExpression(q)) stop(`\`${p}\` is passed on whole, so the tool can't see what is done with it`, n);
+      const isWhole = ready ? ts.isIdentifier(n) && fromEntry(n) && !SIMPLE_TYPES.has(typeAt(n)) && !Object.keys(config.effects).some((x) => x === p || x.slice(0, x.lastIndexOf('.')) === p) : p in config.options;
+      if (ready && fromEntry(n) && ts.isVariableDeclaration(q) && atStart(q) && ts.isObjectBindingPattern(q.name) && q.name.elements.every((x) => ts.isIdentifier(x.name) && SIMPLE_TYPES.has(typeAt(x.name)))) return; // `const { limit } = o`
+      if (isWhole && !ts.isPropertyAccessExpression(q) && !(ready && ts.isCallExpression(q) && q.expression === up)) stop(`\`${p}\` is passed on whole, so the tool can't see what is done with it`, n);
       if (ts.isPropertyAccessExpression(n)) { const on = pathOf(n.expression); if (on && Object.keys(config.effects).some((x) => x.slice(0, x.lastIndexOf('.')) === on) && (on.includes('.') || !SIMPLE_TYPES.has(typeAt(n))) && !isGuardedPath(p) && !(p in config.paid) && !config.harmless?.includes(p)) { if (!ready) unsaid.add(p); else stop(`the settings don't say what \`${p}\` does: name it in "effects", or in "harmless" if it changes nothing that matters`, n); } }
       if (ts.isPropertyAccessExpression(q) && q.expression === up) return;
       const callee = ts.isCallExpression(q) && q.expression === up;

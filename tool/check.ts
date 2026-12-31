@@ -8,8 +8,8 @@ import { CLAIMS, type Config, parse, Refused, translate } from './overlapping.ts
 
 export const FILE = 'awaitproof.json';
 /** One proof in `awaitproof.json`. */
-export type Proof = Pick<Config, 'entry' | 'effects'> & Partial<Pick<Config, 'claim' | 'limit' | 'effectArgs' | 'harmless' | 'options' | 'files' | 'wholeProgram'>>;
-const KNOWN = ['claim', 'limit', 'entry', 'effects', 'effectArgs', 'harmless', 'options', 'files', 'wholeProgram'];
+export type Proof = Pick<Config, 'entry' | 'effects'> & Partial<Pick<Config, 'claim' | 'limit' | 'effectArgs' | 'harmless' | 'files' | 'wholeProgram'>>;
+const KNOWN = ['claim', 'limit', 'entry', 'effects', 'effectArgs', 'harmless', 'files', 'wholeProgram'];
 /** `proved`: Lean checked the proof. `open`: there is none, and `after` are the calls after which it was lost, or none if that was at the start. `refused`: the tool can't read the
  *  code or the settings. `failed`: something else went wrong, so nothing is known. */
 export type Result = { name: string; proof: Proof } & ({ is: 'proved' } | { is: 'open'; after: { call: string; at: string }[] } | { is: 'refused'; why: string } | { is: 'failed'; why: string });
@@ -34,9 +34,8 @@ function wrong(p: any): string | undefined {
   if (!record(p.entry, (x) => typeof x === 'string')) return '"entry" has to say the file and the function, such as {"file": "src/refunds.ts", "function": "makeRefunds"}';
   if (!record(p.effects, (x) => typeof x === 'string')) return '"effects" has to say which calls matter, such as {"bank.refund": "pay"}';
   if (p.effectArgs !== undefined && !record(p.effectArgs, (x) => Array.isArray(x) && x.every((n) => Number.isInteger(n) && n >= 0))) return '"effectArgs" has to say which arguments count, from 0, such as {"bank.refund": [1]}';
-  if (p.options !== undefined && !record(p.options, texts)) return '"options" has to be like {"o": ["limit"]}';
   for (const k of ['harmless', 'files', 'wholeProgram']) if (p[k] !== undefined && !texts(p[k])) return `"${k}" has to be a list of texts`;
-  if (p.claim === 'limit' && p.limit === undefined) return '"limit" has to say what the limit is: a constant such as "LIMIT", an option such as "o.limit", or a number';
+  if (p.claim === 'limit' && p.limit === undefined) return '"limit" has to say what the limit is: the name of a constant or a parameter, such as "LIMIT", or a number';
   if (p.claim !== 'limit' && p.limit !== undefined) return `"limit" is only for the claim "limit", and this is "${p.claim}"`;
   return undefined;
 }

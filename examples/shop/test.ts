@@ -24,8 +24,9 @@ const LOOK_FIRST: [string, string][] = [['claim(order: string): Promise<boolean>
 const sync = (c: [string, string][]): [string, string][] => c.map(([a, b]) => [a, b.replace(/Promise<(\w+)>/g, '$1').replace(/await /g, '')]);
 const two = { effects: { 'budget.given': 'countFor', 'budget.add': 'addFor', 'bank.send': 'sendFor' } }, look = { effects: { 'refunds.has': 'has', 'refunds.add': 'mark', 'bank.refund': 'pay' } };
 const RELEASE: [string, string] = ['claim(order: string): Promise<boolean>', 'claim(order: string): Promise<boolean>; forget(order: string): Promise<void>'], release = { effects: { 'refunds.claim': 'take', 'refunds.forget': 'release', 'bank.refund': 'pay' } };
-// the limit comes from outside, as `o.limit`
-const OUTSIDE: [string, string][] = [['makeGifts({ budget, bank }: { budget: Budget; bank: Bank })', 'makeGifts(o: { budget: Budget; bank: Bank; limit: number })'], [RESERVE, RESERVE.replace('LIMIT', 'o.limit').replace('budget.', 'o.budget.')], ['bank.send', 'o.bank.send'], ['const LIMIT = 100;', '']], outside = { options: { o: ['limit'] }, effects: { 'o.budget.reserve': 'tryAddFor', 'o.bank.send': 'sendFor' } };
+// the limit comes from outside, and is taken once
+const OUTSIDE: [string, string][] = [['makeGifts({ budget, bank }: { budget: Budget; bank: Bank })', 'makeGifts(o: { budget: Budget; bank: Bank; limit: number })'], ['  return async (person', '  const limit = o.limit;\n  return async (person'], [RESERVE, RESERVE.replace('LIMIT', 'limit').replace('budget.', 'o.budget.')], ['bank.send', 'o.bank.send'], ['const LIMIT = 100;', '']], outside = { effects: { 'o.budget.reserve': 'tryAddFor', 'o.bank.send': 'sendFor' } };
+const APART: [string, string][] = [['{ budget, bank }: { budget: Budget; bank: Bank }', '{ budget, bank, limit }: { budget: Budget; bank: Bank; limit: number }'], [RESERVE, RESERVE.replace('LIMIT', 'limit')], ['const LIMIT = 100;', '']];
 const PROVED = /^proved$/, NAN = /^refused: this number could be NaN/, NOT = (after: string) => new RegExp(`^not proved: After \`${after}\``);
 
 const TRIES: Record<Name, Try[]> = {
@@ -41,6 +42,7 @@ const TRIES: Record<Name, Try[]> = {
     ['in two halves, which is right, but the tool doesn\'t calculate `amount / 2`', [[SEND, '    await bank.send(person, amount / 2);\n    await bank.send(person, amount / 2);\n']], NOT('sendFor')],
     ['a loop that gives until it is too much', [[RESERVE, "    for (;;) {\n      if (!(await budget.reserve(person, amount, LIMIT))) return 'that is too much';\n"], [SEND + "    return 'sent';\n", SEND + '    }\n']], PROVED],
     ['a limit from outside', OUTSIDE, PROVED, outside],
+    ['a limit from outside that is taken apart', APART, PROVED],
     ...['amount = 1000', '(amount)++', 'for ([amount] of [[1000]]) {}', '({ amount } = { amount: 1000 })'].map((e): Try => [`\`${e}\` after it was counted`, [[SEND, `    ${e};\n${SEND}`]], NAN]),
   ],
   refunds: [
@@ -77,11 +79,12 @@ const HIDE = 'budget: Budget; bank: Bank }) {\n', REFUSED: Try[] = [
   ['a call of another claim', [], /can't be "pay": the claim "limit" knows count/, { effects: { 'bank.send': 'pay' } }],
   ['too much to tell', [], /`send` has to be told a number, and this tells it a text and a number: "effectArgs"/, { effects: { 'budget.reserve': 'tryAddFor', 'bank.send': 'send' } }],
   ['an answer that doesn\'t fit', [['Promise<boolean>', 'Promise<void>'], [RESERVE, RESERVE.replace('if (!(', '').replace("))) return 'that is too much'", ')').replace('LIMIT))', 'LIMIT)')]], /`tryAddFor` answers with yes or no, and this doesn't/],
-  ['an option that isn\'t there', [], /has no parameter o/, { options: { o: ['limit'] } }],
+  ['options, which are for a page of one\'s own', [], /"options" is only for a page of your own/, { options: { o: ['limit'] } }],
+  ['a limit that is looked up each time', OUTSIDE.map(([a, b]) => [a, b.replace('  const limit = o.limit;\n', '').replace(', limit)', ', o.limit)')]), /`o.limit` could change while the program runs, so take it once/, outside],
+  ...['limit = limit + amount', 'limit += amount', 'limit++', '({ n: limit } = { n: 1000 })', '[limit] = [1000]', 'for (limit of [1000]) {}', '(() => { limit = 1000; })()']
+    .map((e): Try => [`\`${e}\`, where the limit is a parameter`, [...APART, ["    if (!(amount > 0)) return", `    ${e};\n    if (!(amount > 0)) return`]], /the limit has to have one value/, { limit: 'limit' }]),
+  ...['limit = 1000', 'var limit = 1000', 'var limit: number', 'for (var limit = 1000; false;) {}'].map((e): Try => [`\`${e}\` before the first request`, [...APART, ['  return async (person', `  ${e};\n  return async (person`]], /the limit has to have one value/, { limit: 'limit' }]),
   ['`var amount = 1000` after it was counted', [[SEND, `    var amount = 1000;\n${SEND}`]], /could be NaN/],
-  ...['o.limit = o.limit + amount', 'o.limit += amount', 'o.limit++', "o['limit'] = 1000", '(o as any).limit = 1000', '({ n: o.limit } = { n: 1000 })', '[o.limit] = [1000]', 'for (o.limit of [1000]) {}', 'delete (o as any).limit', '(() => { o.limit = 1000; })()']
-    .map((e): Try => [`\`${e}\`, where the limit is an option`, [...OUTSIDE, ["    if (!(amount > 0)) return", `    ${e};\n    if (!(amount > 0)) return`]], /this changes an option/, outside]),
-  ['an option that changes before the first request', [...OUTSIDE, ['  return async (person', '  o.limit = 1000;\n  return async (person']], /this changes an option/, outside],
   ...([
     ['a second function that sends', 'export async function again({ bank }: { bank: Bank }, person: string) { await bank.send(person, 1000); }', /`bank` could be the one that makeGifts uses/],
     ['a second function that sends, above a class with a bank', 'export class Shop { constructor(readonly bank: Bank) {} again(person: string) { return this.bank.send(person, 1000); } }', /`bank` could be/],
@@ -144,8 +147,8 @@ async function damage(): Promise<void> {
 try {
   for (const [what, change, want, settings] of REFUSED) { const t = lean('gifts', change, settings), r = t.startsWith('refused') ? t : 'translated'; say(want.test(r), `${what}: ${r.split('\n')[0]}`); }
   const USE = "import { makeGifts, type Budget, type Bank } from './gifts.ts';\ndeclare const budget: Budget, bank: Bank;\n";
-  for (const [what, other, want] of [['handing the store over', USE + 'export const gifts = makeGifts({ budget, bank });', /^translated$/], ['another file that uses it', USE + "export const more = () => bank.send('me', 1000);", /`bank` could be the one that makeGifts uses/], ['another file that changes the limit', "import type { makeGifts } from './gifts.ts';\nexport const more = (o: Parameters<typeof makeGifts>[0]) => { o.limit = 1000; };", /this changes an option/], ['another file with another bank', 'declare const bank: { close(): void };\nbank.close();', /^translated$/]] as [string, string, RegExp][]) {
-    const own = want.source.includes('option'), t = lean('gifts', own ? OUTSIDE : [], own ? outside : {}, 'T', other), r = t.startsWith('refused') ? t : 'translated'; say(want.test(r), `${what}: ${r.split('\n')[0]}`);
+  for (const [what, other, want] of [['handing the store over', USE + 'export const gifts = makeGifts({ budget, bank });', /^translated$/], ['another file that uses it', USE + "export const more = () => bank.send('me', 1000);", /`bank` could be the one that makeGifts uses/], ['another file with another bank', 'declare const bank: { close(): void };\nbank.close();', /^translated$/]] as [string, string, RegExp][]) {
+    const t = lean('gifts', [], {}, 'T', other), r = t.startsWith('refused') ? t : 'translated'; say(want.test(r), `${what}: ${r.split('\n')[0]}`);
   }
   await Promise.all([damage(), ...(['gifts', 'refunds', 'wallet'] as const).map(proved)]);
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }

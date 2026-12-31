@@ -139,7 +139,7 @@ private partial def walk (code : Array Name) (at_ : String) (g : MVarId) : Tacti
         Limit.tryAdd, Limit.send, Once.has, Once.mark, Once.take, Once.release, Once.pay, Balance.balance, Balance.putIn, Balance.takeOut, Balance.tryTakeOut, $lemmas,*] at *; grind)))
       catch _ => pure [g]
     unless left.isEmpty do
-      throwError "This claim isn't proved. {at_}, it may not hold any more.\n\nEither the code can break the claim, or it is right in a way that `prove_claim` doesn't see. Look for these first:\n  • an `await` between looking and changing: another request can come in between\n  • something that is done before it is counted or remembered\n  • something that is given back after an error, although it may have worked\n  • an amount from outside that can be negative\n  • a value that the tool doesn't follow, such as `amount / 2`, or a setting `o.limit` that isn't under \"options\": the Lean text then has `Prog.anyOf` for it"
+      throwError "This claim isn't proved. {at_}, it may not hold any more.\n\nEither the code can break the claim, or it is right in a way that `prove_claim` doesn't see. Look for these first:\n  • an `await` between looking and changing: another request can come in between\n  • something that is done before it is counted or remembered\n  • something that is given back after an error, although it may have worked\n  • an amount from outside that can be negative\n  • a value that the tool doesn't follow, such as `amount / 2`, or `o.limit` if it isn't taken once at the start: the Lean text then has `Prog.anyOf` for it"
     return
   let args := goal.getAppArgs; let p := args[5]!.consumeMData
   let again (p : Expr) : TacticM Unit := set g (mkAppN goal.getAppFn (args.set! 5 p))

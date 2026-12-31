@@ -77,20 +77,25 @@ const TESTS: (() => Promise<void>)[] = [
   },
   async () => {
     const o = 'o: { budget: Budget; bank: Bank; limit: number }', code = gifts(o, 'o.limit').replace(/(?<!\w)(budget|bank)\.(?=\w+\()/g, 'o.$1.');
-    want('a limit from outside, as `o.limit`', await run('outside', { 'src/gifts.ts': code }, [], [1, 2, 2, 1, 2, 2]), 0, 'The limit is `o.limit`.', 'PROVED  gifts');
+    want('a limit that is looked up each time', await run('outside', { 'src/gifts.ts': code }, [], [1, 2, 2, 1, 2, 2]), 2, '`o.limit` could change while the program runs, so take it once: `const limit = o.limit`', 'Nothing was written');
+    want('a limit that is taken once', await run('outside', { 'src/gifts.ts': code.replace('  return async', '  const limit = o.limit;\n  return async').replace('amount, o.limit', 'amount, limit') }, [], [1, 2, 2, 1, 2, 2]), 0, 'The limit is `limit`.', 'PROVED  gifts');
+    want('a limit that is a parameter of its own', await run('outside', { 'src/gifts.ts': gifts('budget: Budget, bank: Bank, limit: number', 'limit'), 'awaitproof.json': file({ gifts: GIFTS }) }), 0, 'PROVED  gifts');
     want('a number that is typed in, for all together', await run('number', { 'src/gifts.ts': gifts('{ budget, bank }: { budget: Budget; bank: Bank }', '100') }, [], [1, 1, 2, 1, 2, 1, 'many', 100]), 0, 'Only digits', 'Never more than 100 leaves in all', 'PROVED  gifts');
     want('a number that is too small', await run('number', { 'awaitproof.json': file({ gifts: { ...GIFTS, limit: 99.5 } }) }), 1, 'NOT PROVED  gifts');
     want('a constant', await run('number', { 'src/gifts.ts': `const LIMIT = 100;\n${gifts('{ budget, bank }: { budget: Budget; bank: Bank }', 'LIMIT')}`, 'awaitproof.json': file({ gifts: { ...GIFTS, limit: 'LIMIT' } }) }), 0, 'PROVED  gifts');
   },
   async () => { // what has to be refused, or can't be checked. None of this needs Lean.
     const no = async (what: string, limit: string, code: string, ...texts: string[]) => want(what, await run(`no-${what.replace(/\W/g, '')}`, { 'src/gifts.ts': code, 'awaitproof.json': file({ gifts: { ...GIFTS, limit } }) }), 2, 'REFUSED  gifts', ...texts);
-    await no('a limit that changes', 'limit', gifts(APART, 'limit', '\n  limit = 1000;'), 'src/gifts.ts:3: the limit has to be a `const` at the top of a file, or an option');
-    await no('a limit that changes in between', 'limit', gifts(APART, 'limit').replace("budget.log('asked');", 'limit++;'), 'the limit has to be');
-    await no('a limit that is a `let`', 'LIMIT', `let LIMIT = 100;\n${gifts('{ budget, bank }: { budget: Budget; bank: Bank }', 'LIMIT')}`, 'the limit has to be');
+    await no('a limit that changes', 'limit', gifts(APART, 'limit', '\n  limit = 1000;'), 'src/gifts.ts:3: the limit has to have one value');
+    await no('a limit that changes in between', 'limit', gifts(APART, 'limit').replace("budget.log('asked');", 'limit++;'), 'the limit has to have one value');
+    await no('a limit that is declared again', 'limit', gifts(APART, 'limit', '\n  var limit = 1000;'), 'the limit has to have one value');
+    await no('a limit that is taken from a text', 'limit', gifts('{ budget, bank, text }: { budget: Budget; bank: Bank; text: string }', 'limit', '\n  const limit = Number(text);'), 'the limit has to have one value');
+    await no('a limit that is made of itself', 'limit', gifts('{ budget, bank }: { budget: Budget; bank: Bank }', 'limit', '\n  const limit: number = limit;'), 'the limit has to have one value');
+    await no('a limit that is a `let`', 'LIMIT', `let LIMIT = 100;\n${gifts('{ budget, bank }: { budget: Budget; bank: Bank }', 'LIMIT')}`, 'the limit has to have one value');
     await no('a limit that nobody knows before', 'LIMIT', `declare const process: any;\nconst LIMIT = Number(process.env.LIMIT);\n${gifts('{ budget, bank }: { budget: Budget; bank: Bank }', 'LIMIT')}`, "can't work out what `LIMIT` is");
     await no('a limit that is a text', 'limit', gifts(APART.replace('limit: number', 'limit: string'), '100'), "isn't a number");
     await no('a limit that isn\'t there', 'MAX', gifts(APART, 'limit'), 'there is no `MAX`');
-    await no('two limits with one name', 'o.limit', gifts(`${APART}, o: { limit: number }`, 'limit'), 'two options are called `limit`');
+    await no('a limit in an object', 'o.limit', gifts(`${APART}, o: { limit: number }`, 'limit'), 'so take it once', 'write "limit": "limit"');
     const set = async (what: string, text: string, ...texts: string[]) => want(what, await run(`set-${what.replace(/\W/g, '')}`, { 'src/refunds.ts': example('refunds'), 'awaitproof.json': text }), 2, ...texts);
     await set('settings that aren\'t JSON', '{', 'awaitproof.json: '); await set('no proofs', '{}', '"proofs" has to name at least one'); await set('something else next to the proofs', '{ "proofs": { "a": {} }, "root": "x" }', 'there is no setting "root"');
     await set('a setting with a mistake in its name', file({ refunds: { ...REFUNDS, effect: {} } }), 'awaitproof.json, "refunds": there is no setting "effect"');
