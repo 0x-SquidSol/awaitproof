@@ -81,7 +81,7 @@ function settings(configPath: string, given?: Partial<Config>): Config {
 export function translate(configPath: string, readSource: (file: string) => string | undefined = () => undefined, given?: Partial<Config>): { lean: string; report: string[]; theorem?: string; places: { call: string; at: string }[] } {
   const config = settings(configPath, given), ready = config.claim ? CLAIMS[config.claim] : undefined, root = path.resolve(path.dirname(configPath), config.root), abs = (f: string) => path.resolve(root, f).replace(/\\/g, '/');
   const tsconfig = ts.parseJsonConfigFileContent(ts.readConfigFile(abs('tsconfig.json'), ts.sys.readFile).config, ts.sys, root);
-  const all = config.wholeProgram.flatMap((d) => ts.sys.readDirectory(abs(d), ['.ts'])).map((f) => f.replace(/\\/g, '/'));
+  const all = config.wholeProgram.flatMap((d) => ts.sys.readDirectory(abs(d), ['.ts', '.tsx', '.mts', '.cts'])).map((f) => f.replace(/\\/g, '/'));
   const host = ts.createCompilerHost(tsconfig.options), real = host.getSourceFile.bind(host);
   host.getSourceFile = (f, v, ...r) => { const text = readSource(path.relative(root, f).replace(/\\/g, '/')); return text === undefined ? real(f, v, ...r) : ts.createSourceFile(f, text, v, true); };
   const program = ts.createProgram(all, tsconfig.options, host), checker = program.getTypeChecker(), source = (f: string) => program.getSourceFile(abs(f)) ?? stop(`no such file: ${f}`);
