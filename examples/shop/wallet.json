@@ -1,0 +1,7 @@
+{
+  "claim": "balance",
+  "entry": {"file": "src/wallet.ts", "function": "makeWallet"},
+  "effects": {"balances.of": "balance", "balances.subtract": "takeOut", "balances.add": "putIn"},
+  "namespace": "Wallet",
+  "out": "Shop/Wallet.lean"
+}

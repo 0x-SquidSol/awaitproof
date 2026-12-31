@@ -39,6 +39,13 @@ jobs:
           git diff --exit-code
           lake build --wfail
           node test.ts
+      - name: The example with ready-made claims
+        working-directory: examples/shop
+        run: |
+          for f in gifts refunds wallet; do node ../../tool/overlapping.ts $f.json; done
+          git diff --exit-code
+          lake build --wfail
+          node test.ts
 
   percolator:
     runs-on: ubuntu-latest

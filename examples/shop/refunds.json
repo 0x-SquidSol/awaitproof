@@ -1,0 +1,8 @@
+{
+  "claim": "once",
+  "entry": {"file": "src/refunds.ts", "function": "makeRefunds"},
+  "effects": {"refunds.claim": "take", "bank.refund": "pay"},
+  "effectArgs": {"bank.refund": [0]},
+  "namespace": "Refunds",
+  "out": "Shop/Refunds.lean"
+}

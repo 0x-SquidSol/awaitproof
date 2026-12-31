@@ -1,0 +1,7 @@
+{
+  "claim": "limit",
+  "entry": {"file": "src/gifts.ts", "function": "makeGifts"},
+  "effects": {"budget.reserve": "tryAddFor", "bank.send": "sendFor"},
+  "namespace": "Gifts",
+  "out": "Shop/Gifts.lean"
+}
