@@ -147,10 +147,20 @@ export function translate(configPath: string, readSource: (file: string) => stri
       default: return true; // `in` and `instanceof`
     }
   }
+  // Whether this can be null or undefined when the code runs. `!` and `as` only say something to the compiler, so what stands before them counts too.
+  const maybeNothing = (n: ts.Node): boolean => { const t = checker.getTypeAtLocation(n); return !!(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) || checker.getNonNullableType(t) !== t || (strip(n) !== n && maybeNothing((n as ts.AsExpression).expression)); };
+  const getter = (t: ts.Type, name: string) => !!((checker.getPropertyOfType(checker.getApparentType(t), name)?.flags ?? 0) & ts.SymbolFlags.Accessor);
+  // Whether taking `from` apart like this can throw: there is nothing, a default or a getter throws, or it is no list.
+  function apartThrows(p: ts.BindingName, from: ts.Node): boolean {
+    if (ts.isIdentifier(p)) return false;
+    const t = checker.getTypeAtLocation(from);
+    return maybeNothing(from) || (ts.isArrayBindingPattern(p) && !checker.isArrayType(t) && !checker.isTupleType(t)) || p.elements.some((x) => !ts.isOmittedExpression(x)
+      && ((!!x.initializer && canThrow(x.initializer)) || (!!x.propertyName && ts.isComputedPropertyName(x.propertyName)) || (ts.isObjectBindingPattern(p) && getter(t, (x.propertyName ?? x.name).getText())) || !ts.isIdentifier(x.name)));
+  }
   function canThrow(n: ts.Node): boolean {
     if (ts.isTypeNode(n) || ts.isFunctionLike(n)) return false;
     if (ts.isCallExpression(n)) return !config.quiet.includes(pathOf(n.expression) ?? '') || n.arguments.some(canThrow);
-    if (ts.isPropertyAccessExpression(n)) { const t = checker.getTypeAtLocation(n.expression); if (!n.questionDotToken && (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) || checker.getNonNullableType(t) !== t)) return true; return canThrow(n.expression); }
+    if (ts.isPropertyAccessExpression(n)) return (!n.questionDotToken && maybeNothing(n.expression)) || getter(checker.getTypeAtLocation(n.expression), n.name.text) || canThrow(n.expression);
     const fine = ts.isIdentifier(n) || ts.isLiteralExpression(n) || ts.isToken(n) || ts.isParenthesizedExpression(n) || ts.isObjectLiteralExpression(n) || ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n) || ts.isSpreadAssignment(n)
       || ts.isConditionalExpression(n) || (ts.isPrefixUnaryExpression(n) && (n.operator === ts.SyntaxKind.ExclamationToken || only(n.operand, SIMPLE) || (n.operator !== ts.SyntaxKind.PlusToken && only(n.operand, BIG)))) || ts.isExpressionStatement(n) || ts.isIfStatement(n) || ts.isBlock(n) || ts.isVariableStatement(n) || ts.isVariableDeclarationList(n) || ts.isVariableDeclaration(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n)
       || (ts.isBinaryExpression(n) && !operatorThrows(n.operatorToken.kind, n.left, n.right));
@@ -172,6 +182,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const temp = () => `v${small(++fresh)}`, T = (s: string, ty: string, vars: string[] = []): Term => ({ s, ty, vars });
   const other = (n: ts.Node, ty: string): IR => ({ k: 'other', ty, throws: canThrow(n), waits: waits(n), note: '' });
   // what the Lean text doesn't use is still worked out: it can throw, or wait
+  const FAILS: Bind = { x: '_', p: { k: 'other', ty: 'Unit', throws: true, waits: false, note: '' } }; // or not
   const aside = (n: ts.Node): Bind[] => (!ts.isFunctionLike(n) && (canThrow(n) || waits(n)) ? [{ x: '_', p: other(n, 'Unit') }] : []);
   const bindAll = (b: Bind[], rest: IR): IR => b.reduceRight<IR>((r, x) => ('p' in x ? { k: 'bind', x: x.x, p: x.p, rest: r } : { k: 'let', x: x.x, t: x.t, rest: r }), rest);
   const copy = (env: Env): Env => ({ ...env, vars: new Map(env.vars), tainted: new Set(env.tainted) });
@@ -205,6 +216,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
           return wrap(moduleConst(`${e.expression.text}.${e.name.text}`, p.initializer), want);
         }
       }
+      if (canThrow(e)) return no();
       const b = exact(e.expression, env);
       if (b.ty === 'Err' && e.name.text === 'status') return T(`${b.s}.status`, 'Option Rat', b.vars);
       if (b.ty === 'Paid' && e.name.text === receipt.field) return T(`${b.s}.${receipt.field}`, receipt.type, b.vars);
@@ -371,7 +383,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (s && relevant.has(s) && ts.isIdentifier(callee)) {
       seen.add(callee); const f = makeFn(s); now(f.async || maybePromise(e)); const vars: string[] = [], first = e.arguments.flatMap((a, i) => {
         const of = f.params.filter((q) => q.index === i), lit = strip(a); if (of.some((q) => !q.field)) return [];
-        if (!of.length || !ts.isObjectLiteralExpression(lit) || lit.properties.some(ts.isSpreadAssignment)) return aside(a);
+        if (!of.length || !ts.isObjectLiteralExpression(lit) || lit.properties.some(ts.isSpreadAssignment)) { const name = f.node.parameters[i]?.name; return [...aside(a), ...(name && apartThrows(name, a) ? [FAILS] : [])]; }
         return lit.properties.filter((x) => !of.some((q) => q.field === x.name?.getText())).flatMap(aside);
       });
       const args = f.params.map((q) => {
@@ -432,7 +444,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
           if (last && last.x === v.t.s && v.b.length) { last.x = x; } else binds.push({ x, t: v.t });
           env.vars.set(sym!, T(x, v.t.ty, [x])); if (taint) env.tainted.add(sym!);
         } else {
-          const v = value(init, env), record = Object.values(config.known).find((k) => k.type === v.t.ty); binds.push(...v.b);
+          const v = value(init, env), record = Object.values(config.known).find((k) => k.type === v.t.ty); binds.push(...v.b); if (apartThrows(d.name, init)) binds.push(FAILS);
           const each = (p: ts.BindingName) => { if (ts.isIdentifier(p)) return; for (const el of p.elements) { if (ts.isOmittedExpression(el)) continue; if (!ts.isIdentifier(el.name)) { each(el.name); continue; }
             const x = nameFor(el.name.text, env), ty = typeAt(el.name), key = (el.propertyName ?? el.name).getText(), y = symbolOf(el.name)!, plain = p === d.name && ts.isObjectBindingPattern(p) && !el.initializer && !el.dotDotDotToken;
             if (plain && record && key in record.fields) { binds.push({ x, t: T(`${v.t.s}.${key}`, record.fields[key], v.t.vars) }); env.vars.set(y, T(x, record.fields[key], [x])); }
@@ -467,7 +479,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       if (s.finallyBlock) stop('`finally` around guarded state is outside the subset', s);
       const m: Mode = !rest.length ? mode : returns(s) ? 'flow' : 'unit', body = block([...s.tryBlock.statements], copy(env), m), inner = copy(env), v = s.catchClause!.variableDeclaration, x = v && ts.isIdentifier(v.name) ? nameFor(v.name.text, inner) : '_';
       if (v && ts.isIdentifier(v.name)) { inner.vars.set(symbolOf(v.name)!, T(x, 'Err', [x])); if (matters(s.tryBlock)) inner.tainted.add(symbolOf(v.name)!); }
-      const p: IR = { k: 'catch', p: body, e: x, h: block([...s.catchClause!.block.statements], inner, m) };
+      const p: IR = { k: 'catch', p: body, e: x, h: bindAll(v && !ts.isIdentifier(v.name) ? [FAILS] : [], block([...s.catchClause!.block.statements], inner, m)) };
       return !rest.length ? p : { k: 'then', how: m === 'unit' ? 'bind' : mode === 'flow' ? 'seq' : 'orElse', p, rest: after() };
     }
     return stop(`${ts.SyntaxKind[s.kind]} around guarded state is outside the subset`, s);

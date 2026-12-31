@@ -23,6 +23,7 @@ const PLUS = "import { plus } from './b';\n", B = 'const LIMIT = 10;\nexport con
 const G = '  const g = async (n: number) => { await o.store.add(n); };';
 const ONLY_FIRST = { effectArgs: { 'o.store.add': [0] } };
 const OPERATOR = (e: string) => `  const g = async (b: bigint, n: number, t: string, d: Date | null) => { try { ${e}; await o.store.add(2); } catch { await o.store.add(1); } };`;
+const READS = (e: string) => `  const get = { get a(): number { throw new Error(); } }, list = [1, 2];\n  const g = async (any: any, m: { a: number } | null) => { try { ${e}; await o.store.add(2); } catch { await o.store.add(1); } };`;
 const RIGHT: [string, Program, RegExp[]][] = [
   ['a constant from another file', { top: PLUS + 'const MINE = 5;', call: 'await o.store.add(plus(MINE));', b: B }, [/def LIMIT : Rat := \(10 : Rat\)/, /def MINE : Rat := \(5 : Rat\)/, /add \(plus MINE\)/]],
   ['one constant, used twice', { top: 'const LIMIT = 5;', call: 'await o.store.add(LIMIT); await o.store.add(LIMIT);' }, [/^(?![^]*def LIMIT[^]*def LIMIT)[^]*def LIMIT/]],
@@ -49,6 +50,14 @@ const RIGHT: [string, Program, RegExp[]][] = [
     [`\`${e}\` can throw`, { inside: OPERATOR(e), call: 'await g(1n, 2, \'\', null);' }, [/catch_ \(\(?do\s+let _ ← Prog\.run Unit\s+let _ ← add \(2 : Rat\)/]]),
   ...['b * 2n + 1n > b', 'b / 1_000n', 'b % 2n', '10n ** 18n', 'b << 3n', '-b', 'b > n', 't + b', 'n / 0', 'n % n', 'n ** -1', 'n >>> 1', 'd == null', 'd === d', 'd || t', '!d', 'b === 0n && t'].map((e): [string, Program, RegExp[]] =>
     [`\`${e}\` can't throw`, { inside: OPERATOR(e), call: 'await g(1n, 2, \'\', null);' }, [/^(?![^]*← Prog\.(run|awaitAny))[^]*catch_ \(\(?do\s+let _ ← add \(2 : Rat\)/]]),
+  // `any` is anything, `m` an object or nothing: what is read from nothing, or taken apart, can throw
+  ...['m!.a', '(any as { a: number }).a', 'const { a } = any', 'const { a } = m!', 'const { a: { b } } = { a: any }', "const { a = JSON.parse('') } = m ?? { a: 1 }", 'const [a] = any', 'any.a', 'get.a'].map((e): [string, Program, RegExp[]] =>
+    [`\`${e}\` can throw`, { inside: READS(e), call: 'await g(null, null);' }, [/catch_ \(\(?do\s+let _ ← Prog\.run Unit\s+let _ ← add \(2 : Rat\)/]]),
+  ...['m?.a', 'const { a } = m ?? { a: 1 }', 'const [a] = list', 'if (m) m.a'].map((e): [string, Program, RegExp[]] =>
+    [`\`${e}\` can't throw`, { inside: READS(e), call: 'await g(null, null);' }, [/^(?![^]*← Prog\.(run|awaitAny))[^]*catch_ \(\(?do\s+let _ ← add \(2 : Rat\)/]]),
+  ['a parameter that is taken apart, and could be nothing', { inside: '  const g = async ({ n }: { n: number }) => { await o.store.add(2); };\n  const t = async (any: any) => { try { await g(any); } catch { await o.store.add(1); } };', call: 'await t(null);' }, [/catch_ \(\(?do\s+let _ ← Prog\.run Unit\s+let _ ← Prog\.join \(g o\)/]],
+  ['an error that is taken apart, and could be nothing', { inside: '  const t = async () => { try { await o.store.add(2); } catch ({ a }: any) { await o.store.add(1); } };', call: 'await t();' }, [/fun _ => \(do\s+let _ ← Prog\.run Unit\s+let _ ← add \(1 : Rat\)/]],
+  ['a field of an error, which could be nothing', { inside: '  const t = async () => { try { await o.store.add(2); } catch (e) { if ((e as { status?: number }).status === 1) return; await o.store.add(1); } };', call: 'await t();' }, [/fun e => \(do\s+let \S+ ← Prog\.run /]],
 ];
 const NO_AWAIT = /needs an `await` right here/;
 const REFUSED: [string, Program, RegExp][] = [
