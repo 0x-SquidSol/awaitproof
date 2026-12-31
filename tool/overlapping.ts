@@ -419,10 +419,13 @@ export function translate(configPath: string, readSource: (file: string) => stri
   function returned(e: ts.Expression, env: Env, mode: Mode, at: ts.Node): IR {
     if (mode === 'unit') return stop('a return here is outside the subset', at);
     if (inTry(e) && !ts.isAwaitExpression(strip(e)) && !(ts.isConditionalExpression(strip(e)) && matters(e)) && maybePromise(e)) stop('without `await`, the `catch` here never sees what goes wrong in this promise: write `return await`', e);
-    if (!matters(e)) { try { return give(exact(e, env, env.ret), mode); } catch (x) { if (!(x instanceof Inexact)) throw x; } return { k: 'other', ty: mode === 'flow' ? `(Flow ${env.ret})` : env.ret, throws: canThrow(e), waits: waits(e) || promised(e), note: 'done' }; }
+    // An answer of another kind than the function's, such as a text from a request handler: it is given back, and which one it is isn't followed.
+    const answer = (b: Bind[]): IR => { const x = temp(); return bindAll([...b, { x, p: { k: 'other', ty: 'Val', throws: false, waits: false, note: '' } }], give(T(x, 'Val', [x]), mode)); };
+    if (!matters(e)) { try { const t = exact(e, env, env.ret); return env.ret === 'Val' && t.ty !== 'Val' ? answer([]) : give(t, mode); } catch (x) { if (!(x instanceof Inexact)) throw x; } return { k: 'other', ty: mode === 'flow' ? `(Flow ${env.ret})` : env.ret, throws: canThrow(e), waits: waits(e) || promised(e), note: 'done' }; }
     const c = strip(e) as ts.Expression; // `return f(...)` and `return cond ? f(...) : g(...)` in an async function also wait for it
     if (ts.isConditionalExpression(c)) { const t = test(c.condition, env); return bindAll(t.b, { k: 'if', c: t.t, a: returned(c.whenTrue, copy(env), mode, at), b: returned(c.whenFalse, copy(env), mode, at) }); }
     const v = ts.isCallExpression(c) && promised(c) ? called(c, env, true) ?? stop('this call is outside the subset', c) : value(c, env, env.ret);
+    if (v.t.ty !== env.ret && env.ret === 'Val') return answer(v.b);
     if (v.t.ty !== env.ret) stop(`this gives back ${v.t.ty}, and the function ${env.ret}`, e);
     return bindAll(v.b, give(v.t, mode));
   }
