@@ -22,6 +22,7 @@ that the taker gets pays for that, but when the lock of the position is empty th
 and a taker with 40 dollars where all of it needs 50. The keeper asks for 4 coins and is refused. 3.99 would work.
 [percolator-cli#158](https://github.com/aeyakovenko/percolator-cli/issues/158) already mentions in passing that this cushion is left out. It blamed the
 smallest margin and the trade fee for refused takeovers, and its author closed it, because neither of the two causes that.
+In the newest percolator-lean (`3a2ea82`), anybody can close most positions with an empty lock (Op 12), so this case may matter less soon.
 
 In both, the keeper asks for the same amount again as long as nothing changes, and the position stays where it is. No money is lost by that itself, and
 a taker with the money for the whole position isn't affected. How often it comes up in practice wasn't looked at. An empty lock on a cut side may well
