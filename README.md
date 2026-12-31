@@ -9,7 +9,16 @@ never skips it.
 A test tries some inputs. A proof is about all of them.
 
 **Status: early.** It has been used on two real programs. It is for small, critical rules, such as a spending limit or a
-margin formula, not for whole apps, and somebody has to write the claim and the proof.
+margin formula, not for whole apps.
+
+**New here? Start with the [guide](GUIDE.md).** It takes ten minutes, and you don't need to know Lean. For the most common rules about overlapping calls, the
+claim is ready-made and the proof is one line:
+
+| | |
+|---|---|
+| **Limit** | Never more than a limit leaves, in all or for each person or day |
+| **Once** | Nothing is paid, sent or used twice |
+| **Balance** | No balance goes below zero |
 
 ## Three parts
 
@@ -79,7 +88,9 @@ theorem never_too_much (h : Reach (Right.request o) start w) : w.state.sent ≤ 
 theorem too_much : ∃ w, Reach (Wrong.request o) start w ∧ w.state.sent > Wrong.LIMIT
 ```
 
-What the store and the bank do is an assumption, and stands on a page of its own: [`World.lean`](examples/faucet/Faucet/World.lean).
+What the store and the bank do is an assumption, and stands on a page of its own: [`World.lean`](examples/faucet/Faucet/World.lean). Here all of it is written
+by hand. With a ready-made claim, that isn't needed: [`examples/shop`](examples/shop) has gifts with a limit, refunds and a wallet, with a few lines of
+settings and a proof of one line each. What is assumed there stands in [`Claims.lean`](lean/Awaitproof/Claims.lean).
 
 ```sh
 cd examples/faucet
@@ -91,7 +102,8 @@ node test.ts       # shows the 120 in Node, and that the first proof fails for t
 
 ## What it can't do
 
-- **Write the claim or the proof.** That is work for somebody who knows Lean, or for an AI. Lean checks the proof either way, but it can't
+- **Write a claim of your own, or its proof.** For the three ready-made claims, `prove_claim` finds the proof, or says after which call it is lost. It doesn't find
+  every proof that there is. Anything else is work for somebody who knows Lean, or for an AI. Lean checks the proof either way, but it can't
   know whether the claim says what you mean. So read the claim.
 - **Most of TypeScript.** `tool/formulas.ts` takes functions that work something out from what they are given: `bigint`s, records, lists with `every`,
   `filter`, `find`, `flatMap`, `map`, `reduce` and `sort`, and lookups in a `Map` or a `Set`. The rest is refused, with its place in the file.
@@ -110,7 +122,7 @@ node test.ts       # shows the 120 in Node, and that the first proof fails for t
 
 [`examples/percolator`](examples/percolator) is the large example: the keeper of [percolator-cli](https://github.com/aeyakovenko/percolator-cli), a
 TypeScript client of an on-chain program that is itself proved in Lean. It proves that the keeper decides what the program's own definitions say. It also found
-three bugs that can stop a takeover, and two of them are proved in Lean, each with an example. What is proved, what was found and how to run it
+three bugs that could stop a takeover, all fixed since, and two of them are proved in Lean, each with an example. What is proved, what was found and how to run it
 stands in [its own README](examples/percolator/README.md).
 
 ## Checking the translation
@@ -148,7 +160,8 @@ For overlapping calls, nothing checks the translation like this yet.
 - **The translation**, but where it was proved, only what stands above. For `tool/formulas.ts` and `tool/records.ts`, the tests in `tool/test` and in the
   Percolator example compare it with Node. For `tool/overlapping.ts` there are only a few small tests.
   Reviews found mistakes: unlucky names, such as a variable called `v1` or two files that each have a `LIMIT`, objects that are
-  changed after they are made, functions that go by another name outside their file, and a forgotten `await` that was read as if it was there.
+  changed after they are made, functions that go by another name outside their file, a forgotten `await` that was read as if it was there, and arguments that
+  were worked out in another order than in JavaScript.
   What was found is fixed and tested, and there can be more. It also trusts that your types are true (a function that gives back a promise doesn't
   say `void`), that nobody replaced what JavaScript comes with, such as `Array.prototype.filter`, and that no other file changes a table that is
   exported (it has to be `as const`, and TypeScript stops most ways of changing that, but not all).
@@ -158,7 +171,7 @@ For overlapping calls, nothing checks the translation like this yet.
   calls, this goes on a page of its own, as assumptions.
 - **The JavaScript engine's `sort`:** that it keeps what the standard promises, for a comparison that is consistent. That yours is, has to be proved.
 
-The program that `tool/overlapping.ts` was made for is private. The faucet is the only public example of that part, and it is a small one.
+The program that `tool/overlapping.ts` was made for is private. The public examples of that part, the faucet and the shop, are small.
 
 ## Others
 

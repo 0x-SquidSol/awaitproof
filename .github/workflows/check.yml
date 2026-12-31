@@ -2,9 +2,9 @@
 name: check
 on:
   push:
-    paths-ignore: ['**.md']
+    paths: ['**', '!**.md', 'GUIDE.md'] # the guide is tested too
   pull_request:
-    paths-ignore: ['**.md']
+    paths: ['**', '!**.md', 'GUIDE.md'] # the guide is tested too
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,6 +25,7 @@ jobs:
       - run: node tool/test/records.ts
       - run: node tool/test/overlapping.ts
       - run: node tool/test/source.ts
+      - run: node tool/test/guide.ts
       - name: The small example
         working-directory: examples/fee
         run: |
