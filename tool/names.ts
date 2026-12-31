@@ -43,18 +43,21 @@ export function changed(files: readonly ts.SourceFile[], checker: ts.TypeChecker
   files.forEach(look);
 }
 
+/** Whether this stands where something is written: on the left of an `=`, also inside of `[x, { y }] = …`, with `++`, in `for (x of …)`, or after `delete`. */
+export function isWritten(n: ts.Node): boolean {
+  const K = ts.SyntaxKind, p = n.parent;
+  if (ts.isBinaryExpression(p)) return p.left === n && p.operatorToken.kind >= K.FirstAssignment && p.operatorToken.kind <= K.LastAssignment;
+  if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) return p.operator === K.PlusPlusToken || p.operator === K.MinusMinusToken;
+  if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === n;
+  if (ts.isDeleteExpression(p)) return true;
+  return (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || ts.isSatisfiesExpression(p) || ts.isTypeAssertionExpression(p) || ts.isArrayLiteralExpression(p) || ts.isObjectLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p)
+    || (ts.isPropertyAssignment(p) && p.initializer === n) || (ts.isShorthandPropertyAssignment(p) && p.name === n)) && isWritten(p);
+}
+
 /** Calls `found` where one of these objects is used in any other way than to read one of its fields: something else could
     change it, or hand it to somebody who does. */
 export function onlyRead(files: readonly ts.SourceFile[], checker: ts.TypeChecker, objects: ReadonlySet<ts.Symbol>, found: (n: ts.Node) => void): void {
-  const K = ts.SyntaxKind, isField = (n: ts.Node): n is ts.PropertyAccessExpression | ts.ElementAccessExpression => ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n);
-  const target = (n: ts.Node): boolean => { // does it stand where something is written?
-    const p = n.parent;
-    if (ts.isBinaryExpression(p)) return p.left === n && p.operatorToken.kind >= K.FirstAssignment && p.operatorToken.kind <= K.LastAssignment;
-    if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) return p.operator === K.PlusPlusToken || p.operator === K.MinusMinusToken;
-    if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === n;
-    if (ts.isDeleteExpression(p)) return true;
-    return (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || ts.isSatisfiesExpression(p) || ts.isTypeAssertionExpression(p) || ts.isArrayLiteralExpression(p) || ts.isObjectLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || (ts.isPropertyAssignment(p) && p.initializer === n)) && target(p);
-  };
+  const isField = (n: ts.Node): n is ts.PropertyAccessExpression | ts.ElementAccessExpression => ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n);
   const simple = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null;
   // a field that is an object itself must not get out either: only what is in it, down to something that can't be changed, or an arrow function that is called, which has no `this`
   const inside = (n: ts.Node): boolean => {
@@ -69,7 +72,7 @@ export function onlyRead(files: readonly ts.SourceFile[], checker: ts.TypeChecke
       const s = ts.isShorthandPropertyAssignment(n.parent) ? checker.getShorthandAssignmentValueSymbol(n.parent) : checker.getSymbolAtLocation(n), of = s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
       if (of && objects.has(of) && !(ts.isVariableDeclaration(n.parent) && n.parent.name === n)) {
         const it = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, read = it.parent;
-        if (!(isField(read) && read.expression === it) || target(read) || !inside(it)) found(n);
+        if (!(isField(read) && read.expression === it) || isWritten(read) || !inside(it)) found(n);
       }
     }
     ts.forEachChild(n, look);

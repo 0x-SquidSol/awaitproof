@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
-import { changed, exportedElse, onlyRead, small, topNames, WORDS } from './names.ts';
+import { changed, exportedElse, isWritten, onlyRead, small, topNames, WORDS } from './names.ts';
 
 type Config = {
   // Only `entry`, `effects` and either `claim` or `import` have to be there. `settings` below says what stands for the others.
@@ -101,11 +101,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const assigned = new Set<ts.Symbol>(); // what is changed after it is made
   const constant = (s: ts.Symbol | undefined): s is ts.Symbol => !!s && isConst(s.declarations?.[0]) && !assigned.has(s);
   const walk = (n: ts.Node, f: (n: ts.Node) => void) => { f(n); ts.forEachChild(n, (c) => walk(c, f)); };
-  for (const f of all) walk(program.getSourceFile(f)!, (n) => {
-    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) walk(n.left, (x) => { if (ts.isIdentifier(x)) { const s = symbolOf(x); if (s && !(ts.isPropertyAccessExpression(x.parent) || ts.isElementAccessExpression(x.parent))) assigned.add(s); } });
-    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) { const s = symbolOf(n.operand); if (s) assigned.add(s); }
-    if (ts.isForInStatement(n) || ts.isForOfStatement(n)) { const s = !ts.isVariableDeclarationList(n.initializer) && symbolOf(n.initializer); if (s) assigned.add(s); }
-  });
+  for (const f of all) walk(program.getSourceFile(f)!, (n) => { if (ts.isIdentifier(n) && isWritten(n)) { const s = symbolOf(n); if (s) assigned.add(s); } });
   // "o.store.add", seeing through constants like `const add = o.store.add`
   function pathOf(n: ts.Node): string | undefined {
     const e = strip(n);
@@ -149,6 +145,13 @@ export function translate(configPath: string, readSource: (file: string) => stri
   if (ready && Object.values(config.options).filter((l) => l.length).length > 1) stop('only one parameter can have options');
   const optionFields = (): string => Object.entries(config.options).flatMap(([name, fields]) => { const p = entryFn.parameters.find((p) => p.name.getText() === name) ?? stop(`${config.entry.function} has no parameter ${name}`, entryFn);
     return fields.map((x) => { const s = checker.getPropertyOfType(checker.getTypeAtLocation(p), x), ty = s && typeName(checker.getTypeOfSymbol(s)); if (!ty || !SIMPLE_TYPES.has(ty)) return stop(`\`${name}.${x}\` isn't a number, a text, or yes or no`, p); return `\n  ${x} : ${ty}`; }); }).join('');
+  // Lean has one value for an option, so nothing may change it: here, or through another name for the same object.
+  const optionField = new Set(Object.entries(config.options).flatMap(([name, fields]) => { const p = entryFn.parameters.find((p) => p.name.getText() === name); return p ? fields.flatMap((x) => checker.getPropertyOfType(checker.getTypeAtLocation(p), x)?.declarations ?? []) : []; }));
+  const isOption = (n: ts.Node): boolean => {
+    if (!ts.isPropertyAccessExpression(n) && !ts.isElementAccessExpression(n)) return false;
+    const p = inside(n, entryFn) ? pathOf(n) : undefined, s = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(n) ? n.name : n.argumentExpression);
+    return Object.entries(config.options).some(([name, fields]) => fields.some((x) => p === `${name}.${x}`)) || !!s?.declarations?.some((d) => optionField.has(d));
+  };
   // ---- types ----
   const described = new Map<ts.Type, string>(); // the TypeScript types of what known calls give, filled below
   function typeName(t: ts.Type): string {
@@ -701,6 +704,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // nothing that matters was left out, anywhere
   let count = 0;
   for (const file of all) walk(program.getSourceFile(file)!, (n) => {
+    if (isOption(n) && isWritten(n)) stop('this changes an option, and the claim is about one that stays the same', n);
     if (ts.isCallExpression(n)) { const p = pathOf(n.expression); if (p && (p in config.effects || p in config.paid) && inside(n, entryFn)) { count++; if (!seen.has(n)) stop('this touches guarded state and was not translated', n); } }
     if (ts.isIdentifier(n) && !isDeclName(n)) {
       const s = symbolOf(n); if (s && relevant.has(s) && fns.has(s)) { count++; if (!seen.has(n)) stop(`\`${n.text}\` is used here and was not translated`, n); }
