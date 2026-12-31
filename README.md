@@ -106,7 +106,7 @@ node test.ts       # shows the 120 in Node, and that the first proof fails for t
   every proof that there is. Anything else is work for somebody who knows Lean, or for an AI. Lean checks the proof either way, but it can't
   know whether the claim says what you mean. So read the claim.
 - **Most of TypeScript.** `tool/formulas.ts` takes functions that work something out from what they are given: `bigint`s, records, lists with `every`,
-  `filter`, `find`, `flatMap`, `map`, `reduce` and `sort`, and lookups in a `Map` or a `Set`. The rest is refused, with its place in the file.
+  `filter`, `find`, `flatMap`, `map`, `reduce` and `sort`, and lookups in a `Map` or a `Set`. The answer can be `null`. The rest is refused, with its place in the file.
 - **Calculate with `number`.** It is only exact in Lean, so `tool/overlapping.ts` leaves out rounding, `NaN` and infinity. `tool/formulas.ts` lets a
   `number` only be compared or turned into a `bigint`, and refuses a function that is given one directly, because it could be `NaN` or `1.5`. If it is
   always a whole number, you can say so with `"wholeNumbers": true` in the settings.
