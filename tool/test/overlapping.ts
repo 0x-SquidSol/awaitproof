@@ -10,15 +10,16 @@ import { Refused, translate } from '../overlapping.ts';
 const lean = path.join(import.meta.dirname, '../../lean'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awaitproof-')), config = path.join(dir, 'c.json');
 execFileSync('lake', ['build'], { cwd: lean, stdio: 'ignore' }); // what the tests import
 fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ES2022', moduleResolution: 'bundler', strict: true, noEmit: true, types: [] } }));
-fs.writeFileSync(config, JSON.stringify({ root: '.', files: ['a.ts', 'b.ts'], wholeProgram: ['.'], entry: { file: 'a.ts', function: 'make' }, namespace: 'T', out: 'x.lean', import: 'Awaitproof', types: {}, options: { o: [] }, effects: { 'o.store.add': 'add' }, guarded: {}, owner: [], paid: {}, runsOnce: {}, known: {}, quiet: [] }));
+fs.writeFileSync(config, JSON.stringify({ root: '.', files: ['a.ts', 'b.ts'], wholeProgram: ['.'], entry: { file: 'a.ts', function: 'make' }, namespace: 'T', out: 'x.lean', import: 'Awaitproof', types: {}, options: { o: [] }, effects: { 'o.store.add': 'add', 'o.store.now': 'now' }, guarded: {}, owner: [], paid: {}, runsOnce: {}, known: {}, quiet: [] }));
 // `top` stands at the top of a.ts, `inside` in `make`, `call` in what `make` gives back
 type Program = { top?: string; inside?: string; call: string; b?: string };
 const run = ({ top = '', inside = '', call, b = 'export {};' }: Program) => {
   fs.writeFileSync(path.join(dir, 'b.ts'), b);
-  fs.writeFileSync(path.join(dir, 'a.ts'), `${top}\nexport interface Store { add(n: number): Promise<void> }\nexport function make(o: { store: Store }) {\n${inside}\n  return async (x: number) => { ${call} };\n}\n`);
+  fs.writeFileSync(path.join(dir, 'a.ts'), `${top}\nexport interface Store { add(n: number): Promise<void>; now(n: number): void }\nexport function make(o: { store: Store }) {\n${inside}\n  return async (x: number) => { ${call} };\n}\n`);
   return translate(config).lean;
 };
 const PLUS = "import { plus } from './b';\n", B = 'const LIMIT = 10;\nexport const plus = (x: number) => x + LIMIT;';
+const G = '  const g = async (n: number) => { await o.store.add(n); };';
 const RIGHT: [string, Program, RegExp[]][] = [
   ['a constant from another file', { top: PLUS + 'const MINE = 5;', call: 'await o.store.add(plus(MINE));', b: B }, [/def LIMIT : Rat := \(10 : Rat\)/, /def MINE : Rat := \(5 : Rat\)/, /add \(plus MINE\)/]],
   ['one constant, used twice', { top: 'const LIMIT = 5;', call: 'await o.store.add(LIMIT); await o.store.add(LIMIT);' }, [/^(?![^]*def LIMIT[^]*def LIMIT)[^]*def LIMIT/]],
@@ -26,8 +27,27 @@ const RIGHT: [string, Program, RegExp[]][] = [
   ['a variable called v1', { inside: '  const g = async (v1: number) => { await o.store.add(v1); };', call: 'await g(3);' }, [/\(v1 : Rat\)[^]*add v1/]],
   ['a variable called decide', { inside: '  const g = async (decide: boolean, k: number) => { if (!decide) await o.store.add(k); };', call: 'await g(true, 3);' }, [/\(decide_ : Bool\)/]],
   ['a variable with the name of a constant', { top: "import { k as big } from './b';", inside: '  const g = async (k: number) => { await o.store.add(k * 100 + big); };', call: 'await g(3);', b: 'export const k = 7;' }, [/def big : Rat := \(7 : Rat\)/, /add \(\(k2 \* \(100 : Rat\)\) \+ big\)/]],
+  ['a call that is awaited', { inside: G, call: 'await g(3);' }, [/Prog\.join \(g o \(3 : Rat\)\)/]],
+  ['a promise that is given back in `try`, with `await`', { inside: G + '\n  const t = async (n: number) => { try { return await g(n); } catch { await o.store.add(1); } };', call: 'await t(3);' }, [/Prog\.catch_ \(Prog\.join \(g o n\)\)/]],
+  ['a promise that is given back, outside of `try`', { inside: G + '\n  const t = (n: number) => g(n + 1);', call: 'await t(3);' }, [/Prog\.join \(t o/]],
+  ['a call without a promise', { inside: '  const q = (n: number) => { o.store.now(n); };', call: 'q(3); o.store.now(4);' }, [/\bq o \(3 : Rat\)[^]*\bnow \(4 : Rat\)/, /^(?![^]*Prog\.join)/]],
+  // others can run at every `await`, also when there is nothing to wait for
+  ['`await` without a promise', { inside: '  const q = (n: number) => { o.store.now(n); };', call: 'await q(3); await o.store.now(4);' }, [/Prog\.join \(q o \(3 : Rat\)\)/, /Prog\.join \(now \(4 : Rat\)\)/]],
 ];
+const NO_AWAIT = /needs an `await` right here/;
 const REFUSED: [string, Program, RegExp][] = [
+  ['a call that is not awaited', { inside: G, call: 'g(3); await o.store.add(1);' }, NO_AWAIT],
+  ['the store itself, not awaited', { call: 'o.store.add(3); await o.store.add(1);' }, NO_AWAIT],
+  ['a promise that is awaited later', { inside: G, call: 'const p = g(3); await o.store.add(1); await p;' }, NO_AWAIT],
+  ['a promise in a test', { inside: G, call: 'if (g(3)) await o.store.add(1);' }, NO_AWAIT],
+  ['a promise that its type hides', { inside: '  const g: (n: number) => void = async (n) => { await o.store.add(n); };', call: 'g(3); await o.store.add(1);' }, NO_AWAIT],
+  ['a promise in a function that is given', { inside: '  const twice = async (job: () => Promise<void>) => { job(); await o.store.add(2); };', call: 'await twice(() => o.store.add(1));' }, NO_AWAIT],
+  ['a promise that is thrown away', { inside: G, call: 'void g(3); await o.store.add(1);' }, /outside the subset/],
+  ['a promise that is given back in `try`', { inside: G + '\n  const t = async (n: number) => { try { return g(n); } catch { await o.store.add(1); } };', call: 'await t(3);' }, /write `return await`/],
+  ['a promise that is given back in `try`, or another', { inside: G + '\n  const t = async (n: number) => { try { return n > 1 ? g(n) : await g(2); } catch { await o.store.add(1); } };', call: 'await t(3);' }, /write `return await`/],
+  ['code in a text', { call: "eval('o.store.now(1)'); await o.store.add(1);" }, /only a text/],
+  ['code in a text, under another name', { call: "const run = globalThis.eval; run('1'); await o.store.add(1);" }, /only a text/],
+  ['code in a text, as a function', { call: "new Function('return 1')(); await o.store.add(1);" }, /only a text/],
   ['two constants with one name', { top: PLUS + 'const LIMIT = 5;', call: 'await o.store.add(plus(LIMIT));', b: B }, /two things are called LIMIT/],
   ['two objects with one name', { top: PLUS + 'const R = { fee: 5 };', call: 'await o.store.add(plus(R.fee));', b: 'const R = { fee: 10 };\nexport const plus = (x: number) => x + R.fee;' }, /two things are called R\.fee/],
   ['two functions with one name', { top: PLUS + 'const more = (x: number) => x + 1;', call: 'await o.store.add(plus(more(1)));', b: 'const more = (x: number) => x + 2;\nexport const plus = (x: number) => more(x);' }, /two things are called more/],
@@ -51,7 +71,7 @@ let bad = 0; const say = (ok: boolean, what: string) => { if (!ok) bad++; consol
 try {
   const all: string[] = [];
   RIGHT.forEach(([name, p, has], i) => { try { const t = run(p), miss = has.find((h) => !h.test(t)); say(!miss, `right: ${name}${miss ? `: no ${miss} in\n${t}` : ''}`); all.push(t.replace(/^import .*$/gm, '').replace(/^(namespace|end) T$/gm, `$1 T${i}`)); } catch (e) { if (!(e instanceof Refused)) throw e; say(false, `right: ${name}: it was refused: ${e.message}`); } });
-  const at = path.join(dir, 'All.lean'); fs.writeFileSync(at, `import Awaitproof\nstructure Options where\ninductive Val where | undefined\nabbrev P (α : Type) := Awaitproof.Prog Unit Unit α\ndef add (_ : Rat) : P Unit := .ret ()\n${all.join('\n')}`);
+  const at = path.join(dir, 'All.lean'); fs.writeFileSync(at, `import Awaitproof\nstructure Options where\ninductive Val where | undefined\nabbrev P (α : Type) := Awaitproof.Prog Unit Unit α\ndef add (_ : Rat) : P Unit := .ret ()\ndef now (_ : Rat) : P Unit := .ret ()\n${all.join('\n')}`);
   try { execFileSync('lake', ['env', 'lean', at], { cwd: lean, encoding: 'utf8' }); say(true, `Lean accepts all ${all.length}`); } catch (e: any) { say(false, 'Lean accepts them: ' + String(e.stdout).slice(0, 900)); }
   for (const [name, p, why] of REFUSED) { try { say(false, `refused: ${name}: it was translated:\n${run(p)}`); } catch (e) { if (!(e instanceof Refused)) throw e; say(why.test(e.message), `refused: ${name}: ${e.message.split('\n')[0]}`); } }
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }

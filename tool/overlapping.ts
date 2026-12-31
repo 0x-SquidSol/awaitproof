@@ -317,28 +317,32 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const inner = copy(env), first: Bind[] = f.parameters.map((p) => { if (!ts.isIdentifier(p.name)) return stop('parameters of a fanned-out function have to be plain names', p); const x = nameFor(p.name.text, inner); inner.vars.set(symbolOf(p.name)!, T(x, typeAt(p), [x])); return { x, p: { k: 'other', ty: typeAt(p), throws: false, waits: false, note: '' } }; });
     inner.ret = 'Val'; return [{ x: '_', p: other(m.expression, 'Unit') }, { x: '_', p: { k: 'fork', child: bindAll(first, functionBody(f, inner)) } }];
   }
-  // a call that matters
+  // Whether this could be a promise. When its type says nothing, it could.
+  const maybePromise = (n: ts.Node): boolean => { const t = checker.getTypeAtLocation(n); return (t.isUnion() ? t.types : [t]).some((x) => !!(x.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) || !!checker.getPropertyOfType(checker.getApparentType(x), 'then')); };
+  // A call that matters. JavaScript doesn't wait for a promise by itself: what stands behind the call runs before the call has ended. There is
+  // no translation for that, so a promise has to be awaited where it is made. An `await` lets others run even if there is no promise.
   function called(e: ts.Expression, env: Env, awaited: boolean): { b: Bind[]; t: Term } | undefined {
     if (!ts.isCallExpression(e)) return undefined;
+    const now = (promise: boolean): void => { if (promise && !awaited) stop('this call touches guarded state and gives back a promise, so it needs an `await` right here', e); };
     const p = pathOf(e.expression) ?? '', done = (b: Bind[], s: string, ty: string, vars: string[], join: boolean) => { const x = temp(); return { b: [...b, { x, p: { k: 'call' as const, s, ty, vars, join } }], t: T(x, ty, [x]) }; };
     if (p in config.effects) {
-      seen.add(e); const keep = config.effectArgs?.[p], used = e.arguments.map((a, i) => ({ a, i })).filter(({ i }) => !keep || keep.includes(i)), args = used.map(({ a }) => value(a, env));
+      const promise = maybePromise(e); now(promise); seen.add(e); const keep = config.effectArgs?.[p], used = e.arguments.map((a, i) => ({ a, i })).filter(({ i }) => !keep || keep.includes(i)), args = used.map(({ a }) => value(a, env));
       for (const { a, i } of e.arguments.map((a, i) => ({ a, i }))) if (keep && !keep.includes(i) && matters(a)) stop('an argument that is left out touches guarded state', a);
-      return done(args.flatMap((a) => a.b), [config.effects[p], ...args.map((a) => a.t.s)].join(' '), ({ Rat: 'Rat' } as Record<string, string>)[typeAt(e)] ?? 'Unit', args.flatMap((a) => a.t.vars), false);
+      return done(args.flatMap((a) => a.b), [config.effects[p], ...args.map((a) => a.t.s)].join(' '), ({ Rat: 'Rat' } as Record<string, string>)[typeAt(e)] ?? 'Unit', args.flatMap((a) => a.t.vars), awaited && !promise); // what is waited for in it, the Lean side says
     }
     if (p in config.paid) {
-      seen.add(e); const first: Bind[] = [], vars: string[] = [], args = e.arguments.map((a) => { try { return exact(a, env); } catch { return undefined; } });
+      now(true); seen.add(e); const first: Bind[] = [], vars: string[] = [], args = e.arguments.map((a) => { try { return exact(a, env); } catch { return undefined; } });
       if (e.arguments.some(matters)) stop('an argument of a paid call touches guarded state', e);
       const lean = config.paid[p].lean.replace(/\$(\d+)/g, (_, i) => { const a = args[Number(i)] ?? stop(`argument ${Number(i) + 1} of this has to be a constant the tool can follow`, e); vars.push(...a.vars); return a.s; });
       const owner = config.owner.map((name) => { const s = checker.resolveName(name, e, ts.SymbolFlags.Variable, false), v = s && env.vars.get(s); if (!v || v.ty !== 'String') return stop(`a paid call has to be where \`${name}\` says whose it is`, e); vars.push(...v.vars); return v.s; });
       if (e.arguments.some(canThrow)) first.push({ x: '_', p: { k: 'other', ty: 'Unit', throws: true, waits: false, note: '' } });
       return done(first, `${lean} ${owner.join(' ')}`, 'Paid', vars, awaited);
     }
-    if (p in config.runsOnce) { const f = e.arguments[0] && strip(e.arguments[0]); if (e.arguments.length !== 1 || !f || !ts.isArrowFunction(f)) return stop(`\`${p}\` takes one function here`, e); const j = thunk(f, env); return done([], `${config.runsOnce[p]} ${j.s}`, j.ty, j.vars, awaited); }
+    if (p in config.runsOnce) { now(true); const f = e.arguments[0] && strip(e.arguments[0]); if (e.arguments.length !== 1 || !f || !ts.isArrowFunction(f)) return stop(`\`${p}\` takes one function here`, e); const j = thunk(f, env); return done([], `${config.runsOnce[p]} ${j.s}`, j.ty, j.vars, awaited); }
     const callee = strip(e.expression), s = symbolOf(callee);
-    if (s && env.vars.get(s)?.ty.startsWith('P ')) return done([], env.vars.get(s)!.s, env.vars.get(s)!.ty.slice(2), env.vars.get(s)!.vars, awaited);
+    if (s && env.vars.get(s)?.ty.startsWith('P ')) { now(true); return done([], env.vars.get(s)!.s, env.vars.get(s)!.ty.slice(2), env.vars.get(s)!.vars, awaited); }
     if (s && relevant.has(s) && ts.isIdentifier(callee)) {
-      seen.add(callee); const f = makeFn(s), first: Bind[] = [], vars: string[] = [];
+      seen.add(callee); const f = makeFn(s); now(f.async || maybePromise(e)); const first: Bind[] = [], vars: string[] = [];
       const args = f.params.map((q) => {
         let a: ts.Expression | undefined = e.arguments[q.index]; if (a && ts.isSpreadElement(a)) stop('spread arguments are outside the subset', a);
         if (a && matters(a) && !q.ty.startsWith('P ')) stop('an argument touches guarded state', a);
@@ -348,7 +352,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
         if (q.ty.startsWith('P ')) { const g = strip(a); if (!ts.isArrowFunction(g)) return stop('this has to be written as `() => ...` where it is passed', a); const j = thunk(g, env); vars.push(...j.vars); return j.s; }
         const v = value(a, env, q.ty); first.push(...v.b); vars.push(...v.t.vars); if (v.t.ty !== q.ty) stop(`expected ${q.ty}, got ${v.t.ty}`, a); return v.t.s;
       });
-      return done(first, [f.name, 'o', ...args].join(' '), f.ret, vars, f.async);
+      return done(first, [f.name, 'o', ...args].join(' '), f.ret, vars, awaited);
     }
     return undefined;
   }
@@ -365,10 +369,12 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (!ts.isBlock(f.body!)) { const e = f.body as ts.Expression; return returned(e, env, 'tail', f); }
     return block([...f.body.statements], env, 'tail');
   }
+  const inTry = (n: ts.Node): boolean => { for (let x = n; x.parent && !ts.isFunctionLike(x); x = x.parent) if (ts.isTryStatement(x.parent) && x.parent.tryBlock === x) return true; return false; };
   const promised = (n: ts.Node) => !!checker.getPromisedTypeOfPromise(checker.getTypeAtLocation(n));
   const give = (t: Term, mode: Mode): IR => ({ k: 'ret', t: mode === 'flow' ? T(`(.done ${t.s})`, '', t.vars) : t });
   function returned(e: ts.Expression, env: Env, mode: Mode, at: ts.Node): IR {
     if (mode === 'unit') return stop('a return here is outside the subset', at);
+    if (inTry(e) && !ts.isAwaitExpression(strip(e)) && !(ts.isConditionalExpression(strip(e)) && matters(e)) && maybePromise(e)) stop('without `await`, the `catch` here never sees what goes wrong in this promise: write `return await`', e);
     if (!matters(e)) { try { return give(exact(e, env, env.ret), mode); } catch (x) { if (!(x instanceof Inexact)) throw x; } return { k: 'other', ty: mode === 'flow' ? `(Flow ${env.ret})` : env.ret, throws: canThrow(e), waits: waits(e) || promised(e), note: 'done' }; }
     const c = strip(e) as ts.Expression; // `return f(...)` and `return cond ? f(...) : g(...)` in an async function also wait for it
     if (ts.isConditionalExpression(c)) { const t = test(c.condition, env); return bindAll(t.b, { k: 'if', c: t.t, a: returned(c.whenTrue, copy(env), mode, at), b: returned(c.whenFalse, copy(env), mode, at) }); }
@@ -502,6 +508,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const s = symbolOf(n); if (s && relevant.has(s) && fns.has(s)) { count++; if (!seen.has(n)) stop(`\`${n.text}\` is used here and was not translated`, n); }
       if (n.text in config.guarded && !(ts.isPropertyAccessExpression(n.parent) && inside(n, entryFn) && pathOf(n.parent) !== undefined && Object.keys(config.effects).some((x) => x === pathOf(n.parent) || x.startsWith(pathOf(n.parent) + '.'))) && abs(config.guarded[n.text]) !== file && !ts.isPropertyAssignment(n.parent)) stop(`\`${n.text}\` is used in a place that isn't covered`, n);
     }
+    if (ts.isIdentifier(n) && (n.text === 'eval' || n.text === 'Function') && !ts.isTypeReferenceNode(n.parent) && (symbolOf(n)?.declarations ?? []).every((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()))) stop('this can run code that is only a text here', n);
     if (ts.isStringLiteral(n) && n.text in config.guarded && ts.isElementAccessExpression(n.parent)) stop('guarded state is reached by a computed name', n);
     if (ts.isElementAccessExpression(n) && !ts.isNumericLiteral(n.argumentExpression) && holders.test(checker.typeToString(checker.getTypeAtLocation(n.expression)))) stop('a computed name on something that holds guarded state', n);
     if (ts.isPropertyAccessExpression(n) || (ts.isIdentifier(n) && !isDeclName(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !ts.isShorthandPropertyAssignment(n.parent) && !ts.isPropertyAssignment(n.parent))) {
