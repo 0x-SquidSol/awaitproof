@@ -532,7 +532,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (sending(n) && !Object.values(config.paid).some(({ made }) => { const [f, name] = made.split(':'); return source(f).fileName === file && source(f).statements.some((s) => ts.isFunctionDeclaration(s) && s.name?.text === name && inside(n, s)); })) stop('a paid request is sent outside the functions that are counted', n);
     if (ts.isNewExpression(n) && config.client && n.expression.getText() === config.client.name && !new RegExp(config.client.needs).test(n.getText())) stop(config.client.otherwise, n);
   });
-  report.push(`${count} places touch guarded state, and all are translated`, `functions: ${[...made.values()].map((f) => f.name).join(', ')}, and the request handler`, `worked out exactly: ${[...pures.values()].map((f) => f.name).concat([...consts.keys()]).join(', ')}`);
+  report.push(`${count} places touch guarded state, and all are translated`, `functions: ${[...[...made.values()].map((f) => f.name), 'the request handler'].join(', ')}`, `worked out exactly: ${[...pures.values()].map((f) => f.name).concat([...consts.keys()]).join(', ')}`);
   const lean = `/-\nMade by awaitproof from ${config.files.join(' and ')}. Don't change it by hand.\n\`Prog.run\`, \`Prog.awaitAny\` and \`Prog.anyOf\` stand for code that doesn't touch guarded state: they can give back anything.\n-/\nimport ${config.import}\nset_option autoImplicit false\nset_option linter.unusedVariables false\nnamespace ${config.namespace}\nopen Awaitproof\n\n${defs.join('\n\n')}\n\nend ${config.namespace}\n`;
   return { lean, report };
 }
