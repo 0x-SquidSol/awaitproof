@@ -127,7 +127,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (usage && parts.length === 1) { const u = checker.getTypeOfSymbol(usage); if (u.aliasSymbol && u.aliasSymbol.name in config.types) return 'Paid'; }
     return 'Val';
   }
-  const typeAt = (n: ts.Node) => typeName(checker.getTypeAtLocation(n));
+  const typeAt = (n: ts.Node) => typeName(checker.getTypeAtLocation(n)), SIMPLE_TYPES = new Set(['Rat', 'String', 'Bool', 'Option Rat']);
   // An object that a known call gives has the type that the settings say, also where a function takes it or gives it back, and after a test
   // whether it is there. Not if two calls disagree.
   const gives: [ts.Type, string][] = [];
@@ -419,7 +419,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
         if (!keep || keep.includes(i)) { const v = value(a, env); first.push(...v.b); args.push(v.t); }
         else if (matters(a)) stop('an argument that is left out touches guarded state', a); else first.push(...aside(a));
       });
-      return done(first, [config.effects[p], ...args.map((a) => a.s)].join(' '), ({ Rat: 'Rat' } as Record<string, string>)[typeAt(e)] ?? 'Unit', args.flatMap((a) => a.vars), awaited && !promise); // what is waited for in it, the Lean side says
+      return done(first, [config.effects[p], ...args.map((a) => a.s)].join(' '), SIMPLE_TYPES.has(typeAt(e)) ? typeAt(e) : 'Unit', args.flatMap((a) => a.vars), awaited && !promise); // what is waited for in it, the Lean side says
     }
     if (p in config.paid) {
       now(true); seen.add(e); const first = e.arguments.flatMap(aside), vars: string[] = [], args = e.arguments.map((a) => { try { return exact(a, env); } catch { return undefined; } });
