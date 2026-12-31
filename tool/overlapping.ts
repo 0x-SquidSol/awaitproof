@@ -12,7 +12,8 @@ import { changed, exportedElse, onlyRead, small, topNames, WORDS } from './names
 type Config = {
   root: string; files: string[]; wholeProgram: string[]; entry: { file: string; function: string }; namespace: string; out: string; import: string;
   types: Record<string, string>; options: Record<string, string[]>; effects: Record<string, string>; effectArgs?: Record<string, number[]>; guarded: Record<string, string>;
-  owner: string[]; paid: Record<string, { lean: string; made: string }>; runsOnce: Record<string, string>; known: Record<string, { lean: string; type: string; fields: Record<string, string> }>; quiet: string[];
+  owner: string[]; paid: Record<string, { lean: string; made: string }>; runsOnce: Record<string, string>; known: Record<string, { lean: string; type: string; fields: Record<string, string>; args?: number[] }>; quiet: string[];
+  // known: calls that the Lean side describes. `args` are the places of the arguments that it is told, counted from 0; without it, none.
   receipt?: { field: string; type: string; optional: string[] }; // what the answer to a paid call says that it used
   sends?: string; // a pattern: the calls that send a paid request
   client?: { name: string; needs: string; otherwise: string }; // how the library that sends them has to be made
@@ -109,9 +110,11 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const matters = (n: ts.Node) => effectsIn(n).length > 0;
 
   // ---- types ----
+  const described = new Map<ts.Type, string>(); // the TypeScript types of what known calls give, filled below
   function typeName(t: ts.Type): string {
     const promised = checker.getPromisedTypeOfPromise(t); if (promised) return typeName(promised);
     if (t.aliasSymbol && t.aliasSymbol.name in config.types) return config.types[t.aliasSymbol.name];
+    const known = described.get(t); if (known) return known;
     const f = t.flags;
     if (f & ts.TypeFlags.Unknown) return 'Err';
     if (f & (ts.TypeFlags.Void | ts.TypeFlags.Undefined)) return 'Unit';
@@ -125,6 +128,10 @@ export function translate(configPath: string, readSource: (file: string) => stri
     return 'Val';
   }
   const typeAt = (n: ts.Node) => typeName(checker.getTypeAtLocation(n));
+  // An object that a known call gives has the type that the settings say, also where a function takes it or gives it back. Not if two calls disagree.
+  const gives: [ts.Type, string][] = [];
+  for (const f of config.files) walk(source(f), (n) => { const k = ts.isCallExpression(n) ? config.known[pathOf(n.expression) ?? ''] : undefined, r = k && checker.getTypeAtLocation(n), t = r && (checker.getPromisedTypeOfPromise(r) ?? r); if (k && t && !(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && typeName(t) === 'Val') gives.push([t, k.type]); });
+  for (const [t, type] of gives) if (gives.every(([u, other]) => u !== t || other === type)) described.set(t, type);
   const promiseMaker = (n: ts.Node): string | undefined => { const c = checker.getTypeAtLocation(n).getCallSignatures()[0], p = c && checker.getPromisedTypeOfPromise(c.getReturnType()); return p ? typeName(p) : undefined; };
 
   // ---- can it throw, or wait? ----
@@ -298,14 +305,25 @@ export function translate(configPath: string, readSource: (file: string) => stri
     } finally { busy.delete(s); }
   }
 
+  // `pick(…)` or `await pick(…)`, where the Lean side says what comes out. `given`: the promise goes to whoever called this function, who waits for it.
+  function knownCall(node: ts.Expression, env: Env, given = false): { b: Bind[]; t: Term } | undefined {
+    const c = strip(node), awaited = ts.isAwaitExpression(c), e = awaited ? strip(c.expression) : c, k = ts.isCallExpression(e) ? config.known[pathOf(e.expression) ?? ''] : undefined;
+    if (!k || !ts.isCallExpression(e)) return undefined;
+    const promise = maybePromise(e); if (promise && !awaited && !given) return undefined; // a promise that isn't looked at yet
+    if (k.args && e.arguments.some(ts.isSpreadElement)) stop('spread arguments are outside the subset', e);
+    if (k.args?.some((i) => i >= e.arguments.length)) stop('the settings want an argument that is missing here', e);
+    const b: Bind[] = [], args: Term[] = [], x = temp();
+    e.arguments.forEach((a, i) => { if (!k.args?.includes(i)) { b.push(...aside(a)); return; } const v = value(a, env); b.push(...v.b); args.push(v.t); });
+    return { b: [...b, { x, p: { k: 'call', s: [k.lean, ...args.map((a) => a.s)].join(' '), ty: k.type, vars: args.flatMap((a) => a.vars), join: awaited || promise } }], t: T(x, k.type, [x]) };
+  }
   // An expression, with whatever has to happen first. What isn't understood and doesn't matter becomes any value.
   function value(node: ts.Expression, env: Env, want?: string, asTest = false): { b: Bind[]; t: Term } {
     if (!matters(node)) {
       try { return { b: [], t: exact(node, env, want) }; } catch (x) { if (!(x instanceof Inexact)) throw x; }
       const inner = strip(node); // a test that depends on something followed is taken apart, so the link isn't lost
       if (!asTest && typeAt(node) === 'Bool' && (ts.isBinaryExpression(inner) || ts.isPrefixUnaryExpression(inner)) && own(node, (x) => ts.isIdentifier(x) && env.tainted.has(symbolOf(x)!))) { const t = test(node, env); return { b: t.b, t: bool(t.t) }; }
-      const ty = want ?? typeAt(node), x = temp(), known = ts.isCallExpression(node) ? config.known[pathOf(node.expression) ?? ''] : undefined;
-      if (known) return { b: [...(node as ts.CallExpression).arguments.flatMap(aside), { x, p: { k: 'call', s: known.lean, ty: known.type, vars: [], join: false } }], t: T(x, known.type, [x]) };
+      const known = knownCall(node, env); if (known) return known;
+      const ty = want ?? typeAt(node), x = temp();
       return { b: [{ x, p: other(node, ty) }], t: T(x, ty, [x]) };
     }
     const e = node;
@@ -421,6 +439,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (inTry(e) && !ts.isAwaitExpression(strip(e)) && !(ts.isConditionalExpression(strip(e)) && matters(e)) && maybePromise(e)) stop('without `await`, the `catch` here never sees what goes wrong in this promise: write `return await`', e);
     // An answer of another kind than the function's, such as a text from a request handler: it is given back, and which one it is isn't followed.
     const answer = (b: Bind[]): IR => { const x = temp(); return bindAll([...b, { x, p: { k: 'other', ty: 'Val', throws: false, waits: false, note: '' } }], give(T(x, 'Val', [x]), mode)); };
+    const known = matters(e) ? undefined : knownCall(e, env, true); if (known && known.t.ty === env.ret) return bindAll(known.b, give(known.t, mode)); if (known && env.ret === 'Val') return answer(known.b);
     if (!matters(e)) { try { if (maybePromise(e)) throw new Inexact('a promise'); const t = exact(e, env, env.ret); return env.ret === 'Val' && t.ty !== 'Val' ? answer([]) : give(t, mode); } catch (x) { if (!(x instanceof Inexact)) throw x; } return { k: 'other', ty: mode === 'flow' ? `(Flow ${env.ret})` : env.ret, throws: canThrow(e), waits: waits(e) || maybePromise(e), note: 'done' }; }
     const c = strip(e) as ts.Expression; // `return f(...)` and `return cond ? f(...) : g(...)` in an async function also wait for it
     if (ts.isConditionalExpression(c)) { const t = test(c.condition, env); return bindAll(t.b, { k: 'if', c: t.t, a: returned(c.whenTrue, copy(env), mode, at), b: returned(c.whenFalse, copy(env), mode, at) }); }
