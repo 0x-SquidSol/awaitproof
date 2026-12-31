@@ -4,12 +4,12 @@
 // changes lose the proof too, because the same tests in another order are something else for Lean until somebody proves that they aren't.
 // The harmless ones are translated anew here, as anybody would who makes them, and the proof has to hold as it stands. One doesn't (`NAMED`).
 //   node test/break-keeper-source.ts [part of a name]          (after `lake build`)
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { formulas } from '../../../tool/formulas.ts';
 import { source } from '../../../tool/source.ts';
-import { BAD, FINE, type Case } from './keeper-changes.ts';
+import { BAD, FINE, type Case, type Wrong } from './keeper-changes.ts';
+import { all, lean } from './lean.ts';
 
 const here = path.join(import.meta.dirname, '..'), file = fs.readFileSync(path.join(here, 'source/src/next/keeper.ts'), 'utf8');
 const page = (f: string) => fs.readFileSync(path.join(here, 'PercolatorTs', `${f}.lean`), 'utf8').replace(/^import .*$/gm, '');
@@ -21,29 +21,12 @@ const anew = (text: string) => imports(['Awaitproof.Big', 'PercolatorTs.Portfoli
   formulas(path.join(here, 'keeper.json'), (f) => (f === 'src/next/keeper.ts' ? text : undefined)).lean.replace(/^import .*$/gm, '') +
   ['Claim', 'Proof', 'TakeoverClaim', 'TakeoverProof', 'RefreshClaim', 'RefreshProof', 'ReadClaim', 'SourceClaim'].map(page).join('');
 
-/** The theorems that are lost, or that it went wrong in another way. */
-async function run([, from, to]: Case, bad: boolean): Promise<{ lost: string[] } | { wrong: string }> {
-  if (file.split(from).length !== 2) return { wrong: 'TEST IS OUT OF DATE: the text to change is not there once' };
-  const dir = fs.mkdtempSync(path.join(here, '.break-')), at = path.join(dir, 'Case.lean');
-  try {
-    const now = file.replace(from, () => to), text = (bad ? OLD : anew(now)) + await source(now, 'Keeper.source') + pages + THEOREMS.map((t) => `#print axioms PercolatorTs.${t}\n`).join('');
-    fs.writeFileSync(at, text);
-    const { failed, out } = await new Promise<{ failed: boolean; out: string }>((go) => execFile('lake', ['env', 'lean', at], { cwd: here, timeout: 300_000, maxBuffer: 1e8 }, (e, a, b) => go({ failed: !!e, out: a + b })));
-    const lines = text.split('\n'), lost = new Set<string>();
-    for (const [, line, said] of out.matchAll(/Case\.lean:(\d+):\d+: error[^:]*: ([^\n]*)/g)) {
-      const name = lines.slice(0, Number(line)).findLast((l) => /^(theorem|def|loaded) /.test(l))?.split(' ')[1] ?? '';
-      if (!THEOREMS.includes(name) || /unknown|expected token|maximum|deterministic/i.test(said)) return { wrong: `another error at ${name}: ${said}` };
-      lost.add(name);
-    }
-    if (failed && !lost.size) return { wrong: 'Lean itself failed: ' + out.slice(-300) };
-    const clean = [...out.matchAll(/'PercolatorTs\.(\w+)' depends on axioms: \[(?:propext|Classical\.choice|Quot\.sound|, )*\]/g)].map((m) => m[1]);
-    return !lost.size && clean.length !== THEOREMS.length ? { wrong: 'other axioms' } : { lost: [...lost] };
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+async function run([, from, to]: Case | Wrong, want: 'no proof' | 'proved', old: boolean): Promise<{ ok: boolean; said: string }> {
+  if (file.split(from).length !== 2) return { ok: false, said: 'TEST IS OUT OF DATE: the text to change is not there once' };
+  const now = file.replace(from, () => to), { wrong, clean } = await lean((old ? OLD : anew(now)) + await source(now, 'Keeper.source') + pages + THEOREMS.map((t) => `#print axioms PercolatorTs.${t}\n`).join(''));
+  const other = wrong.find((w) => !w.fails || !THEOREMS.includes(w.at)); if (other) return { ok: false, said: `another error at ${other.at || 'no declaration'}: ${other.said}` };
+  if (wrong.length) return { ok: want === 'no proof', said: 'no proof: ' + [...new Set(wrong.map((w) => w.at))].join(', ') };
+  return clean.length === THEOREMS.length ? { ok: want === 'proved', said: 'proved' } : { ok: false, said: 'proved, but with other axioms' };
 }
 const NAMED = ['the fields in another order']; // harmless, but the proof about `toRefresh` names these fields, in their order
-const only = process.argv[2] ?? '', jobs = [...BAD.map((c) => ({ c, bad: true })), ...FINE.map((c) => ({ c, bad: NAMED.includes(c[0]) }))].filter(({ c }) => c[0].includes(only)), total = jobs.length; let good = 0;
-await Promise.all(Array.from({ length: 3 }, async () => { for (let j = jobs.shift(); j; j = jobs.shift()) {
-  const r = await run(j.c, BAD.includes(j.c)), ok = 'lost' in r && (r.lost.length > 0) === j.bad; if (ok) good++;
-  console.log(`${ok ? 'ok ' : 'BAD'} (${j.bad ? 'no proof' : 'proved'}) ${j.c[0]}: ${'wrong' in r ? r.wrong : r.lost.length ? 'no proof: ' + r.lost.join(', ') : 'proved'}`);
-} }));
-console.log(`${good} of ${total} as they should be`); process.exit(good === total ? 0 : 1);
+await all([...BAD.map((c) => ({ name: c[0], c, want: 'no proof' as const, old: true })), ...FINE.map((c) => ({ name: c[0], c, want: NAMED.includes(c[0]) ? 'no proof' as const : 'proved' as const, old: false }))], ({ c, want, old }) => run(c, want, old));
