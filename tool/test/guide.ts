@@ -21,6 +21,9 @@ try {
   put('tsconfig.json', only(2, 'json')); put('src/refunds.ts', only(2, 'ts')); say(only(3, 'sh').trim() === 'npx awaitproof' && only(5, 'sh').trim() === 'npx awaitproof init', 'the commands');
   const first = ask(3, []); say(first.includes(only(4, 'text')), 'step 4: the first version isn\'t proved'); say(fs.readFileSync(path.join(project, 'awaitproof.json'), 'utf8') === only(3, 'json'), 'step 3: awaitproof.json');
   put('src/refunds.ts', only(5, 'ts')); const then = ask(5, ['init']); say(then.includes(`\n${only(5, 'text')}`) && then.includes('1 of 1 proved'), 'step 5: the repaired one is');
+  // the same as an arrow function, with the settings that are there now
+  const arrow = guide.slice(guide.indexOf('### What the code has to look like')).match(/^```ts\n([^]*?)^```$/m)![1]; put('src/refunds.ts', arrow);
+  const again = spawnSync(process.execPath, [path.join(repo, 'tool/cli.ts')], { cwd: project, encoding: 'utf8' }).stdout; say(arrow.includes(' => async (') && again.includes(only(5, 'text')) && again.includes('1 of 1 proved'), 'the arrow function is proved too'); if (bad) console.log(again);
   // the tables name exactly the calls and the claims that there are
   const tool = fs.readFileSync(path.join(repo, 'tool/overlapping.ts'), 'utf8'), named = new Set([...guide.slice(guide.indexOf('### Say what')).split('\n').filter((l) => l.startsWith('| ')).join('\n').matchAll(/`(\w+)`/g)].map((m) => m[1]));
   const calls = [...tool.slice(tool.indexOf('const LIMIT = {'), tool.indexOf('const WORD')).matchAll(/(\w+): call\(/g)].map((m) => m[1]); for (const c of calls) say(named.has(c), `the guide explains \`${c}\``);

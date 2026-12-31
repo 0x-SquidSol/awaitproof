@@ -177,11 +177,25 @@ doesn't change anything here, put it in `"harmless": ["store.log"]`.
 
 ### What the code has to look like
 
-- A function at the top of a file, written as `function`, that is given its store and its bank, and gives back the function that handles one request: `makeRefunds({ refunds, bank })` above. All forms like
+- A function at the top of a file that is given its store and its bank, and gives back the function that handles one request: `makeRefunds({ refunds, bank })` above. All forms like
   `make(o)`, `make({ store, bank })` and `make(store, bank)` work.
+- It is written as `function`, or as an arrow function in a `const`, with or without `return`. The function that it gives back is an arrow function.
 - Every call that matters is awaited right where it is made.
 - The store isn't given to other functions or put into other objects. Functions inside `make…` can use it.
 - Amounts from outside are checked with `if (!(amount > 0)) return`. That also stops `NaN`. With `if (amount <= 0) return` it would go on, so the tool refuses that.
+
+This is the refund from above as an arrow function. The settings and the answer stay the same:
+
+```ts
+export interface Refunds { claim(order: string): Promise<boolean> }
+export interface Bank { refund(order: string): Promise<void> }
+
+export const makeRefunds = ({ refunds, bank }: { refunds: Refunds; bank: Bank }) => async (order: string): Promise<string> => {
+  if (!(await refunds.claim(order))) return 'already paid back';
+  await bank.refund(order);
+  return 'paid back';
+};
+```
 
 [`examples/shop`](examples/shop) has a small program for each claim that you can copy.
 
