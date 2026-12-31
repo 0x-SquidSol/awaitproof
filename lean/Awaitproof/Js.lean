@@ -19,6 +19,25 @@ theorem every_iff {f : α → Option Bool} {P : α → Prop} : ∀ {l : List α}
     | true => exact ⟨t, by simp [every, e, et], by rw [it]; simp [i.mp rfl]⟩
     | false => exact ⟨false, by simp [every, e], by simp; intro p; exact absurd (i.mpr p) (by simp)⟩
 
+/-- `list.find(f)`: the first element for which `f` gives `true`, if there is one. Behind it `f` isn't asked. If `f` throws before that,
+    so does this. -/
+def find (f : α → Option Bool) : List α → Option (Option α)
+  | [] => some none
+  | a :: rest => do if ← f a then some (some a) else find f rest
+
+/-- When `f` never throws here, and says whether `P`, then `find` gives the first that is `P`. -/
+theorem find_eq {f : α → Option Bool} {P : α → Prop} [DecidablePred P] : ∀ {l : List α},
+    (∀ a ∈ l, ∃ b, f a = some b ∧ (b = true ↔ P a)) → find f l = some (l.find? fun a => decide (P a))
+  | [], _ => rfl
+  | a :: rest, h => by
+    have ⟨b, e, i⟩ := h a (by simp)
+    have more := find_eq (l := rest) (fun x hx => h x (by simp [hx]))
+    by_cases p : P a
+    · have : b = true := i.mpr p
+      simp [find, e, p, this]
+    · have : b = false := by cases b with | false => rfl | true => exact absurd (i.mp rfl) p
+      simp [find, e, more, p, this]
+
 /-- `list.filter(f)`: the elements for which `f` gives `true`, in the same order. If `f` throws, so does this. -/
 def filter (f : α → Option Bool) : List α → Option (List α)
   | [] => some []

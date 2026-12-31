@@ -25,6 +25,20 @@ theorem every_agrees {g : β → Option Bool} {F : Bool → Option T} {k : V K �
       | false => exact rest false
       | true => exact every_agrees throws same rest xs (i + 1)
 
+/-- `o` is the element that was found, if there is one. -/
+theorem find_agrees {g : β → Option Bool} {F : Option β → Option T} {k : V K → Out K} (throws : P .throws none)
+    (same : ∀ x i k, go (.call f [js x, .num i, .notYet]) k = orThrow (g (pr x)) fun b => k (.bool b)) :
+    ∀ (xs : List α) (i : Nat), (∀ o : Option α, (∀ x, o = some x → x ∈ xs) → P (k ((o.map js).getD .undefined)) (F (o.map pr))) →
+      P (findIn go f (xs.map js) i k) (Js.find g (xs.map pr) >>= F)
+  | [], _, rest => rest none (by simp)
+  | x :: xs, i, rest => by
+    simp only [List.map_cons, findIn, Js.find, same]
+    cases g (pr x) with
+    | none => exact throws
+    | some b => cases b with
+      | true => exact rest (some x) (by simp)
+      | false => exact find_agrees throws same xs (i + 1) fun o h => rest o fun y e => .tail _ (h y e)
+
 theorem reduce_agrees {out : γ → V K} {g : γ → β → Option γ} {F : γ → Option T} {k : V K → Out K} (throws : P .throws none)
     (same : ∀ s x i k, go (.call f [out s, js x, .num i, .notYet]) k = orThrow (g s (pr x)) fun s => k (out s))
     (rest : ∀ s, P (k (out s)) (F s)) : ∀ (xs : List α) (i : Nat) (s : γ), P (reduce go f (xs.map js) i (out s) k) (Js.reduce g s (xs.map pr) >>= F)

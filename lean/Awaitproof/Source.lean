@@ -24,7 +24,7 @@ deriving Inhabited
 
 mutual
 inductive Exp where
-  | num (n : Int) | big (n : Int) | str (s : String) | bool (b : Bool)
+  | num (n : Int) | big (n : Int) | str (s : String) | bool (b : Bool) | null
   | var (x : String)
   | list (items : List Item)
   | obj (parts : List Part)
@@ -36,6 +36,8 @@ inductive Exp where
   | new_ (cls : String) (args : List Item)
   | not (e : Exp) | neg (e : Exp)
   | and (a b : Exp) | or (a b : Exp)
+  /-- `a ?? b` -/
+  | orElse (a b : Exp)
   /-- `c ? a : b` -/
   | cond (c a b : Exp)
   | op (sign : String) (a b : Exp)
@@ -82,7 +84,7 @@ structure File where
 
 /-- A value. `K` is what imported classes make. -/
 inductive V (K : Type) where
-  | num (n : Int) | big (n : Int) | str (s : String) | bool (b : Bool) | undefined
+  | num (n : Int) | big (n : Int) | str (s : String) | bool (b : Bool) | undefined | null
   | list (l : List (V K))
   | obj (fields : List (String × V K))
   | fn (params : List Param) (body : List Stmt) (env : List (String × V K))
@@ -177,7 +179,7 @@ def declared : List Stmt → List String
 /-- Is it taken for `true` or for `false` in an `if`, and by `&&`, `||`, `!` and `? :`? -/
 def truth : V K → Option Bool
   | .bool b => some b
-  | .undefined => some false
+  | .undefined | .null => some false
   | .num n | .big n => some (!decide (n = 0))
   | .str s => some (!decide (s = ""))
   | .list _ | .obj _ | .fn .. | .bytes _ | .made _ | .map _ | .set _ => some true
@@ -297,6 +299,12 @@ def every : List (V K) → Nat → (V K → Out K) → Out K
   | x :: r, i, k => go (.call f [x, .num i, .notYet]) fun v => orStuck (truth v) fun
     | true => every r (i + 1) k
     | false => k (.bool false)
+/-- `find`: the first `x` for which `f` says yes, or `undefined`. `f` isn't asked about those behind it. -/
+def findIn : List (V K) → Nat → (V K → Out K) → Out K
+  | [], _, k => k .undefined
+  | x :: r, i, k => go (.call f [x, .num i, .notYet]) fun v => orStuck (truth v) fun
+    | true => k x
+    | false => findIn r (i + 1) k
 /-- `reduce` -/
 def reduce : List (V K) → Nat → V K → (V K → Out K) → Out K
   | [], _, sum, k => k sum
@@ -342,6 +350,7 @@ def step (go : Ask K → (V K → Out K) → Out K) : Ask K → (V K → Out K) 
     | .big n => k (.big n)
     | .str s => k (.str s)
     | .bool b => k (.bool b)
+    | .null => k .null
     | .var x => match look top env x with
       | some .notYet => .stuck
       | some v => k v
@@ -358,7 +367,7 @@ def step (go : Ask K → (V K → Out K) → Out K) : Ask K → (V K → Out K) 
       | _ => .stuck
     | .at_ e i => go (.exp env e) fun v => go (.exp env i) fun i => match v, i with
       | .obj o, .str x => orStuck (find o x) k
-      | .list l, .num (.ofNat n) => orStuck l[n]? k
+      | .list l, .num (.ofNat n) => k (l[n]?.getD .undefined)
       | _, _ => .stuck
     | .call f args => match f, isBigInt file top env f with
       | _, true => go (.items env args) fun
@@ -378,6 +387,7 @@ def step (go : Ask K → (V K → Out K) → Out K) : Ask K → (V K → Out K) 
         | .list l, "filter", .list [f] =>
           if isFn f then each go f l 0 fun tests => orStuck (kept l tests) fun r => k (.list (Bytes.kept r)) else .stuck
         | .list l, "every", .list [f] => if isFn f then every go f l 0 k else .stuck
+        | .list l, "find", .list [f] => if isFn f then findIn go f l 0 k else .stuck
         | .list l, "reduce", .list [f, start] => if isFn f then reduce go f l 0 start k else .stuck
         | .list l, "sort", .list [f] =>
           if isFn f && fresh on then orStuck (sorted (compared go f) l) fun l => k (.list l) else .stuck
@@ -397,6 +407,9 @@ def step (go : Ask K → (V K → Out K) → Out K) : Ask K → (V K → Out K) 
     | .or a b => go (.exp env a) fun v => orStuck (truth v) fun
       | true => k v
       | false => go (.exp env b) k
+    | .orElse a b => go (.exp env a) fun
+      | .undefined | .null => go (.exp env b) k
+      | v => k v
     | .cond c a b => go (.exp env c) fun v => orStuck (truth v) fun
       | true => go (.exp env a) k
       | false => go (.exp env b) k
@@ -491,7 +504,7 @@ def File.call (file : File) (world : World K) (name : String) (args : List (V K)
     JavaScript comes with, or to objects of others, this doesn't see. -/
 def File.keepsNothing (file : File) (world : World K) : Bool :=
   match load world file fun top => .ok (.bool (top.all fun
-    | (_, .num _) | (_, .big _) | (_, .str _) | (_, .bool _) | (_, .undefined) | (_, .fn _ _ []) => true
+    | (_, .num _) | (_, .big _) | (_, .str _) | (_, .bool _) | (_, .undefined) | (_, .null) | (_, .fn _ _ []) => true
     | _ => false)) with
   | .ok (.bool b) => b
   | _ => false
@@ -527,7 +540,7 @@ def libraryLooks (name : String) (args : Nat) : Bool :=
   if name = "from" then args = 2 else ["entries", "values", "fromEntries", "max"].contains name
 /-- The same for methods of a value. Not `values` and `entries`: those of a list give something that is used up by looking. -/
 def looks (name : String) (args : Nat) : Bool :=
-  if name = "map" || name = "filter" || name = "every" then args = 1 else if name = "reduce" then args = 2 else
+  if name = "map" || name = "filter" || name = "every" || name = "find" then args = 1 else if name = "reduce" then args = 2 else
   ["toString", "subarray", "readUInt8", "readUInt16LE", "readUInt32LE", "readBigUInt64LE"].contains name
 
 def Param.names : Param → List String
@@ -547,14 +560,14 @@ def isImport (x : String) : Bool := imports.any (·.here = x)
 gives a number, a text or a yes or no. There a field or an element may stand too. -/
 mutual
 def Exp.quiet (side : Bool) (names : List String) : Exp → Bool
-  | .num _ | .big _ | .str _ | .bool _ => true
+  | .num _ | .big _ | .str _ | .bool _ | .null => true
   | .var x => names.contains x
   | .list l => itemsQuiet names l
   | .obj l => partsQuiet names l
   | .fn ps b => let names := ps.flatMap Param.names ++ names; paramsQuiet names ps && stmtsQuiet (declared b ++ names) b
   | .get e x => (side || x = "length") && e.quiet false names
   | .at_ e i => (side || match i with | .num _ => true | _ => false) && e.quiet false names && i.quiet false names
-  | .and a b | .or a b => a.quiet false names && b.quiet false names
+  | .and a b | .or a b | .orElse a b => a.quiet false names && b.quiet false names
   | .cond c a b => c.quiet false names && a.quiet false names && b.quiet false names
   | .op _ a b => a.quiet true names && b.quiet true names
   | .call f l => f.quiet false names && itemsQuiet names l

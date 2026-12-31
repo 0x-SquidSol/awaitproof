@@ -51,6 +51,7 @@ export async function source(text: string, name: string): Promise<string> {
     if (ts.isBigIntLiteral(e)) return `(.big ${BigInt(e.text.slice(0, -1).replaceAll('_', ''))})`;
     if (ts.isStringLiteral(e)) return ascii(e.text) ? `(.str ${quoted(e.text)})` : other(e);
     if (e.kind === K.TrueKeyword || e.kind === K.FalseKeyword) return `(.bool ${e.kind === K.TrueKeyword})`;
+    if (e.kind === K.NullKeyword) return '.null';
     if (ts.isIdentifier(e)) return `(.var ${id(e)})`;
     if (ts.isArrayLiteralExpression(e)) return `(.list ${items(e.elements)})`;
     if (ts.isObjectLiteralExpression(e)) {
@@ -70,7 +71,7 @@ export async function source(text: string, name: string): Promise<string> {
     if (ts.isConditionalExpression(e)) return `(.cond ${exp(e.condition)} ${exp(e.whenTrue)} ${exp(e.whenFalse)})`;
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind, a = () => `${exp(e.left)} ${exp(e.right)}`, sign = OPS[op];
-      return op === K.AmpersandAmpersandToken ? `(.and ${a()})` : op === K.BarBarToken ? `(.or ${a()})` : sign ? `(.op "${sign}" ${a()})` : other(e);
+      return op === K.AmpersandAmpersandToken ? `(.and ${a()})` : op === K.BarBarToken ? `(.or ${a()})` : op === K.QuestionQuestionToken ? `(.orElse ${a()})` : sign ? `(.op "${sign}" ${a()})` : other(e);
     }
     return other(e);
   }
