@@ -171,20 +171,26 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (checker.getTypeAtLocation(n).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false; if (ts.isPropertyAccessExpression(n)) return fits(n.expression);
     return strip(n) === n || (fits((n as ts.AsExpression).expression) && checker.isTypeAssignableTo(checker.getTypeAtLocation((n as ts.AsExpression).expression), checker.getTypeAtLocation(n)));
   };
+  // Whether it is there by its type. In `limits: Record<string, number>` or `list: number[]`, `limits.day` or `const [first] = list` may be missing, and the type says number.
+  const isNamed = (n: ts.Node): boolean => { const e = strip(n); return !ts.isPropertyAccessExpression(e) || !!checker.getPropertyOfType(checker.getTypeAtLocation(e.expression), e.name.text); };
+  const isNamedPart = (d: ts.BindingElement): boolean => {
+    const of = d.parent, name = d.propertyName ?? d.name; if (d.initializer) return true; if (d.dotDotDotToken) return false;
+    const key = ts.isArrayBindingPattern(of) ? String(of.elements.indexOf(d)) : ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : undefined; return key !== undefined && !!checker.getPropertyOfType(checker.getTypeAtLocation(of), key);
+  };
   // Whether this is made only of what the entry was given and of what is known. Anything else, such as `Number(text)`, could be NaN.
-  const isGiven = (n: ts.Node): boolean => {
-    const e = strip(n), K = ts.SyntaxKind; if (!fits(n)) return false; if (fromEntry(e)) return true; try { exact(e, newEnv('', e)); return true; } catch (x) { if (!(x instanceof Inexact)) throw x; }
-    return ts.isBinaryExpression(e) && [K.QuestionQuestionToken, K.BarBarToken, K.PlusToken, K.MinusToken, K.AsteriskToken].includes(e.operatorToken.kind) && isGiven(e.left) && isGiven(e.right);
+  const isGiven = (n: ts.Node, orElse = false): boolean => { // `orElse`: something else is taken if it is missing
+    const e = strip(n), K = ts.SyntaxKind; if (!fits(n)) return false; if (fromEntry(e)) return isNamed(e) || orElse; try { exact(e, newEnv('', e)); return true; } catch (x) { if (!(x instanceof Inexact)) throw x; }
+    return ts.isBinaryExpression(e) && [K.QuestionQuestionToken, K.BarBarToken, K.PlusToken, K.MinusToken, K.AsteriskToken].includes(e.operatorToken.kind) && isGiven(e.left, [K.QuestionQuestionToken, K.BarBarToken].includes(e.operatorToken.kind)) && isGiven(e.right);
   };
   const ownOption = (s: ts.Symbol): Term | undefined => {
-    let d: ts.Node | undefined = s.declarations?.find(isVariable); if (!ready || !d || !constant(s)) return undefined; const parts: ts.Expression[] = [];
+    let d: ts.Node | undefined = s.declarations?.find(isVariable); if (!ready || !d || !constant(s)) return undefined; const parts: ts.Expression[] = [], part = ts.isBindingElement(d) ? d : undefined;
     while (ts.isBindingElement(d) || ts.isBindingName(d)) { if (ts.isBindingElement(d) && d.initializer) parts.push(d.initializer); d = d.parent; }
     if (ts.isParameter(d) && d.initializer) parts.push(d.initializer);
-    const ty = typeName(checker.getTypeOfSymbol(s)), name = leanName(s.name); if (!SIMPLE_TYPES.has(ty)) return undefined;
+    const ty = typeName(checker.getTypeOfSymbol(s)), name = leanName(s.name); if (!SIMPLE_TYPES.has(ty) || (part && !isNamedPart(part))) return undefined;
     if (!ts.isParameter(d)) { // `looking`: one that is made of itself has no value
       if (!ts.isVariableDeclaration(d) || !atStart(d) || !d.initializer || looking.has(s)) return undefined;
-      looking.add(s); try { if (![d.initializer, ...parts].every(isGiven)) return undefined; } finally { looking.delete(s); }
-    } else if (d.parent !== entryFn || (ty === 'Rat' && !parts.every(isGiven))) return undefined;
+      looking.add(s); try { if (![d.initializer, ...parts].every((x) => isGiven(x))) return undefined; } finally { looking.delete(s); }
+    } else if (d.parent !== entryFn || (ty === 'Rat' && !parts.every((x) => isGiven(x)))) return undefined;
     const had = ownOptions.get(name); if (had && had.s !== s) stop(`two things are called ${name}`, d); ownOptions.set(name, { ty, s }); return T(`o.${name}`, ty, ['o']);
   };
   const optionFields = (): string => [...[...ownOptions].map(([x, { ty }]) => `\n  ${x} : ${ty}`), ...Object.entries(config.options).flatMap(([name, fields]) => { const p = entryFn.parameters.find((p) => p.name.getText() === name) ?? stop(`${config.entry.function} has no parameter ${name}`, entryFn);

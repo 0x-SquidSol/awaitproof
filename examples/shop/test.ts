@@ -104,6 +104,20 @@ const HIDE = 'budget: Budget; bank: Bank }) {\n', REFUSED: Try[] = [
 // Each line stays where it is, so also what is said about it has to be the same.
 const arrow = (t: string) => t.replace(/^export function (\w+)\((.*)\) \{$([^]*?)^\}$/m, 'export const $1 = ($2) => {$3};');
 const short = (t: string) => arrow(t).replace(/^(export const \w+ = \(.*\) =>) \{\n  return ([^]*?^  \});\n\};$/m, '$1\n  $2\n;');
+// Where the limit comes from: what `makeGifts` is given, and what it does first.
+const LIMITS = 'budget: Budget, bank: Bank, limits: Record<string, number>', from = (given: string, first: string): [string, string][] => [['{ budget, bank }: { budget: Budget; bank: Bank }', given], ['  return async (person', `${first && first + '\n'}  return async (person`], [RESERVE, RESERVE.replace('LIMIT', 'limit')], ['const LIMIT = 100;', '']];
+const FROM: [want: RegExp, from: [what: string, given: string, first: string][]][] = [
+  [/the limit has to have one value, and not NaN/, [
+    ['a record', LIMITS, '  const limit = limits.day;'], ['a record, twice of it', LIMITS, '  const limit = limits.day * 2;'], ['a record, taken apart', LIMITS, '  const { day: limit } = limits;'],
+    ['a list', 'budget: Budget, bank: Bank, [limit]: number[]', ''], ['a list in an object', '{ budget, bank, all: [limit] }: { budget: Budget; bank: Bank; all: number[] }', ''], ['the rest of the parameters', 'budget: Budget, bank: Bank, ...[limit]: number[]', ''],
+    ['a record in an object', '{ budget, bank, limits: { day: limit } }: { budget: Budget; bank: Bank; limits: Record<string, number> }', ''], ['a name that is worked out', "budget: Budget, bank: Bank, o: { a: number }, k: 'a'", '  const { [k]: limit } = o;'],
+    ['a record, and that is the fallback', `${LIMITS}, a?: number`, '  const limit = a ?? limits.day;'],
+  ]],
+  [/^translated$/, [
+    ['a record with a fallback', LIMITS, '  const limit = limits.day ?? 100;'], ['a record with a default', LIMITS, '  const { day: limit = 100 } = limits;'], ['a pair', 'budget: Budget, bank: Bank, [limit]: [number, string]', ''],
+    ['a record with known names', "budget: Budget, bank: Bank, limits: Record<'day', number>", '  const limit = limits.day;'],
+  ]],
+];
 // What only an arrow function can have.
 const put = (t: string, from: string, to: string) => { if (t.split(from).length !== 2) throw new Error(`"${from}" isn't there once`); return t.replace(from, () => to); };
 const ARROWS: [what: string, write: (t: string) => string, want: RegExp][] = [
@@ -171,6 +185,7 @@ try {
   for (const [what, other, want] of [['handing the store over', USE + 'export const gifts = makeGifts({ budget, bank });', /^translated$/], ['another file that uses it', USE + "export const more = () => bank.send('me', 1000);", /`bank` could be the one that makeGifts uses/], ['another file with another bank', 'declare const bank: { close(): void };\nbank.close();', /^translated$/]] as [string, string, RegExp][]) {
     const t = lean('gifts', [], {}, 'T', other), r = t.startsWith('refused') ? t : 'translated'; say(want.test(r), `${what}: ${r.split('\n')[0]}`);
   }
+  for (const [want, list] of FROM) for (const [what, given, first] of list) { const t = lean('gifts', from(given, first), { limit: 'limit' }), r = t.startsWith('refused') ? t : 'translated'; say(want.test(r), `a limit from ${what}: ${r.split('\n')[0]}`); }
   for (const [what, write, want] of ARROWS) { const t = lean('gifts', [], {}, 'T', undefined, write), r = t.startsWith('refused') ? t : 'translated'; say(want.test(r), `an arrow function ${what}: ${r.split('\n')[0]}`); }
   for (const [how, write, least] of [['an arrow function', arrow, 69], ['an arrow function without a `return`', short, 62]] as const) {
     let same = 0; const all = [...(['gifts', 'refunds', 'wallet'] as const).flatMap((n) => TRIES[n].map(([what, change, , settings]) => [n, `${n}, ${what}`, change, settings] as const)), ...REFUSED.map(([what, change, , settings]) => ['gifts', what, change, settings] as const)];
