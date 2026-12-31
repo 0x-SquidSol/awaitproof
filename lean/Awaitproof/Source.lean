@@ -185,6 +185,12 @@ def truth : V K → Option Bool
   | .list _ | .obj _ | .fn .. | .bytes _ | .made _ | .map _ | .set _ => some true
   | .notYet | .next => none
 
+/-- `v === null` -/
+def isNull : V K → Option Bool
+  | .null => some true
+  | .notYet | .next => none
+  | _ => some false
+
 /-- `a sign b`. `/` for `bigint`s stands in `step`, because it can throw. -/
 def operate : String → V K → V K → Option (V K)
   | "+", .num a, .num b => if exact (a + b) then some (.num (a + b)) else none
@@ -204,6 +210,8 @@ def operate : String → V K → V K → Option (V K)
   | "!==", .num a, .num b | "!==", .big a, .big b => some (.bool (!decide (a = b)))
   | "===", .str a, .str b => some (.bool (decide (a = b)))
   | "!==", .str a, .str b => some (.bool (!decide (a = b)))
+  | "===", a, .null => (isNull a).map .bool
+  | "!==", a, .null => (isNull a).map fun b => .bool (!b)
   | _, _, _ => none
 
 /-- `Object.fromEntries` -/
