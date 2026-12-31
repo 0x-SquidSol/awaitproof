@@ -192,4 +192,16 @@ def toRefresh (toBase58 : LeanSVM.Verify.Pubkey → String) (engine : Js.Engine)
       some p) v₄₈
   some v₅₀
 
+/-- src/next/keeper.ts:117 -/
+def spare (p : PercolatorTs.Portfolio) : Int :=
+  (max (((p.capital.toNat : Int) + (p.totalLockedMm.toNat : Int)) - (p.totalIm.toNat : Int)) (0 : Int))
+
+/-- src/next/keeper.ts:120 -/
+def affordable (money : Int) (m : Percolator.Rec.Market) : Option Int := do
+  if (((m.markPrice.toNat : Int) = (0 : Int)) ∨ (money ≤ (m.minMm.toNat : Int))) then
+    some (0 : Int)
+  else do
+    let v₅₁ ← Big.div ((money * BPS) * COIN) ((m.imBps.toNat : Int) * (m.markPrice.toNat : Int))
+    some v₅₁
+
 end Keeper

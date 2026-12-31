@@ -1,6 +1,7 @@
 import PercolatorTs.Proof
 import PercolatorTs.TakeoverProof
 import PercolatorTs.ClearProof
+import PercolatorTs.AffordProof
 import PercolatorTs.RefreshProof
 import PercolatorTs.ReadProof
 import PercolatorTs.SourceProof
@@ -19,6 +20,13 @@ open PercolatorTs
 #check (dead_matches : DeadMatches)
 #check (clearing_works : ClearingWorks)
 #check (no_dead_is_missed : NoDeadIsMissed)
+#check (spare_matches : SpareMatches)
+#check (nothing_without : NothingWithout)
+#check (never_too_few : NeverTooFew)
+#check (hardly_too_many : HardlyTooMany)
+#check (ready_taker_succeeds : ReadyTakerSucceeds)
+#check (fits : Fits)
+#check (edges : Edges)
 #check (market_read : MarketRead)
 #check (portfolio_read : PortfolioRead)
 #check (reads_right : ReadsRight)
@@ -47,6 +55,13 @@ open PercolatorTs
 #print axioms dead_matches
 #print axioms clearing_works
 #print axioms no_dead_is_missed
+#print axioms spare_matches
+#print axioms nothing_without
+#print axioms never_too_few
+#print axioms hardly_too_many
+#print axioms ready_taker_succeeds
+#print axioms fits
+#print axioms edges
 #print axioms market_read
 #print axioms portfolio_read
 #print axioms reads_right
