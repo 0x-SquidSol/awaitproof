@@ -107,7 +107,8 @@ node test.ts       # shows the 120 in Node, and that the first proof fails for t
   know whether the claim says what you mean. So read the claim.
 - **Most of TypeScript.** `tool/formulas.ts` takes functions that work something out from what they are given: `bigint`s, records, lists with `every`,
   `filter`, `find`, `flatMap`, `map`, `reduce` and `sort`, and lookups in a `Map` or a `Set`. The answer can be `null`. The rest is refused, with its place in the file.
-- **Calculate with `number`.** It is only exact in Lean, so `tool/overlapping.ts` leaves out rounding, `NaN` and infinity. `tool/formulas.ts` lets a
+- **Calculate with `number`.** It is only exact in Lean, so `tool/overlapping.ts` leaves out rounding and infinity. With a ready-made claim, it refuses a number that
+  could be `NaN` where it matters, until the code has checked it. With a claim of your own it doesn't look for `NaN`. `tool/formulas.ts` lets a
   `number` only be compared or turned into a `bigint`, and refuses a function that is given one directly, because it could be `NaN` or `1.5`. If it is
   always a whole number, you can say so with `"wholeNumbers": true` in the settings.
 - **Follow a promise that isn't awaited.** `tool/overlapping.ts` refuses a call that touches the shared state and gives back a promise, unless it is
@@ -159,10 +160,10 @@ For overlapping calls, nothing checks the translation like this yet.
 ## What you still have to trust
 
 - **The translation**, but where it was proved, only what stands above. For `tool/formulas.ts` and `tool/records.ts`, the tests in `tool/test` and in the
-  Percolator example compare it with Node. For `tool/overlapping.ts` there are only a few small tests.
+  Percolator example compare it with Node. For `tool/overlapping.ts` there are only small programs whose translation was thought through by hand.
   Reviews found mistakes: unlucky names, such as a variable called `v1` or two files that each have a `LIMIT`, objects that are
-  changed after they are made, functions that go by another name outside their file, a forgotten `await` that was read as if it was there, and arguments that
-  were worked out in another order than in JavaScript.
+  changed after they are made, functions that go by another name outside their file, a forgotten `await` that was read as if it was there, arguments that
+  were worked out in another order than in JavaScript, a limit that the code itself changed, `NaN`, and a second function in the same file that wasn't noticed.
   What was found is fixed and tested, and there can be more. It also trusts that your types are true (a function that gives back a promise doesn't
   say `void`), that nobody replaced what JavaScript comes with, such as `Array.prototype.filter`, and that no other file changes a table that is
   exported (it has to be `as const`, and TypeScript stops most ways of changing that, but not all).

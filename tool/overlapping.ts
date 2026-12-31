@@ -36,9 +36,10 @@ const CLAIMS: Record<string, { lean: string; calls: Record<string, Call> }> = {
 const WORD: Record<string, string> = { Rat: 'a number', String: 'a text', Bool: 'yes or no', Unit: 'nothing' };
 export class Refused extends Error {}
 class Inexact extends Error {}
+class Unsure extends Inexact {} // only because a number in it could be NaN
 
 // ---- what is written out ----
-type Term = { s: string; ty: string; vars: string[] };
+type Term = { s: string; ty: string; vars: string[]; yes?: string[]; no?: string[] }; // `yes` and `no`: the numbers that can't be NaN if this is true, or false
 type IR =
   | { k: 'ret'; t: Term } | { k: 'throw'; t: Term } | { k: 'end'; s: string }
   | { k: 'other'; ty: string; throws: boolean; waits: boolean; note: string } // code that isn't looked into
@@ -48,8 +49,8 @@ type IR =
   | { k: 'fork'; child: IR } | { k: 'loop'; ty: string; p: IR }; // `ty` is what a `return` in the loop gives
 type Bind = { x: string; p: IR } | { x: string; t: Term };
 type Mode = 'tail' | 'flow' | 'unit';
-type Param = { x: string; ty: string; index: number; field?: string; dflt?: string };
-type Fn = { name: string; node: ts.FunctionLikeDeclaration; params: Param[]; ret: string; async: boolean };
+type Param = { x: string; ty: string; index: number; field?: string; dflt?: string; real?: boolean }; // `real`: it was translated as a number that can't be NaN
+type Fn = { name: string; node: ts.FunctionLikeDeclaration; params: Param[]; ret: string; async: boolean; nan: boolean };
 
 // The settings, with what stands for those that were left out.
 function settings(configPath: string): Config {
@@ -231,19 +232,71 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const leaves = (s: ts.Statement | undefined): boolean => !!s && (ts.isReturnStatement(s) || ts.isThrowStatement(s) || ts.isBreakOrContinueStatement(s) || (ts.isBlock(s) && s.statements.some(leaves)) || (ts.isIfStatement(s) && leaves(s.thenStatement) && leaves(s.elseStatement)));
 
   // ---- writing Lean ----
-  let fresh = 0; const defs: string[] = [], made = new Map<ts.Symbol, Fn>(), pures = new Map<ts.Symbol, { name: string; params: Param[]; ret: string }>(), consts = new Map<string, Term>(), busy = new Set<ts.Symbol>();
-  type Env = { vars: Map<ts.Symbol, Term>; tainted: Set<ts.Symbol>; ret: string; at: ts.Node };
+  let fresh = 0; const defs: string[] = [], made = new Map<ts.Symbol, Fn>(), pures = new Map<ts.Symbol, Pure>(), consts = new Map<string, Term>(), busy = new Set<ts.Symbol>();
+  type Pure = { name: string; params: Param[]; ret: string; tests: boolean };
+  // `real`: the numbers that can't be NaN here. `gives.nan`: this function could give back NaN.
+  type Env = { vars: Map<ts.Symbol, Term>; tainted: Set<ts.Symbol>; real: Set<string>; gives: { nan: boolean }; ret: string; at: ts.Node };
+  const newEnv = (ret: string, at: ts.Node): Env => ({ vars: new Map(), tainted: new Set(), real: new Set(), gives: { nan: false }, ret, at });
   // the last ones are what `show` writes, with the names of `Core.lean`
   const RESERVED = new Set([...WORDS, 'all', 'o', 'P', 'Val', 'Err', 'Paid', 'Options', 'request', 'Prog', 'Res', 'Flow', 'bind', 'catch_', 'tick', 'join', 'awaitAny', 'anyOf', 'run', 'forkN', 'seq', 'orElse', 'times', 'loop', ...(ready ? ['now', 'later', ...Object.keys(ready.calls)] : [])]);
   const ownFiles = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f)), leanName = (n: string) => (RESERVED.has(n) || /[^A-Za-z0-9_.]/.test(n) ? n.replace(/[^A-Za-z0-9_.]/g, '_') + '_' : n), above = new Set(topNames(ownFiles).map(leanName));
   const nameFor = (text: string, env: Env): string => { const t = config.reserved?.includes(text) ? text + '_' : leanName(text), used = new Set([...env.vars.values()].map((v) => v.s)); let r = t; for (let i = 2; used.has(r) || above.has(r); i++) r = `${t}${i}`; return r; };
-  const temp = () => `v${small(++fresh)}`, T = (s: string, ty: string, vars: string[] = []): Term => ({ s, ty, vars });
+  const temp = () => `v${small(++fresh)}`, temps = new Map<string, string>(), T = (s: string, ty: string, vars: string[] = []): Term => { if (vars.length === 1 && vars[0] === s && /^v[₀-₉]+$/.test(s)) temps.set(s, ty); return { s, ty, vars }; };
   const other = (n: ts.Node, ty: string): IR => ({ k: 'other', ty, throws: canThrow(n), waits: waits(n), note: '' });
   // what the Lean text doesn't use is still worked out: it can throw, or wait
   const FAILS: Bind = { x: '_', p: { k: 'other', ty: 'Unit', throws: true, waits: false, note: '' } }; // or not
   const aside = (n: ts.Node): Bind[] => (!ts.isFunctionLike(n) && (canThrow(n) || waits(n)) ? [{ x: '_', p: other(n, 'Unit') }] : []);
   const bindAll = (b: Bind[], rest: IR): IR => b.reduceRight<IR>((r, x) => ('p' in x ? { k: 'bind', x: x.x, p: x.p, rest: r } : { k: 'let', x: x.x, t: x.t, rest: r }), rest);
-  const copy = (env: Env): Env => ({ ...env, vars: new Map(env.vars), tainted: new Set(env.tainted) });
+  const copy = (env: Env, real: string[] = []): Env => ({ ...env, vars: new Map(env.vars), tainted: new Set(env.tainted), real: new Set([...env.real, ...real]) });
+
+  // ---- NaN ----
+  // A number in Lean is never NaN, and a `number` can be. So with a ready-made claim, one that comes from somewhere else could be NaN until the
+  // code has looked. Until then it can't be told to a call that matters, and a test on it can also go the way that it goes for NaN. `===`, `<` and
+  // so on are false for NaN whatever stands on the other side, and `!==` is true. With a page of your own about the calls, that page has to say it.
+  const numeric = (ty: string) => ty === 'Rat' || ty === 'Option Rat';
+  const couldBeNaN = (t: Term, env: Env): boolean => !!ready && numeric(t.ty) && t.vars.some((x) => x !== 'o' && !env.real.has(x) && numeric([...env.vars.values()].find((v) => v.s === x)?.ty ?? temps.get(x) ?? 'Rat'));
+  const NAN = 'this number could be NaN, and the claim says nothing about NaN: look before, for example with `if (!(n > 0)) return`, and keep it in a `const`';
+  // the names in `e` that can't be NaN if `e` isn't
+  function namesIn(node: ts.Node, env: Env): string[] {
+    const e = strip(node), K = ts.SyntaxKind;
+    if (ts.isIdentifier(e)) { const s = symbolOf(e), v = constant(s) ? env.vars.get(s) : undefined; return v && numeric(v.ty) ? v.vars : []; }
+    if (ts.isPrefixUnaryExpression(e) && e.operator === K.MinusToken) return namesIn(e.operand, env);
+    if (ts.isBinaryExpression(e) && [K.PlusToken, K.MinusToken, K.AsteriskToken].includes(e.operatorToken.kind)) return [...namesIn(e.left, env), ...namesIn(e.right, env)];
+    return ts.isBinaryExpression(e) && e.operatorToken.kind === K.QuestionQuestionToken ? namesIn(e.left, env) : [];
+  }
+  // whether something in it could be NaN and has a name, so that a test on it says something about it
+  const asksNaN = (n: ts.Node, env: Env) => !!ready && own(n, (x) => { const v = ts.isIdentifier(x) ? env.vars.get(symbolOf(x)!) : undefined; return !!v && couldBeNaN(v, env); });
+  const fromLibrary = (n: ts.Node) => { const d = symbolOf(n)?.declarations; return !!d?.length && d.every((x) => program.isSourceFileDefaultLibrary(x.getSourceFile())); };
+  // Whether a number that isn't followed can't be NaN: `list.length`, `Date.now()`, `Number(text) || 0`
+  function isReal(node: ts.Node, env: Env): boolean {
+    const e = strip(node), K = ts.SyntaxKind, all = (...l: ts.Node[]) => l.every((x) => isReal(x, env)); if (!only(e, ts.TypeFlags.NumberLike)) return false;
+    try { return !couldBeNaN(exact(e, env), env); } catch (x) { if (!(x instanceof Inexact)) throw x; }
+    if (ts.isPropertyAccessExpression(e)) return ['length', 'size'].includes(e.name.text) && fromLibrary(e.name);
+    if (ts.isPrefixUnaryExpression(e)) return e.operator === K.TildeToken || ((e.operator === K.MinusToken || e.operator === K.PlusToken) && all(e.operand));
+    if (ts.isConditionalExpression(e)) return all(e.whenTrue, e.whenFalse);
+    if (ts.isCallExpression(e)) { const p = e.expression.getText(); return ts.isPropertyAccessExpression(e.expression) && fromLibrary(e.expression.expression) && (p === 'Date.now' || (/^Math\.(floor|ceil|round|trunc|abs|sign|min|max)$/.test(p) && all(...e.arguments))); }
+    if (!ts.isBinaryExpression(e)) return false;
+    switch (e.operatorToken.kind) {
+      case K.PlusToken: case K.MinusToken: case K.AsteriskToken: case K.QuestionQuestionToken: return all(e.left, e.right);
+      case K.SlashToken: case K.PercentToken: return all(e.left) && ts.isNumericLiteral(strip(e.right)) && Number((strip(e.right) as ts.NumericLiteral).text) !== 0;
+      case K.BarBarToken: return all(e.right); // NaN counts as false
+      case K.AmpersandToken: case K.BarToken: case K.CaretToken: case K.LessThanLessThanToken: case K.GreaterThanGreaterThanToken: case K.GreaterThanGreaterThanGreaterThanToken: return true;
+      default: return false;
+    }
+  }
+  const not = (t: Term): Term => ({ ...T(`(¬ ${t.s})`, 'Prop', t.vars), yes: t.no, no: t.yes });
+  const either = (or: boolean, a: Term, b: Term, t: Term): Term => {
+    const all = (x: string[] = [], y: string[] = []) => [...x, ...y], both = (x: string[] = [], y: string[] = []) => x.filter((n) => y.includes(n));
+    return { ...t, yes: (or ? both : all)(a.yes, b.yes), no: (or ? all : both)(a.no, b.no) };
+  };
+  // A test on a number that could be NaN. For NaN it is `whenNaN`, whatever else there is, so if it isn't, these names are no NaN.
+  const maybe = (b: Bind[], t: Term, whenNaN: boolean, names: string[]): { b: Bind[]; t: Term } => { const x = temp(); return { b: [...b, { x, p: { k: 'other', ty: 'Bool', throws: false, waits: false, note: '' } }], t: { ...T(`(${t.s} ${whenNaN ? '∨' : '∧'} ${x} = true)`, 'Prop', [...t.vars, x]), [whenNaN ? 'no' : 'yes']: names } }; };
+  // `Number.isFinite(n)` and so on: what they say about NaN. The answer itself isn't followed.
+  function asksNumber(e: ts.Node, env: Env): { b: Bind[]; t: Term } | undefined {
+    if (!ready || !ts.isCallExpression(e) || e.arguments.length !== 1) return undefined;
+    const m = /^(?:Number\.)?(?:(isNaN)|isFinite)$|^Number\.is(?:Safe)?Integer$/.exec(e.expression.getText()), f = e.expression; if (!m || !fromLibrary(ts.isPropertyAccessExpression(f) ? f.expression : f)) return undefined;
+    const x = temp(), a = e.arguments[0]; return { b: [...aside(a), { x, p: { k: 'other', ty: 'Bool', throws: false, waits: false, note: '' } }], t: { ...T(`(${x} = true)`, 'Prop', [x]), [m[1] ? 'no' : 'yes']: namesIn(a, env) } };
+  }
 
   const LOGIC = new Set([ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.LessThanToken, ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken]);
   // An expression the tool understands completely. Throws Inexact when it doesn't.
@@ -303,18 +356,19 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const p = pathOf(e.expression); if (p === 'Math.ceil' && e.arguments.length === 1) { const a = exact(e.arguments[0], env); return a.ty === 'Rat' ? T(`((${a.s}).ceil : Rat)`, 'Rat', a.vars) : no(); }
       const f = pureFn(e.expression); if (!f || e.arguments.length > f.params.length) return no();
       const args = f.params.map((q) => { const a = e.arguments[q.index]; if (!a) return q.dflt ? T(q.dflt, q.ty) : no(); const t = exact(a, env, q.ty); return t.ty === q.ty ? t : no(); });
+      if (f.tests && args.some((a) => couldBeNaN(a, env))) throw new Unsure(e.getText());
       return wrap(T(`(${[f.name, ...args.map((a) => a.s)].join(' ')})`, f.ret, args.flatMap((a) => a.vars)), want);
     }
     return no();
   }
   const wrap = (t: Term, want?: string): Term => (want === 'Option Rat' && t.ty === 'Rat' ? T(`(some ${t.s})`, want, t.vars) : t);
-  const bool = (t: Term): Term => T(/^\(([^\s()]+) = true\)$/.exec(t.s)?.[1] ?? `(decide ${t.s})`, 'Bool', t.vars);
+  const bool = (t: Term): Term => ({ ...T(/^\(([^\s()]+) = true\)$/.exec(t.s)?.[1] ?? `(decide ${t.s})`, 'Bool', t.vars), yes: t.yes, no: t.no });
   // `node` is what stands in TypeScript. In something that can be missing, an empty text, 0 and `false` count as false too, and an object never does.
   const EMPTY: Record<string, string> = Object.assign(Object.create(null), { Rat: '0', String: '""', Bool: 'false' }), inOption = (ty: string) => (ty.startsWith('Option ') ? ty.slice(7) : undefined);
   const truthy = (t: Term, node: ts.Node): Term => {
     const part = inOption(t.ty), s = part && part in EMPTY ? `(${t.s}.getD ${EMPTY[part]} ≠ ${EMPTY[part]})` : part && only(node, ts.TypeFlags.Object | ts.TypeFlags.NonPrimitive | NOTHING) ? `(${t.s}.isSome = true)`
       : ({ Bool: `(${t.s} = true)`, String: `(${t.s} ≠ "")`, Rat: `(${t.s} ≠ 0)`, Val: `(${t.s}.truthy = true)` } as Record<string, string>)[t.ty];
-    if (!s) throw new Inexact(t.s); return T(s, 'Prop', t.vars);
+    if (!s) throw new Inexact(t.s); return { ...T(s, 'Prop', t.vars), yes: t.yes, no: t.no };
   };
   // A field of what a known call gives. If that can be missing, `x?.n` can be too. With `x.n` it is there, or the code throws, which stands before this.
   const fieldOf = (t: Term, name: string, ty: string, maybe: boolean): Term | undefined => (!inOption(t.ty) ? T(`${t.s}.${name}`, ty, t.vars) : !(ty in EMPTY) ? undefined
@@ -331,15 +385,15 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const isMissing = (t: Term, yes: boolean): Term | undefined => (inOption(t.ty) ? T(`(${t.s}.${yes ? 'isNone' : 'isSome'} = true)`, 'Prop', t.vars) : undefined);
   function exactTest(node: ts.Node, env: Env): Term {
     const e = strip(node);
-    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) { const t = exactTest(e.operand, env); return T(`(¬ ${t.s})`, 'Prop', t.vars); }
+    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) return not(exactTest(e.operand, env));
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind, K = ts.SyntaxKind;
-      if (op === K.BarBarToken || op === K.AmpersandAmpersandToken) { const a = exactTest(e.left, env), b = exactTest(e.right, env); return T(`(${a.s} ${op === K.BarBarToken ? '∨' : '∧'} ${b.s})`, 'Prop', [...a.vars, ...b.vars]); }
+      if (op === K.BarBarToken || op === K.AmpersandAmpersandToken) { const or = op === K.BarBarToken, a = exactTest(e.left, env), b = exactTest(e.right, copy(env, or ? a.no : a.yes)); return either(or, a, b, T(`(${a.s} ${or ? '∨' : '∧'} ${b.s})`, 'Prop', [...a.vars, ...b.vars])); }
       const cmp = ({ [K.LessThanToken]: '<', [K.LessThanEqualsToken]: '≤', [K.GreaterThanToken]: '>', [K.GreaterThanEqualsToken]: '≥', [K.EqualsEqualsEqualsToken]: '=', [K.ExclamationEqualsEqualsToken]: '≠' } as Record<number, string>)[op];
       const gone = missing(e), r = gone && isMissing(exact(gone.x, env), gone.yes); if (r) return r;
-      if (cmp) { const a = exact(e.left, env), b = exact(e.right, env), order = !['=', '≠'].includes(cmp); if (a.ty !== b.ty || !(order ? ['Rat'] : ['Rat', 'String', 'Bool']).includes(a.ty)) throw new Inexact(e.getText()); return T(`(${a.s} ${cmp} ${b.s})`, 'Prop', [...a.vars, ...b.vars]); }
+      if (cmp) { const a = exact(e.left, env), b = exact(e.right, env), order = !['=', '≠'].includes(cmp); if (a.ty !== b.ty || !(order ? ['Rat'] : ['Rat', 'String', 'Bool']).includes(a.ty)) throw new Inexact(e.getText()); if (couldBeNaN(a, env) || couldBeNaN(b, env)) throw new Unsure(e.getText()); return T(`(${a.s} ${cmp} ${b.s})`, 'Prop', [...a.vars, ...b.vars]); }
     }
-    return truthy(exact(e, env), e);
+    const t = exact(e, env); if (couldBeNaN(t, env)) throw new Unsure(e.getText()); return truthy(t, e);
   }
   // Each thing that is written out has a name of its own: two of them with the same name could be taken for each other.
   const written = new Map<string, ts.Node>(), claim = (name: string, n: ts.Node): string => { const had = written.get(name); if (had && had !== n) stop(`two things are called ${name}: here and at ${where(had)}`, n); written.set(name, n); return name; };
@@ -350,27 +404,27 @@ export function translate(configPath: string, readSource: (file: string) => stri
   };
   function moduleConst(text: string, init: ts.Expression): Term {
     const name = claim(leanName(text), init), had = consts.get(name); if (had) return had;
-    const t = exact(init, { vars: new Map(), tainted: new Set(), ret: '', at: init }), r = T(name, t.ty);
+    const t = exact(init, newEnv('', init)), r = T(name, t.ty);
     defs.push(`/-- ${where(init)} -/\ndef ${name} : ${t.ty} := ${t.s}`); consts.set(name, r); return r;
   }
   // a function that only works something out
-  function pureFn(callee: ts.Expression): { name: string; params: Param[]; ret: string } | undefined {
+  function pureFn(callee: ts.Expression): Pure | undefined {
     const c = strip(callee); let s = symbolOf(ts.isPropertyAccessExpression(c) ? c.name : c), f: ts.Node | undefined = s && fns.get(s), name = c.getText();
     if (!f && s && ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.expression)) { const d = s.declarations?.[0]; if (constant(symbolOf(c.expression)) && d && ts.isPropertyAssignment(d) && config.files.some((x) => source(x) === d.getSourceFile())) f = strip(d.initializer); }
     if (!s || !f || relevant.has(s) || !(ts.isFunctionDeclaration(f) || ts.isArrowFunction(f)) || !f.body) return undefined;
     const had = pures.get(s); if (had) return had;
     if (busy.has(s)) throw new Inexact('calls itself'); busy.add(s);
     try {
-      const env: Env = { vars: new Map(), tainted: new Set(), ret: '', at: f };
-      const params = f.parameters.map((p, index): Param => { if (!ts.isIdentifier(p.name) || p.dotDotDotToken) throw new Inexact('parameter'); const x = nameFor(p.name.text, env), ty = p.initializer ? 'Rat' : typeAt(p); env.vars.set(symbolOf(p.name)!, T(x, ty, [x])); return { x, ty, index, dflt: p.initializer && exact(p.initializer, env).s }; });
+      const env = newEnv('', f); // a call with something that could be NaN is only followed if there is no test in it
+      const params = f.parameters.map((p, index): Param => { if (!ts.isIdentifier(p.name) || p.dotDotDotToken) throw new Inexact('parameter'); const x = nameFor(p.name.text, env), ty = p.initializer ? 'Rat' : typeAt(p); env.real.add(x); env.vars.set(symbolOf(p.name)!, T(x, ty, [x])); return { x, ty, index, dflt: p.initializer && exact(p.initializer, env).s }; });
       let body: string, ret: string;
       if (ts.isBlock(f.body)) {
         const lines: string[] = [], last = f.body.statements.at(-1);
-        for (const st of f.body.statements.slice(0, -1)) { if (!ts.isVariableStatement(st)) throw new Inexact('statement'); for (const d of st.declarationList.declarations) { if (!ts.isIdentifier(d.name) || !d.initializer || !isConst(d)) throw new Inexact('declaration'); const t = exact(d.initializer, env), x = nameFor(d.name.text, env); env.vars.set(symbolOf(d.name)!, T(x, t.ty, [x])); lines.push(`let ${x} := ${t.s}`); } }
+        for (const st of f.body.statements.slice(0, -1)) { if (!ts.isVariableStatement(st)) throw new Inexact('statement'); for (const d of st.declarationList.declarations) { if (!ts.isIdentifier(d.name) || !d.initializer || !isConst(d)) throw new Inexact('declaration'); const t = exact(d.initializer, env), x = nameFor(d.name.text, env); env.real.add(x); env.vars.set(symbolOf(d.name)!, T(x, t.ty, [x])); lines.push(`let ${x} := ${t.s}`); } }
         if (!last || !ts.isReturnStatement(last) || !last.expression) throw new Inexact('no return');
         const t = exact(last.expression, env); lines.push(t.s); body = lines.join('\n  '); ret = t.ty;
       } else { const t = exact(f.body, env); body = t.s; ret = t.ty; }
-      const r = { name: claim(leanName(name), f), params, ret }; defs.push(`/-- ${where(f)} -/\ndef ${r.name} ${params.map((p) => `(${p.x} : ${p.ty})`).join(' ')} : ${ret} :=\n  ${body}`); pures.set(s, r); return r;
+      const r = { name: claim(leanName(name), f), params, ret, tests: own(f.body, (x) => ts.isConditionalExpression(x) || ts.isCallExpression(x) || (ts.isPrefixUnaryExpression(x) && x.operator === ts.SyntaxKind.ExclamationToken) || (ts.isBinaryExpression(x) && LOGIC.has(x.operatorToken.kind))) }; defs.push(`/-- ${where(f)} -/\ndef ${r.name} ${params.map((p) => `(${p.x} : ${p.ty})`).join(' ')} : ${ret} :=\n  ${body}`); pures.set(s, r); return r;
     } finally { busy.delete(s); }
   }
 
@@ -389,10 +443,10 @@ export function translate(configPath: string, readSource: (file: string) => stri
   function value(node: ts.Expression, env: Env, want?: string, asTest = false): { b: Bind[]; t: Term } {
     if (!matters(node)) {
       try { return { b: [], t: exact(node, env, want) }; } catch (x) { if (!(x instanceof Inexact)) throw x; }
-      const inner = strip(node); // a test that depends on something followed is taken apart, so the link isn't lost
-      if (!asTest && typeAt(node) === 'Bool' && (ts.isBinaryExpression(inner) || ts.isPrefixUnaryExpression(inner)) && followed(node, env)) { const t = test(node, env); return { b: t.b, t: bool(t.t) }; }
+      const inner = strip(node), asks = asksNaN(node, env); // a test that depends on something followed is taken apart, so the link isn't lost
+      if (!asTest && typeAt(node) === 'Bool' && (((ts.isBinaryExpression(inner) || ts.isPrefixUnaryExpression(inner)) && (followed(node, env) || asks)) || (asks && ts.isCallExpression(inner) && asksNumber(inner, env)))) { const t = test(node, env); return { b: t.b, t: bool(t.t) }; }
       const known = knownCall(node, env); if (known) return known;
-      const ty = want ?? typeAt(node), x = temp();
+      const ty = want ?? typeAt(node), x = temp(); if (ready && ty === 'Rat' && isReal(node, env)) env.real.add(x);
       return { b: [{ x, p: other(node, ty) }], t: T(x, ty, [x]) };
     }
     const e = node;
@@ -403,7 +457,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
     }
     if (ts.isCallExpression(e)) { const r = called(e, env, false); if (r) return r; }
     if (ts.isConditionalExpression(e)) {
-      const c = test(e.condition, env), a = value(e.whenTrue, env, want), b = value(e.whenFalse, env, want), x = temp(); if (a.t.ty !== b.t.ty) stop(`the two sides are different kinds of value (${a.t.ty} and ${b.t.ty})`, e);
+      const c = test(e.condition, env), A = copy(env, c.t.yes), B = copy(env, c.t.no), a = value(e.whenTrue, A, want), b = value(e.whenFalse, B, want), x = temp(); if (a.t.ty !== b.t.ty) stop(`the two sides are different kinds of value (${a.t.ty} and ${b.t.ty})`, e);
+      if (!couldBeNaN(a.t, A) && !couldBeNaN(b.t, B)) env.real.add(x);
       return { b: [...c.b, { x, p: { k: 'if', c: c.t, a: bindAll(a.b, { k: 'ret', t: a.t }), b: bindAll(b.b, { k: 'ret', t: b.t }) } }], t: T(x, a.t.ty, [x]) };
     }
     if (ts.isBinaryExpression(e)) {
@@ -423,21 +478,22 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const e = strip(node) as ts.Expression;
     if (!matters(e)) {
       try { return { b: [], t: exactTest(e, env) }; } catch (x) { if (!(x instanceof Inexact)) throw x; }
-      if (!followed(e, env)) { const x = temp(); return { b: [{ x, p: other(e, 'Bool') }], t: T(`(${x} = true)`, 'Prop', [x]) }; }
+      const asked = asksNumber(e, env); if (asked) return asked;
+      if (!followed(e, env) && !asksNaN(e, env)) { const x = temp(); return { b: [{ x, p: other(e, 'Bool') }], t: T(`(${x} = true)`, 'Prop', [x]) }; }
     }
-    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) { const t = test(e.operand, env); return { b: t.b, t: T(`(¬ ${t.t.s})`, 'Prop', t.t.vars) }; }
+    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) { const t = test(e.operand, env); return { b: t.b, t: not(t.t) }; }
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind, K = ts.SyntaxKind;
       if (op === K.BarBarToken || op === K.AmpersandAmpersandToken) {
-        const or = op === K.BarBarToken, a = test(e.left, env), b = test(e.right, env); if (!b.b.length) return { b: a.b, t: T(`(${a.t.s} ${or ? '∨' : '∧'} ${b.t.s})`, 'Prop', [...a.t.vars, ...b.t.vars]) };
+        const or = op === K.BarBarToken, a = test(e.left, env), b = test(e.right, copy(env, or ? a.t.no : a.t.yes)); if (!b.b.length) return { b: a.b, t: either(or, a.t, b.t, T(`(${a.t.s} ${or ? '∨' : '∧'} ${b.t.s})`, 'Prop', [...a.t.vars, ...b.t.vars])) };
         const x = temp(), right = bindAll(b.b, { k: 'ret', t: bool(b.t) }), left: IR = { k: 'ret', t: T(or ? 'true' : 'false', 'Bool') };
-        return { b: [...a.b, { x, p: { k: 'if', c: a.t, a: or ? left : right, b: or ? right : left } }], t: T(`(${x} = true)`, 'Prop', [x]) };
+        return { b: [...a.b, { x, p: { k: 'if', c: a.t, a: or ? left : right, b: or ? right : left } }], t: either(or, a.t, b.t, T(`(${x} = true)`, 'Prop', [x])) };
       }
       const cmp = ({ [K.LessThanToken]: '<', [K.LessThanEqualsToken]: '≤', [K.GreaterThanToken]: '>', [K.GreaterThanEqualsToken]: '≥', [K.EqualsEqualsEqualsToken]: '=', [K.ExclamationEqualsEqualsToken]: '≠' } as Record<number, string>)[op];
       const gone = missing(e), v = gone && value(gone.x, env), r = v && isMissing(v.t, gone.yes); if (r) return { b: v.b, t: r };
-      if (cmp) { const a = value(e.left, env), b = value(e.right, env); if (a.t.ty === b.t.ty && ['Rat', 'String', 'Bool'].includes(a.t.ty)) return { b: [...a.b, ...b.b], t: T(`(${a.t.s} ${cmp} ${b.t.s})`, 'Prop', [...a.t.vars, ...b.t.vars]) }; }
+      if (cmp) { const a = value(e.left, env), b = value(e.right, env); if (a.t.ty === b.t.ty && ['Rat', 'String', 'Bool'].includes(a.t.ty)) { const t = T(`(${a.t.s} ${cmp} ${b.t.s})`, 'Prop', [...a.t.vars, ...b.t.vars]), l = [...a.b, ...b.b]; return couldBeNaN(a.t, env) || couldBeNaN(b.t, env) ? maybe(l, t, cmp === '≠', [...namesIn(e.left, env), ...namesIn(e.right, env)]) : { b: l, t }; } }
     }
-    const v = value(e, env, undefined, true); try { return { b: v.b, t: truthy(v.t, e) }; } catch (x) { if (!(x instanceof Inexact)) throw x; if (matters(e)) return stop('this test is outside the subset', e); }
+    const v = value(e, env, undefined, true); try { const t = truthy(v.t, e); return couldBeNaN(v.t, env) ? maybe(v.b, t, false, namesIn(e, env)) : { b: v.b, t }; } catch (x) { if (!(x instanceof Inexact)) throw x; if (matters(e)) return stop('this test is outside the subset', e); }
     const x = temp(); return { b: [...v.b, { x, p: { k: 'other', ty: 'Bool', throws: false, waits: false, note: '' } }], t: T(`(${x} = true)`, 'Prop', [x]) };
   }
   // Promise.all(list.map(async (x) => ...))
@@ -446,7 +502,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const m = strip(e.arguments[0]); if (!ts.isCallExpression(m) || !ts.isPropertyAccessExpression(m.expression) || m.expression.name.text !== 'map' || m.arguments.length !== 1 || matters(m.expression)) return undefined;
     const f = strip(m.arguments[0]); if (!ts.isArrowFunction(f) || !f.modifiers?.some((x) => x.kind === ts.SyntaxKind.AsyncKeyword)) return undefined;
     const inner = copy(env), first: Bind[] = f.parameters.map((p) => { if (!ts.isIdentifier(p.name)) return stop('parameters of a fanned-out function have to be plain names', p); const x = nameFor(p.name.text, inner); inner.vars.set(symbolOf(p.name)!, T(x, typeAt(p), [x])); return { x, p: { k: 'other', ty: typeAt(p), throws: false, waits: false, note: '' } }; });
-    inner.ret = 'Val'; return [{ x: '_', p: other(m.expression, 'Unit') }, { x: '_', p: { k: 'fork', child: bindAll(first, functionBody(f, inner)) } }];
+    inner.ret = 'Val'; inner.gives = { nan: false }; return [{ x: '_', p: other(m.expression, 'Unit') }, { x: '_', p: { k: 'fork', child: bindAll(first, functionBody(f, inner)) } }];
   }
   // Whether this could be a promise. When its type says nothing, it could.
   const maybePromise = (n: ts.Node): boolean => { const t = checker.getTypeAtLocation(n); return (t.isUnion() ? t.types : [t]).some((x) => !!(x.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) || !!checker.getPropertyOfType(checker.getApparentType(x), 'then')); };
@@ -469,7 +525,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
         const types = args.map((a) => a.ty), list = (l: string[]) => l.map((x) => WORD[x] ?? 'something else').join(' and ') || 'nothing', ty = typeAt(e);
         if (types.join() !== c.takes.join()) stop(`\`${config.effects[p]}\` has to be told ${list(c.takes)}, and this tells it ${list(types)}: "effectArgs" can say which arguments count, such as {"${p}": [1]}`, e);
         if (c.gives !== 'Unit' && ty !== c.gives) stop(`\`${config.effects[p]}\` answers with ${WORD[c.gives]}, and this doesn't`, e);
-        const r = done(first, `${promise ? 'later' : 'now'} (${[config.effects[p], ...args.map((a) => a.s)].join(' ')})`, c.gives, args.flatMap((a) => a.vars), awaited && !promise); if (ty === c.gives) return r;
+        told.forEach((t, i) => { if (t && couldBeNaN(t, env)) stop(NAN, e.arguments[i]); });
+        const r = done(first, `${promise ? 'later' : 'now'} (${[config.effects[p], ...args.map((a) => a.s)].join(' ')})`, c.gives, args.flatMap((a) => a.vars), awaited && !promise); if (c.gives === 'Rat') env.real.add(r.t.s); if (ty === c.gives) return r;
         const x = temp(); return { b: [...r.b, { x, p: { k: 'other', ty, throws: false, waits: false, note: '' } }], t: T(x, ty, [x]) }; // an answer that the claim doesn't know
       }
       return done(first, [config.effects[p], ...args.map((a) => a.s)].join(' '), SIMPLE_TYPES.has(typeAt(e)) ? typeAt(e) : 'Unit', args.flatMap((a) => a.vars), awaited && !promise); // what is waited for in it, the Lean side says
@@ -484,13 +541,13 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (p in config.runsOnce) { now(true); const f = e.arguments[0] && strip(e.arguments[0]); if (e.arguments.length !== 1 || !f || !ts.isArrowFunction(f)) return stop(`\`${p}\` takes one function here`, e); const j = thunk(f, env); return done([], `${config.runsOnce[p]} ${j.s}`, j.ty, j.vars, awaited); }
     if (s && env.vars.get(s)?.ty.startsWith('P ')) { now(true); return done(e.arguments.flatMap(aside), env.vars.get(s)!.s, env.vars.get(s)!.ty.slice(2), env.vars.get(s)!.vars, awaited); }
     if (s && relevant.has(s) && ts.isIdentifier(callee)) {
-      seen.add(callee); const f = makeFn(s); now(f.async || maybePromise(e)); const vars: string[] = [], first: Bind[] = [], got = new Map<Param, string>();
-      const anything = (ty: string): string => { const x = temp(); first.push({ x, p: { k: 'other', ty, throws: false, waits: false, note: '' } }); vars.push(x); return x; };
+      seen.add(callee); const f = makeFn(s, (index, field) => { const a = e.arguments[index], lit = a && strip(a), prop = field && lit && ts.isObjectLiteralExpression(lit) ? lit.properties.find((x) => x.name?.getText() === field) : undefined, of = !field ? a : prop && (ts.isPropertyAssignment(prop) ? prop.initializer : ts.isShorthandPropertyAssignment(prop) ? prop.name : undefined); return !a || (!!of && !matters(of) && isReal(of, env)); }); now(f.async || maybePromise(e)); const vars: string[] = [], first: Bind[] = [], got = new Map<Param, string>();
+      const anything = (ty: string, real = false): string => { if (real) stop(NAN, e); const x = temp(); first.push({ x, p: { k: 'other', ty, throws: false, waits: false, note: '' } }); vars.push(x); return x; };
       const give = (q: Param, a: ts.Expression): string => {
         if (q.ty.startsWith('P ')) { const g = strip(a); if (!ts.isArrowFunction(g)) return stop('this has to be written as `() => ...` where it is passed', a); const j = thunk(g, env); vars.push(...j.vars); return j.s; }
         if (matters(a)) stop('an argument touches guarded state', a);
         const v = value(a, env, q.ty); first.push(...v.b); if (v.t.ty !== q.ty && q.ty === 'Val') return anything('Val');
-        vars.push(...v.t.vars); if (v.t.ty !== q.ty) stop(`expected ${q.ty}, got ${v.t.ty}`, a); return v.t.s;
+        vars.push(...v.t.vars); if (v.t.ty !== q.ty) stop(`expected ${q.ty}, got ${v.t.ty}`, a); if (q.real && couldBeNaN(v.t, env)) stop(NAN, a); return v.t.s;
       };
       // The arguments, and the parts of an object, in the order in which they stand: also those that the function doesn't use can wait or fail.
       e.arguments.forEach((a, i) => {
@@ -503,14 +560,14 @@ export function translate(configPath: string, readSource: (file: string) => stri
         }
       });
       f.node.parameters.forEach((p, i) => { const a = e.arguments[i]; if (a && apartThrows(p.name, a)) first.push(FAILS); }); // only after all of them, the function takes them apart
-      const args = f.params.map((q) => got.get(q) ?? (e.arguments[q.index] ? anything(q.ty) : q.dflt ?? (q.ty === 'Val' ? 'Val.undefined' : q.ty.startsWith('Option') ? 'none' : stop('an argument is missing', e))));
-      return done(first, [f.name, 'o', ...args].join(' '), f.ret, vars, awaited);
+      const args = f.params.map((q) => got.get(q) ?? (e.arguments[q.index] ? anything(q.ty, q.real) : q.dflt ?? (q.ty === 'Val' ? 'Val.undefined' : q.ty.startsWith('Option') ? 'none' : stop('an argument is missing', e))));
+      const r = done(first, [f.name, 'o', ...args].join(' '), f.ret, vars, awaited); if (!f.nan) env.real.add(r.t.s); return r;
     }
     return undefined;
   }
   function thunk(f: ts.ArrowFunction, env: Env): Term {
     if (f.parameters.length) stop('a function passed here takes no parameters', f);
-    const inner = copy(env); inner.ret = promiseMaker(f) ?? stop('a function passed here has to give back a promise', f); const ir = functionBody(f, inner), vars = [...free(ir)];
+    const inner = copy(env); inner.gives = { nan: false }; inner.ret = promiseMaker(f) ?? stop('a function passed here has to give back a promise', f); const ir = functionBody(f, inner), vars = [...free(ir)];
     const body = show(tidy(ir), 4); return T(body.includes('\n') ? `(do\n        ${body})` : `(${body})`, inner.ret, vars);
   }
   const free = (ir: IR): Set<string> => { const r = new Set<string>(), add = (l: string[]) => l.forEach((x) => r.add(x)), go = (i: IR): void => { switch (i.k) { case 'ret': case 'throw': add(i.t.vars); break; case 'call': add(i.vars); break; case 'bind': go(i.p); go(i.rest); break; case 'let': add(i.t.vars); go(i.rest); break; case 'if': add(i.c.vars); go(i.a); go(i.b); break; case 'catch': go(i.p); go(i.h); break; case 'then': go(i.p); go(i.rest); break; case 'loop': go(i.p); break; case 'fork': go(i.child); } }; go(ir); return r; };
@@ -529,14 +586,14 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (inTry(e) && !ts.isAwaitExpression(strip(e)) && !(ts.isConditionalExpression(strip(e)) && matters(e)) && maybePromise(e)) stop('without `await`, the `catch` here never sees what goes wrong in this promise: write `return await`', e);
     // An answer of another kind than the function's, such as a text from a request handler: it is given back, and which one it is isn't followed.
     const answer = (b: Bind[]): IR => { const x = temp(); return bindAll([...b, { x, p: { k: 'other', ty: 'Val', throws: false, waits: false, note: '' } }], give(T(x, 'Val', [x]), mode)); };
-    const known = matters(e) ? undefined : knownCall(e, env, true); if (known && known.t.ty === env.ret) return bindAll(known.b, give(known.t, mode)); if (known && env.ret === 'Val') return answer(known.b);
-    if (!matters(e)) { try { if (maybePromise(e)) throw new Inexact('a promise'); const t = exact(e, env, env.ret); return env.ret === 'Val' && t.ty !== 'Val' ? answer([]) : give(t, mode); } catch (x) { if (!(x instanceof Inexact)) throw x; } return { k: 'other', ty: mode === 'flow' ? `(Flow ${env.ret})` : env.ret, throws: canThrow(e), waits: waits(e) || maybePromise(e), note: 'done' }; }
+    const known = matters(e) ? undefined : knownCall(e, env, true); if (known && couldBeNaN(known.t, env)) env.gives.nan = true; if (known && known.t.ty === env.ret) return bindAll(known.b, give(known.t, mode)); if (known && env.ret === 'Val') return answer(known.b);
+    if (!matters(e)) { try { if (maybePromise(e)) throw new Inexact('a promise'); const t = exact(e, env, env.ret); if (couldBeNaN(t, env)) env.gives.nan = true; return env.ret === 'Val' && t.ty !== 'Val' ? answer([]) : give(t, mode); } catch (x) { if (!(x instanceof Inexact)) throw x; } if (ready && !isReal(e, env)) env.gives.nan = true; return { k: 'other', ty: mode === 'flow' ? `(Flow ${env.ret})` : env.ret, throws: canThrow(e), waits: waits(e) || maybePromise(e), note: 'done' }; }
     const c = strip(e) as ts.Expression; // `return f(...)` and `return cond ? f(...) : g(...)` in an async function also wait for it
-    if (ts.isConditionalExpression(c)) { const t = test(c.condition, env); return bindAll(t.b, { k: 'if', c: t.t, a: returned(c.whenTrue, copy(env), mode, at), b: returned(c.whenFalse, copy(env), mode, at) }); }
+    if (ts.isConditionalExpression(c)) { const t = test(c.condition, env); return bindAll(t.b, { k: 'if', c: t.t, a: returned(c.whenTrue, copy(env, t.t.yes), mode, at), b: returned(c.whenFalse, copy(env, t.t.no), mode, at) }); }
     const v = ts.isCallExpression(c) && promised(c) ? called(c, env, true) ?? stop('this call is outside the subset', c) : value(c, env, env.ret);
     if (v.t.ty !== env.ret && env.ret === 'Val') return answer(v.b);
     if (v.t.ty !== env.ret) stop(`this gives back ${v.t.ty}, and the function ${env.ret}`, e);
-    return bindAll(v.b, give(v.t, mode));
+    if (couldBeNaN(v.t, env)) env.gives.nan = true; return bindAll(v.b, give(v.t, mode));
   }
   function block(list: ts.Statement[], env: Env, mode: Mode): IR {
     const [s, ...rest] = list, after = () => block(rest, env, mode);
@@ -553,9 +610,9 @@ export function translate(configPath: string, readSource: (file: string) => stri
         if (ts.isIdentifier(d.name)) {
           const pth = pathOf(init); if (pth && isGuardedPath(pth) && !ts.isCallExpression(strip(init))) { if (pth in config.paid && !isLet) continue; stop('guarded state can\'t be given another name', d); }
           const v = value(init, env); binds.push(...v.b); if (isLet) continue;
-          const x = nameFor(d.name.text, env), last = binds.at(-1); // reuse the name the code uses
+          const real = !couldBeNaN(v.t, env), x = nameFor(d.name.text, env), last = binds.at(-1); // reuse the name the code uses
           if (last && last.x === v.t.s && v.b.length) { last.x = x; } else binds.push({ x, t: v.t });
-          env.vars.set(sym!, T(x, v.t.ty, [x])); if (taint) env.tainted.add(sym!);
+          env.vars.set(sym!, { ...T(x, v.t.ty, [x]), yes: v.t.yes, no: v.t.no }); if (real) env.real.add(x); if (taint) env.tainted.add(sym!);
         } else {
           const v = value(init, env), record = Object.values(config.known).find((k) => k.type === v.t.ty); binds.push(...v.b); if (apartThrows(d.name, init)) binds.push(FAILS);
           const each = (p: ts.BindingName) => { if (ts.isIdentifier(p)) return; for (const el of p.elements) { if (ts.isOmittedExpression(el)) continue; if (!ts.isIdentifier(el.name)) { each(el.name); continue; }
@@ -569,11 +626,11 @@ export function translate(configPath: string, readSource: (file: string) => stri
       }
       return bindAll(binds, after());
     }
-    if (!matters(s) && !(ts.isIfStatement(s) && (returns(s) || own(s, ts.isThrowStatement)) && (tainted(s.expression) || understood(s.expression, env))) && !ts.isReturnStatement(s) && !ts.isThrowStatement(s) && !jumps(s)) {
+    if (!matters(s) && !(ts.isIfStatement(s) && (returns(s) || own(s, ts.isThrowStatement)) && (tainted(s.expression) || understood(s.expression, env) || asksNaN(s.expression, env))) && !ts.isReturnStatement(s) && !ts.isThrowStatement(s) && !jumps(s)) {
       const throws = canThrow(s), w = waits(s);
       if (!returns(s)) return !throws && !w ? after() : { k: 'then', how: 'bind', p: { k: 'other', ty: 'Unit', throws, waits: w, note: '' }, rest: after() };
       if (mode === 'unit') stop('a return here is outside the subset', s);
-      return { k: 'then', how: mode === 'flow' ? 'seq' : 'orElse', p: { k: 'other', ty: `(Flow ${env.ret})`, throws, waits: w, note: '' }, rest: after() };
+      env.gives.nan = true; return { k: 'then', how: mode === 'flow' ? 'seq' : 'orElse', p: { k: 'other', ty: `(Flow ${env.ret})`, throws, waits: w, note: '' }, rest: after() };
     }
     // Both end this round. That no other follows a `break` isn't said: any number of rounds can follow, so also none.
     if (ts.isBreakOrContinueStatement(s)) return s.label ? stop('a label is outside the subset', s) : { k: 'end', s: '.next' };
@@ -586,11 +643,11 @@ export function translate(configPath: string, readSource: (file: string) => stri
     }
     if (ts.isIfStatement(s)) {
       const c = test(s.expression, env), A = [s.thenStatement], B = s.elseStatement ? [s.elseStatement] : [];
-      if (!rest.length) return bindAll(c.b, { k: 'if', c: c.t, a: block(A, copy(env), mode), b: block(B, copy(env), mode) });
-      if (leaves(s.thenStatement)) return bindAll(c.b, { k: 'if', c: c.t, a: block(A, copy(env), mode), b: block([...B, ...rest], copy(env), mode) });
-      if (jumps(s)) return bindAll(c.b, { k: 'if', c: c.t, a: block([...A, ...rest], copy(env), mode), b: block([...B, ...rest], copy(env), mode) }); // what comes after is written twice
+      if (!rest.length) return bindAll(c.b, { k: 'if', c: c.t, a: block(A, copy(env, c.t.yes), mode), b: block(B, copy(env, c.t.no), mode) });
+      if (leaves(s.thenStatement)) return bindAll(c.b, { k: 'if', c: c.t, a: block(A, copy(env, c.t.yes), mode), b: block([...B, ...rest], copy(env, c.t.no), mode) });
+      if (jumps(s)) return bindAll(c.b, { k: 'if', c: c.t, a: block([...A, ...rest], copy(env, c.t.yes), mode), b: block([...B, ...rest], copy(env, c.t.no), mode) }); // what comes after is written twice
       const m: Mode = returns(s) ? 'flow' : 'unit'; if (m === 'flow' && mode === 'unit') stop('a return here is outside the subset', s);
-      return bindAll(c.b, { k: 'then', how: m === 'unit' ? 'bind' : mode === 'flow' ? 'seq' : 'orElse', p: { k: 'if', c: c.t, a: block(A, copy(env), m), b: block(B, copy(env), m) }, rest: after() });
+      return bindAll(c.b, { k: 'then', how: m === 'unit' ? 'bind' : mode === 'flow' ? 'seq' : 'orElse', p: { k: 'if', c: c.t, a: block(A, copy(env, c.t.yes), m), b: block(B, copy(env, c.t.no), m) }, rest: after() });
     }
     if (ts.isTryStatement(s)) {
       if (s.finallyBlock) stop('`finally` around guarded state is outside the subset', s); if (rest.length && jumps(s)) stop('`break` or `continue` in a `try` that something follows is outside the subset', s);
@@ -603,7 +660,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       if (returns(s) && mode === 'unit') stop('a return here is outside the subset', s);
       const [first, p] = round(s, env), test = ts.isForStatement(s) ? s.condition : s.expression, endless = !test || test.kind === ts.SyntaxKind.TrueKeyword;
       // An endless loop never gets to its end, and a function may stop with one without giving anything back.
-      const never = !rest.length && mode === 'tail' && !['Unit', 'Val'].includes(env.ret) && endless && !jumps(s.statement, ts.isBreakStatement as typeof ts.isBreakOrContinueStatement);
+      const never = !rest.length && mode === 'tail' && !['Unit', 'Val'].includes(env.ret) && endless && !jumps(s.statement, ts.isBreakStatement as typeof ts.isBreakOrContinueStatement); if (never) env.gives.nan = true;
       return bindAll(first, { k: 'then', how: !returns(s) ? 'bind' : mode === 'flow' ? 'seq' : 'orElse', p: { k: 'loop', ty: returns(s) ? env.ret : 'Unit', p }, rest: never ? { k: 'other', ty: env.ret, throws: false, waits: false, note: '' } : after() });
     }
     return stop(`${ts.SyntaxKind[s.kind]} around guarded state is outside the subset`, s);
@@ -613,7 +670,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   function round(s: ts.ForStatement | ts.WhileStatement | ts.DoStatement | ts.ForOfStatement, outer: Env): [Bind[], IR] {
     const apart = (n: ts.Node | undefined): Bind[] => (!n ? [] : matters(n) ? stop('this part of a loop touches guarded state, which is outside the subset', n) : aside(n)), env = copy(outer), body = () => block([s.statement], env, 'flow'), end: IR = { k: 'end', s: '.next' };
     if (ts.isForStatement(s) || ts.isWhileStatement(s)) {
-      const cond = ts.isForStatement(s) ? s.condition : s.expression, c = cond?.kind === ts.SyntaxKind.TrueKeyword ? undefined : cond, between = ts.isForStatement(s) ? apart(s.incrementor) : [], t = c && test(c, env);
+      const cond = ts.isForStatement(s) ? s.condition : s.expression, c = cond?.kind === ts.SyntaxKind.TrueKeyword ? undefined : cond, between = ts.isForStatement(s) ? apart(s.incrementor) : [], t = c && test(c, env); for (const x of t?.t.yes ?? []) env.real.add(x);
       return [ts.isForStatement(s) ? apart(s.initializer) : [], bindAll(between, t ? bindAll(t.b, { k: 'if', c: t.t, a: body(), b: end }) : body())];
     }
     if (ts.isDoStatement(s)) { const x = temp(); return [[], bindAll([...apart(s.expression), { x, p: { k: 'other', ty: 'Bool', throws: false, waits: false, note: '' } }], { k: 'if', c: T(`(${x} = true)`, 'Prop', [x]), a: body(), b: end })]; }
@@ -659,18 +716,19 @@ export function translate(configPath: string, readSource: (file: string) => stri
       case 'fork': return `(Prog.anyOf Nat).bind (Prog.forkN ((${one(i.child, d + 2)}).bind fun _ => .ret ()))`;
     }
   }
-  function makeFn(s: ts.Symbol): Fn {
+  // `isRealAt`: whether the first call gives a number there that can't be NaN. Then every other call has to do so too.
+  function makeFn(s: ts.Symbol, isRealAt: (index: number, field?: string) => boolean): Fn {
     const had = made.get(s); if (had) return had; if (busy.has(s)) stop(`${s.name} calls itself, which is outside the subset`, fns.get(s)); busy.add(s);
-    const f = fns.get(s)!, env: Env = { vars: new Map(), tainted: new Set(), ret: typeName(checker.getSignatureFromDeclaration(f)!.getReturnType()), at: f }, params: Param[] = [];
+    const f = fns.get(s)!, env = newEnv(typeName(checker.getSignatureFromDeclaration(f)!.getReturnType()), f), params: Param[] = [];
     f.parameters.forEach((p, index) => {
       if (p.dotDotDotToken) stop('rest parameters are outside the subset', p);
-      if (ts.isIdentifier(p.name)) { const job = promiseMaker(p), ty = job ? `P ${job}` : typeAt(p), x = nameFor(p.name.text, env); env.vars.set(symbolOf(p.name)!, T(x, ty, [x])); if (job) relevant.add(symbolOf(p.name)!); if (described.has(checker.getTypeAtLocation(p))) env.tainted.add(symbolOf(p.name)!);
-        let dflt: string | undefined; if (p.initializer) try { dflt = exact(p.initializer, env).s; } catch (x) { if (!(x instanceof Inexact)) throw x; stop('this default is outside the subset', p.initializer); } params.push({ x, ty, index, dflt }); }
-      else if (ts.isObjectBindingPattern(p.name)) for (const el of p.name.elements) { if (!ts.isIdentifier(el.name) || el.initializer || el.dotDotDotToken) stop('this parameter is outside the subset', el); const x = nameFor((el.name as ts.Identifier).text, env), ty = typeAt(el.name); env.vars.set(symbolOf(el.name)!, T(x, ty, [x])); params.push({ x, ty, index, field: (el.propertyName ?? el.name).getText() }); }
+      if (ts.isIdentifier(p.name)) { const job = promiseMaker(p), ty = job ? `P ${job}` : typeAt(p), x = nameFor(p.name.text, env); env.vars.set(symbolOf(p.name)!, T(x, ty, [x])); const real = !!ready && numeric(ty) && isRealAt(index); if (real) env.real.add(x); if (job) relevant.add(symbolOf(p.name)!); if (described.has(checker.getTypeAtLocation(p))) env.tainted.add(symbolOf(p.name)!);
+        let dflt: string | undefined; if (p.initializer) try { dflt = exact(p.initializer, env).s; } catch (x) { if (!(x instanceof Inexact)) throw x; stop('this default is outside the subset', p.initializer); } params.push({ x, ty, index, dflt, real }); }
+      else if (ts.isObjectBindingPattern(p.name)) for (const el of p.name.elements) { if (!ts.isIdentifier(el.name) || el.initializer || el.dotDotDotToken) stop('this parameter is outside the subset', el); const x = nameFor((el.name as ts.Identifier).text, env), ty = typeAt(el.name); env.vars.set(symbolOf(el.name)!, T(x, ty, [x])); const field = (el.propertyName ?? el.name).getText(), real = !!ready && numeric(ty) && isRealAt(index, field); if (real) env.real.add(x); params.push({ x, ty, index, field, real }); }
       else stop('this parameter is outside the subset', p);
     });
     const ir = tidy(functionBody(f, env)), used = free(ir), kept = params.filter((p) => used.has(p.x)), isAsync = !!checker.getPromisedTypeOfPromise(checker.getSignatureFromDeclaration(f)!.getReturnType());
-    const r: Fn = { name: claim(leanName(s.name), f), node: f, params: kept, ret: env.ret, async: isAsync };
+    const r: Fn = { name: claim(leanName(s.name), f), node: f, params: kept, ret: env.ret, async: isAsync, nan: env.gives.nan };
     defs.push(`/-- ${where(f)} -/\ndef ${r.name} (o : Options)${kept.map((p) => ` (${p.x} : ${p.ty})`).join('')} : P ${env.ret} := do\n  ${show(ir, 1)}`); busy.delete(s); made.set(s, r); return r;
   }
 
@@ -678,7 +736,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // params that are jobs count as something that matters, so find them first
   for (const s of [...relevant]) fns.get(s)!.parameters.forEach((p) => { if (ts.isIdentifier(p.name) && promiseMaker(p)) relevant.add(symbolOf(p.name)!); });
   const answer = entryFn.body!.statements.find(ts.isReturnStatement)?.expression, handler = answer && strip(answer); if (!handler || !ts.isArrowFunction(handler)) return stop('the entry has to end with `return (…) => …`', entryFn);
-  const env: Env = { vars: new Map(), tainted: new Set(), ret: 'Val', at: handler };
+  const env = newEnv('Val', handler);
   // Its own parameters come from outside: any value, but the same one each time, unless the code changes it. Not so for objects, whose fields can change.
   const asked: Bind[] = [], ask = (p: ts.BindingName): void => {
     if (!ts.isIdentifier(p)) { for (const x of p.elements) if (!ts.isOmittedExpression(x)) ask(x.name); return; }

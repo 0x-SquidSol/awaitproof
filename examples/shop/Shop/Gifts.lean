@@ -19,10 +19,11 @@ def request (o : Options) : P Unit := do
   let _ ← (do
       let person ← Prog.anyOf String
       let amount ← Prog.anyOf Rat
-      if (¬ (amount > (0 : Rat))) then Prog.anyOf Val
+      let v₁ ← Prog.anyOf Bool
+      if (¬ ((amount > (0 : Rat)) ∧ v₁ = true)) then Prog.anyOf Val
       else (do
-        let v₂ ← later (tryAddFor person amount LIMIT)
-        if (¬ (v₂ = true)) then Prog.anyOf Val
+        let v₃ ← later (tryAddFor person amount LIMIT)
+        if (¬ (v₃ = true)) then Prog.anyOf Val
         else (do
           let _ ← later (sendFor person amount)
           Prog.anyOf Val)) : P Val)

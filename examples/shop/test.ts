@@ -26,21 +26,22 @@ const two = { effects: { 'budget.given': 'countFor', 'budget.add': 'addFor', 'ba
 const RELEASE: [string, string] = ['claim(order: string): Promise<boolean>', 'claim(order: string): Promise<boolean>; forget(order: string): Promise<void>'], release = { effects: { 'refunds.claim': 'take', 'refunds.forget': 'release', 'bank.refund': 'pay' } };
 // the limit comes from outside, as `o.limit`
 const OUTSIDE: [string, string][] = [['makeGifts({ budget, bank }: { budget: Budget; bank: Bank })', 'makeGifts(o: { budget: Budget; bank: Bank; limit: number })'], [RESERVE, RESERVE.replace('LIMIT', 'o.limit').replace('budget.', 'o.budget.')], ['bank.send', 'o.bank.send'], ['const LIMIT = 100;', '']], outside = { options: { o: ['limit'] }, effects: { 'o.budget.reserve': 'tryAddFor', 'o.bank.send': 'sendFor' } };
-const PROVED = /^proved$/, NOT = (after: string) => new RegExp(`^not proved: After \`${after}\``);
+const PROVED = /^proved$/, NAN = /^refused: this number could be NaN/, NOT = (after: string) => new RegExp(`^not proved: After \`${after}\``);
 
 const TRIES: Record<Name, Try[]> = {
   gifts: [
     ['as it is', [], PROVED],
     ['in memory, looking and counting in one go', sync(TWO_STEPS), PROVED, two],
     ['with a database, looking first and counting then', TWO_STEPS, NOT('addFor'), two],
-    ['without looking whether the amount is above 0', [["    if (!(amount > 0)) return 'ask for more than nothing';\n", '']], NOT('tryAddFor')],
+    ['without looking whether the amount is above 0', [["    if (!(amount > 0)) return 'ask for more than nothing';\n", '']], NAN],
+    ['looking only whether the amount is a number', [['!(amount > 0)', '!Number.isFinite(amount)']], NOT('tryAddFor')],
     ['sending first', [[SEND, ''], [RESERVE, SEND + RESERVE]], NOT('sendFor')],
     ['sending again after an error', [[SEND, `    try {\n${SEND}    } catch {\n${SEND}    }\n`]], NOT('sendFor')],
     ['sending to somebody else', [['  return async (person: string,', '  return async (friend: string, person: string,'], ['bank.send(person, amount)', 'bank.send(friend, amount)']], NOT('sendFor')],
     ['in two halves, which is right, but the tool doesn\'t calculate `amount / 2`', [[SEND, '    await bank.send(person, amount / 2);\n    await bank.send(person, amount / 2);\n']], NOT('sendFor')],
     ['a loop that gives until it is too much', [[RESERVE, "    for (;;) {\n      if (!(await budget.reserve(person, amount, LIMIT))) return 'that is too much';\n"], [SEND + "    return 'sent';\n", SEND + '    }\n']], PROVED],
     ['a limit from outside', OUTSIDE, PROVED, outside],
-    ...['amount = 1000', '(amount)++', 'for ([amount] of [[1000]]) {}', '({ amount } = { amount: 1000 })'].map((e): Try => [`\`${e}\` after it was counted`, [[SEND, `    ${e};\n${SEND}`]], NOT('tryAddFor')]),
+    ...['amount = 1000', '(amount)++', 'for ([amount] of [[1000]]) {}', '({ amount } = { amount: 1000 })'].map((e): Try => [`\`${e}\` after it was counted`, [[SEND, `    ${e};\n${SEND}`]], NAN]),
   ],
   refunds: [
     ['as it is', [], PROVED],
@@ -54,10 +55,12 @@ const TRIES: Record<Name, Try[]> = {
   ],
   wallet: [
     ['as it is', [], PROVED],
-    ['without looking whether the amount is above 0', [["    if (!(amount > 0)) return 'pay more than nothing';\n", '']], NOT('putIn')],
+    ['without looking whether the amount is above 0', [["    if (!(amount > 0)) return 'pay more than nothing';\n", '']], NAN],
     ['waiting between looking and taking', [["    await log(`${from} pays ${to}`);\n", ''], ["return 'not enough';\n", "return 'not enough';\n    await log(`${from} pays ${to}`);\n"]], NOT('putIn')],
     ['without looking whether it is there', [["    if (balances.of(from) < amount) return 'not enough';\n", '']], /^refused: nothing in makeWallet calls/],
     ['looking at the wrong one', [['balances.of(from)', 'balances.of(to)']], NOT('putIn')],
+    ['looking only whether the amount is a number', [['!(amount > 0)', '!Number.isFinite(amount)']], NOT('putIn')],
+    ['looking with `<=`, which lets NaN through', [['!(amount > 0)', 'amount <= 0']], NAN],
   ],
 };
 // What the settings or the code can't be: each has to be refused, with a message that says what to do.

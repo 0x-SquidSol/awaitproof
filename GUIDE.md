@@ -186,7 +186,7 @@ doesn't change anything here, put it in `"harmless": ["store.log"]`.
   `make(o)`, `make({ store, bank })` and `make(store, bank)` work.
 - Every call that matters is awaited right where it is made.
 - The store isn't given to other functions or put into other objects. Functions inside `make…` can use it.
-- Amounts from outside are checked with `if (!(amount > 0)) return`. That also stops `NaN`, which the proof doesn't know about.
+- Amounts from outside are checked with `if (!(amount > 0)) return`. That also stops `NaN`. With `if (amount <= 0) return` it would go on, so the tool refuses that.
 
 [`examples/shop`](examples/shop) has a small program for each claim that you can copy.
 

@@ -18,10 +18,11 @@ def request (o : Options) : P Unit := do
       let to ← Prog.anyOf String
       let amount ← Prog.anyOf Rat
       let _ ← Prog.awaitAny Unit
-      if (¬ (amount > (0 : Rat))) then Prog.anyOf Val
+      let v₁ ← Prog.anyOf Bool
+      if (¬ ((amount > (0 : Rat)) ∧ v₁ = true)) then Prog.anyOf Val
       else (do
-        let v₂ ← now (balance from_)
-        if (v₂ < amount) then Prog.anyOf Val
+        let v₃ ← now (balance from_)
+        if (v₃ < amount) then Prog.anyOf Val
         else (do
           let _ ← now (takeOut from_ amount)
           let _ ← now (putIn to amount)
