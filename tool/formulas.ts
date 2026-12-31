@@ -1,5 +1,5 @@
 // Turns functions that only work something out, in whole numbers (`bigint`), into Lean definitions that do the same.
-// They may read records, go through a list with `every`, `filter`, `find`, `map`, `reduce` and `sort`, and look things up in a `Map` or a `Set`.
+// They may read records, go through a list with `every`, `filter`, `find`, `map`, `flatMap`, `reduce` and `sort`, and look things up in a `Map` or a `Set`.
 // What isn't in the subset is an error here, with its place in the file: never skipped, never guessed.
 //
 //   node tool/formulas.ts examples/percolator/keeper.json
@@ -25,7 +25,8 @@ type Config = {
   from: string; // where the file comes from, for the first line of what is written
 };
 export class Refused extends Error {}
-type Ty = 'big' | 'num' | 'bool' | 'str' | 'set' | { record: string } | { opaque: string } | { pair: Ty[] } | { list: Ty } | { map: Ty } | { opt: Ty } | { orNull: Ty } | { fields: [string, Ty][] } | { takes: Ty[]; gives: Ty; throws: boolean };
+type Ty = 'big' | 'num' | 'bool' | 'str' | 'set' | 'any' | // `any`: of what the list `[]` is, nobody can tell
+  { record: string } | { opaque: string } | { pair: Ty[] } | { list: Ty } | { map: Ty } | { opt: Ty } | { orNull: Ty } | { fields: [string, Ty][] } | { takes: Ty[]; gives: Ty; throws: boolean };
 type E = { pre: string[]; s: string; ty: Ty };
 type Fn = { name: string; params: { x: string; ty: Ty }[]; ret: Ty; throws: boolean; needs: string[] };
 type Env = Map<ts.Symbol, { s: string; ty: Ty }>;
@@ -62,10 +63,12 @@ export function formulas(configPath: string, readSource: (file: string) => strin
     if (library && (name === 'ReadonlySet' || name === 'Set') && typeOf(args()[0], n) === 'str') return 'set';
     return no();
   };
-  const lean = (t: Ty): string => (t === 'bool' ? 'Bool' : t === 'str' ? 'String' : t === 'set' ? '(String → Bool)' : typeof t === 'string' ? 'Int' : 'record' in t ? records.get(t.record)! : 'opaque' in t ? config.opaque![t.opaque].lean
+  const lean = (t: Ty): string => (t === 'any' ? stop('nothing says what this empty list is of') : t === 'bool' ? 'Bool' : t === 'str' ? 'String' : t === 'set' ? '(String → Bool)' : typeof t === 'string' ? 'Int' : 'record' in t ? records.get(t.record)! : 'opaque' in t ? config.opaque![t.opaque].lean
     : 'takes' in t ? stop('a function can only be called') : 'list' in t ? `(List ${lean(t.list)})` : 'map' in t ? `(String → Option ${lean(t.map)})` : 'opt' in t ? `(Option ${lean(t.opt)})` : 'orNull' in t ? `(Option ${lean(t.orNull)})` : 'fields' in t ? `(${t.fields.map(([, f]) => lean(f)).join(' × ')})` : `(${t.pair.map(lean).join(' × ')})`);
   const isObject = (t: Ty) => t === 'set' || typeof t === 'object' && !('opt' in t) && !('orNull' in t) && !('takes' in t); // never false in a test, unlike 0 or ''
   const same = (a: Ty, b: Ty) => JSON.stringify(a) === JSON.stringify(b);
+  // What two ways through the same code give, when it is the same kind of thing. `[]` goes with every list.
+  const either = (a: Ty, b: Ty): Ty | undefined => { const of = (t: Ty) => (typeof t === 'object' && 'list' in t ? t.list : undefined); return same(a, b) || (of(a) && of(b) === 'any') ? a : of(b) && of(a) === 'any' ? b : undefined; };
 
   const defs: string[] = [], consts = new Map<ts.Symbol, { s: string; ty: Ty }>(), fns = new Map<ts.Symbol, Fn>(), busy = new Set<ts.Symbol>(), used = new Set<string>();
   const reserved = new Set([...WORDS, config.namespace, ...[...Object.values(config.records), ...Object.values(config.opaque ?? {}).map((o) => o.lean)].flatMap((x) => x.match(/[A-Za-z_]\w*/g) ?? [])]);
@@ -89,9 +92,9 @@ export function formulas(configPath: string, readSource: (file: string) => strin
   // `body` as a block that gives back an Option
   const block = (lines: string[], last: string, pad: string) => (lines.length ? `(do\n${[...lines, `some ${arg(last)}`].map((l) => `${pad}  ${l.replace(/\n/g, '\n  ')}`).join('\n')})` : `(some ${arg(last)})`);
   const choose = (c: string, a: E, b: E, n: ts.Node, pre: string[]): E => {
-    if (!same(a.ty, b.ty)) stop('the two sides are different kinds of value', n);
-    if (!a.pre.length && !b.pre.length) return { pre, s: `(if ${c} then ${a.s} else ${b.s})`, ty: a.ty };
-    const x = temp(); return { pre: [...pre, `let ${x} : ${lean(a.ty)} ← if ${c} then ${block(a.pre, a.s, '  ')} else ${block(b.pre, b.s, '  ')}`], s: x, ty: a.ty };
+    const ty = either(a.ty, b.ty) ?? stop('the two sides are different kinds of value', n);
+    if (!a.pre.length && !b.pre.length) return { pre, s: `(if ${c} then ${a.s} else ${b.s})`, ty };
+    const x = temp(); return { pre: [...pre, `let ${x} : ${lean(ty)} ← if ${c} then ${block(a.pre, a.s, '  ')} else ${block(b.pre, b.s, '  ')}`], s: x, ty };
   };
 
   // An object that is made here, such as `{ p, result }`, is the values of its fields, in the order of their names.
@@ -106,6 +109,12 @@ export function formulas(configPath: string, readSource: (file: string) => strin
   const missing = (node: ts.Expression, env: Env): { o: E; of: Ty; x: ts.Identifier } | undefined => {
     const x = strip(node); if (!ts.isIdentifier(x)) return undefined; const o = expr(x, env); if (typeof o.ty !== 'object' || !('opt' in o.ty)) return undefined;
     return isObject(o.ty.opt) ? { o, of: o.ty.opt, x } : stop('this could be missing, or be 0 or empty', x);
+  };
+  const parts = (e: ts.ArrayLiteralExpression, env: Env): E[] => e.elements.map((x) => (ts.isSpreadElement(x) || ts.isOmittedExpression(x) ? stop('this list is outside the subset', x) : expr(x, env)));
+  // `[x, y, …]` as a list.
+  const items = (e: ts.ArrayLiteralExpression, env: Env): E => {
+    const p = parts(e, env), of = p[0]?.ty ?? 'any'; if (p.some((x) => !same(x.ty, of))) return stop('this list has different kinds of value in it', e);
+    return { pre: p.flatMap((x) => x.pre), s: `[${p.map((x) => x.s).join(', ')}]`, ty: { list: of } };
   };
   function expr(node: ts.Expression, env: Env): E {
     const e = strip(node);
@@ -135,8 +144,8 @@ export function formulas(configPath: string, readSource: (file: string) => strin
     if (ts.isConditionalExpression(e)) {
       const m = missing(e.condition, env); if (!m) { const c = expr(e.condition, env); if (c.ty !== 'bool') stop('a test has to be true or false', e.condition); return choose(prop(c), expr(e.whenTrue, env), expr(e.whenFalse, env), e, c.pre); }
       const inner = new Map(env), x = nameIn(env, m.x.text); inner.set(symbolOf(m.x), { s: x, ty: m.of }); const a = expr(e.whenTrue, inner), b = expr(e.whenFalse, env);
-      if (a.pre.length || b.pre.length) return stop('this could throw, and that is outside the subset here', e); if (!same(a.ty, b.ty)) return stop('the two sides are different kinds of value', e);
-      return { pre: [], s: `(match ${m.o.s} with | some ${x} => ${a.s} | none => ${b.s})`, ty: a.ty };
+      if (a.pre.length || b.pre.length) return stop('this could throw, and that is outside the subset here', e); const ty = either(a.ty, b.ty) ?? stop('the two sides are different kinds of value', e);
+      return { pre: [], s: `(match ${m.o.s} with | some ${x} => ${a.s} | none => ${b.s})`, ty };
     }
     if (ts.isObjectLiteralExpression(e) && e.properties.length) {
       const given = e.properties.map((p): [string, E] => {
@@ -146,7 +155,10 @@ export function formulas(configPath: string, readSource: (file: string) => strin
       const sorted = [...given].sort(([a], [b]) => (a < b ? -1 : 1)); if (new Set(given.map(([n]) => n)).size !== given.length) return stop('a field is there twice', e);
       return { pre: given.flatMap(([, x]) => x.pre), s: sorted.length === 1 ? sorted[0][1].s : `(${sorted.map(([, x]) => x.s).join(', ')})`, ty: { fields: sorted.map(([n, x]) => [n, x.ty]) } };
     }
-    if (ts.isArrayLiteralExpression(e) && e.elements.length > 1) { const p = e.elements.map((x) => (ts.isSpreadElement(x) || ts.isOmittedExpression(x) ? stop('this list is outside the subset', x) : expr(x, env))); return { pre: p.flatMap((x) => x.pre), s: `(${p.map((x) => x.s).join(', ')})`, ty: { pair: p.map((x) => x.ty) } }; }
+    if (ts.isArrayLiteralExpression(e)) { // `[]` and `[x]` are lists, and `[x, y]` is a pair, unless `items` takes it for a list
+      const p = parts(e, env); if (p.length < 2) return items(e, env);
+      return { pre: p.flatMap((x) => x.pre), s: `(${p.map((x) => x.s).join(', ')})`, ty: { pair: p.map((x) => x.ty) } };
+    }
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.AmpersandAmpersandToken) {
       const m = missing(e.left, env); if (m) {
         const inner = new Map(env), x = nameIn(env, m.x.text); inner.set(symbolOf(m.x), { s: x, ty: m.of }); const b = expr(e.right, inner);
@@ -191,7 +203,7 @@ export function formulas(configPath: string, readSource: (file: string) => strin
       const x = temp(); return { pre: [...pre, `let ${x} ← ${call}`], s: x, ty: f.ret };
     }
     if (ts.isCallExpression(e) && !e.questionDotToken && ts.isPropertyAccessExpression(e.expression) && !e.expression.questionDotToken) {
-      const o = expr(e.expression.expression, env), name = e.expression.name.text, [given] = e.arguments; if (typeof o.ty === 'string' && o.ty !== 'set') return stop('this is outside the subset', e);
+      const on = strip(e.expression.expression), o = ts.isArrayLiteralExpression(on) ? items(on, env) : expr(on, env), name = e.expression.name.text, [given] = e.arguments; if (typeof o.ty === 'string' && o.ty !== 'set') return stop('this is outside the subset', e);
       if (typeof o.ty === 'object' && 'opaque' in o.ty) {
         const of = config.opaque![o.ty.opaque]; if (!Object.hasOwn(of.methods, name)) return stop('this method is outside the subset', e);
         if (of.methods[name] === '=') { const b = e.arguments.length === 1 && !ts.isSpreadElement(given) ? expr(given, env) : stop('this method takes one argument', e); return same(o.ty, b.ty) ? bool(`(${o.s} = ${b.s})`, [...o.pre, ...b.pre]) : stop('these two are different kinds of value', e); }
@@ -217,6 +229,10 @@ export function formulas(configPath: string, readSource: (file: string) => strin
         if (name === 'map') {
           const { xs, b, ty } = lambda(f, [of], env), v = temp();
           return { pre: [...o.pre, `let ${v} ← Js.map (fun ${xs[0]} => do\n${write(b, true, '    ')}) ${o.s}`], s: v, ty: { list: ty } };
+        }
+        if (name === 'flatMap') {
+          const { xs, b, ty } = lambda(f, [of], env); if (typeof ty !== 'object' || !('list' in ty)) return stop('this function has to give back a list', f); if (ty.list === 'any') return stop('nothing says what this empty list is of', f);
+          const v = temp(); return { pre: [...o.pre, `let ${v} ← Js.flatMap (fun ${xs[0]} => do\n${write(b, true, '    ')}) ${o.s}`], s: v, ty };
         }
         if (name === 'sort') {
           const list = strip(e.expression.expression); if (!ts.isCallExpression(list) || !ts.isPropertyAccessExpression(list.expression) || !['filter', 'map'].includes(list.expression.name.text)) return stop('`sort` changes the list, so it may only stand right behind `filter` or `map`', e);
@@ -253,6 +269,8 @@ export function formulas(configPath: string, readSource: (file: string) => strin
   // The rest of a function, from these statements on, as a value with whatever has to be worked out first.
   type Body = { lines: string[]; end: { s: string; ty: Ty } | { c: string; a: Body; b: Body; ty: Ty } | { missing: string; x: string; a: Body; b: Body; ty: Ty } | { threw: true } };
   const bodyOf = (f: ts.FunctionDeclaration | ts.ArrowFunction, env: Env): Body => (ts.isBlock(f.body!) ? body(f.body.statements, env, f) : (({ pre, s, ty }) => ({ lines: pre, end: { s, ty } }))(expr(f.body as ts.Expression, env)));
+  // What kind of value two ways through a function give, if they don't both throw.
+  const gives = (a: Body, b: Body, at: ts.Node): Ty | undefined => { const [x, y] = [a, b].map((b) => ('ty' in b.end ? b.end.ty : undefined)); return x && y ? either(x, y) ?? stop('this function gives back different kinds of value', at) : x ?? y; };
   function body(list: readonly ts.Statement[], env: Env, at: ts.Node): Body {
     const [s, ...rest] = list; if (!s) return stop('this function can end without giving anything back', at);
     if (ts.isReturnStatement(s)) { const t = expr(s.expression ?? stop('a return without a value', s), env); return { lines: t.pre, end: { s: t.s, ty: t.ty } }; }
@@ -263,13 +281,13 @@ export function formulas(configPath: string, readSource: (file: string) => strin
       const test = strip(s.expression), m = ts.isPrefixUnaryExpression(test) && test.operator === K.ExclamationToken ? missing(test.operand, env) : undefined;
       if (m) { // `if (!x) return …`, where x may be missing: after it, x is there
         if (s.elseStatement) return stop('an `else` here is outside the subset', s);
-        const inner = new Map(env), x = nameIn(env, m.x.text); inner.set(symbolOf(m.x), { s: x, ty: m.of }); const a = body([s.thenStatement], new Map(env), s), b = body(rest, inner, s), ty = 'ty' in a.end ? a.end.ty : 'ty' in b.end ? b.end.ty : undefined;
-        if (!ty) return { lines: [], end: { threw: true } }; if ('ty' in b.end && !same(ty, b.end.ty)) stop('this function gives back different kinds of value', s);
+        const inner = new Map(env), x = nameIn(env, m.x.text); inner.set(symbolOf(m.x), { s: x, ty: m.of }); const a = body([s.thenStatement], new Map(env), s), b = body(rest, inner, s), ty = gives(a, b, s);
+        if (!ty) return { lines: [], end: { threw: true } };
         return { lines: [], end: { missing: m.o.s, x, a, b, ty } };
       }
       const c = expr(s.expression, env); if (c.ty !== 'bool') stop('a test has to be true or false', s.expression);
-      const a = body([s.thenStatement], new Map(env), s), b = body(s.elseStatement ? [s.elseStatement, ...rest] : rest, new Map(env), s), ty = 'ty' in a.end ? a.end.ty : 'ty' in b.end ? b.end.ty : undefined;
-      if (!ty) return { lines: c.pre, end: { threw: true } }; if ('ty' in b.end && !same(ty, b.end.ty)) stop('this function gives back different kinds of value', s);
+      const a = body([s.thenStatement], new Map(env), s), b = body(s.elseStatement ? [s.elseStatement, ...rest] : rest, new Map(env), s), ty = gives(a, b, s);
+      if (!ty) return { lines: c.pre, end: { threw: true } };
       return { lines: c.pre, end: { c: prop(c), a, b, ty } };
     }
     if (ts.isVariableStatement(s)) {
