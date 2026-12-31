@@ -481,21 +481,26 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (p in config.runsOnce) { now(true); const f = e.arguments[0] && strip(e.arguments[0]); if (e.arguments.length !== 1 || !f || !ts.isArrowFunction(f)) return stop(`\`${p}\` takes one function here`, e); const j = thunk(f, env); return done([], `${config.runsOnce[p]} ${j.s}`, j.ty, j.vars, awaited); }
     if (s && env.vars.get(s)?.ty.startsWith('P ')) { now(true); return done(e.arguments.flatMap(aside), env.vars.get(s)!.s, env.vars.get(s)!.ty.slice(2), env.vars.get(s)!.vars, awaited); }
     if (s && relevant.has(s) && ts.isIdentifier(callee)) {
-      seen.add(callee); const f = makeFn(s); now(f.async || maybePromise(e)); const vars: string[] = [], first = e.arguments.flatMap((a, i) => {
-        const of = f.params.filter((q) => q.index === i), lit = strip(a); if (of.some((q) => !q.field)) return [];
-        if (!of.length || !ts.isObjectLiteralExpression(lit) || lit.properties.some(ts.isSpreadAssignment)) { const name = f.node.parameters[i]?.name; return [...aside(a), ...(name && apartThrows(name, a) ? [FAILS] : [])]; }
-        return lit.properties.filter((x) => !of.some((q) => q.field === x.name?.getText())).flatMap(aside);
-      });
-      const args = f.params.map((q) => {
-        let a: ts.Expression | undefined = e.arguments[q.index];
-        if (a && matters(a) && !q.ty.startsWith('P ')) stop('an argument touches guarded state', a);
-        if (!a) return q.dflt ?? (q.ty === 'Val' ? 'Val.undefined' : q.ty.startsWith('Option') ? 'none' : stop('an argument is missing', e));
-        if (q.field) { const lit = strip(a), prop = ts.isObjectLiteralExpression(lit) && !lit.properties.some(ts.isSpreadAssignment) ? lit.properties.find((x) => x.name?.getText() === q.field) : undefined; a = prop && ts.isPropertyAssignment(prop) ? prop.initializer : prop && ts.isShorthandPropertyAssignment(prop) ? prop.name : undefined; }
-        if (!a) { const x = temp(); first.push({ x, p: { k: 'other', ty: q.ty, throws: false, waits: false, note: '' } }); vars.push(x); return x; }
+      seen.add(callee); const f = makeFn(s); now(f.async || maybePromise(e)); const vars: string[] = [], first: Bind[] = [], got = new Map<Param, string>();
+      const anything = (ty: string): string => { const x = temp(); first.push({ x, p: { k: 'other', ty, throws: false, waits: false, note: '' } }); vars.push(x); return x; };
+      const give = (q: Param, a: ts.Expression): string => {
         if (q.ty.startsWith('P ')) { const g = strip(a); if (!ts.isArrowFunction(g)) return stop('this has to be written as `() => ...` where it is passed', a); const j = thunk(g, env); vars.push(...j.vars); return j.s; }
-        const v = value(a, env, q.ty); first.push(...v.b); if (v.t.ty !== q.ty && q.ty === 'Val') { const x = temp(); first.push({ x, p: { k: 'other', ty: 'Val', throws: false, waits: false, note: '' } }); vars.push(x); return x; }
+        if (matters(a)) stop('an argument touches guarded state', a);
+        const v = value(a, env, q.ty); first.push(...v.b); if (v.t.ty !== q.ty && q.ty === 'Val') return anything('Val');
         vars.push(...v.t.vars); if (v.t.ty !== q.ty) stop(`expected ${q.ty}, got ${v.t.ty}`, a); return v.t.s;
+      };
+      // The arguments, and the parts of an object, in the order in which they stand: also those that the function doesn't use can wait or fail.
+      e.arguments.forEach((a, i) => {
+        const of = f.params.filter((q) => q.index === i), lit = strip(a), whole = of.find((q) => !q.field); if (whole) { got.set(whole, give(whole, a)); return; }
+        if (of.length && matters(a)) stop('an argument touches guarded state', a);
+        if (!of.length || !ts.isObjectLiteralExpression(lit) || lit.properties.some(ts.isSpreadAssignment)) { first.push(...aside(a)); return; }
+        for (const prop of lit.properties) {
+          const to = of.filter((q) => q.field === prop.name?.getText()), from = ts.isPropertyAssignment(prop) ? prop.initializer : ts.isShorthandPropertyAssignment(prop) ? prop.name : undefined;
+          if (!to.length || !from) first.push(...aside(prop)); else for (const q of to) got.set(q, give(q, from));
+        }
       });
+      f.node.parameters.forEach((p, i) => { const a = e.arguments[i]; if (a && apartThrows(p.name, a)) first.push(FAILS); }); // only after all of them, the function takes them apart
+      const args = f.params.map((q) => got.get(q) ?? (e.arguments[q.index] ? anything(q.ty) : q.dflt ?? (q.ty === 'Val' ? 'Val.undefined' : q.ty.startsWith('Option') ? 'none' : stop('an argument is missing', e))));
       return done(first, [f.name, 'o', ...args].join(' '), f.ret, vars, awaited);
     }
     return undefined;
