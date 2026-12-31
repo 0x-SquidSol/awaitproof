@@ -122,13 +122,14 @@ node test.ts       # shows the 120 in Node, and that the first proof fails for t
 
 [`examples/percolator`](examples/percolator) is the large example: the keeper of [percolator-cli](https://github.com/aeyakovenko/percolator-cli), a
 TypeScript client of an on-chain program that is itself proved in Lean. It proves that the keeper decides what the program's own definitions say. It also found
-three bugs that could stop a takeover, all fixed since, and two of them are proved in Lean, each with an example. What is proved, what was found and how to run it
+three bugs that could stop a takeover. They were fixed after that. For the fix there is a proof of when it always works, and an example of a rare case that
+it misses. What is proved, what was found and how to run it
 stands in [its own README](examples/percolator/README.md).
 
 ## Checking the translation
 
 A proof about the Lean version says something about your TypeScript only if the translation is right. For `tool/formulas.ts` and `tool/records.ts`
-Lean can check that too, as it does for fourteen functions in the Percolator example:
+Lean can check that too, as it does for fifteen functions in the Percolator example:
 
 1. `tool/source.ts` writes the whole file down in Lean: its syntax, after Node took the types out, and nothing about
    what it means. If TypeScript's own compiler makes something else of the file than Node, it is refused. Only an import

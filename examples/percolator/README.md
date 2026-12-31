@@ -6,13 +6,13 @@ over positions that are at risk, sells them again, and clears positions that are
 accounts, and `src/next/keeper.ts` decides who and what. The comments there name the Lean definitions that the code
 follows. This folder proves that it does, with [awaitproof](../../README.md), and shows where the program still refuses what the keeper asks for.
 
-This isn't affiliated with Percolator or its author. Both sides come from the real files, at fixed commits: percolator-cli `5a4afcd` and percolator-lean
+This isn't affiliated with Percolator or its author. Both sides come from the real files, at fixed commits: percolator-cli `6cd66cb` and percolator-lean
 `a6c7e9d`.
 
 ## What was found
 
-All three are fixed in the newer percolator-cli `6cd66cb`. The first two were reported in [percolator-cli#167](https://github.com/aeyakovenko/percolator-cli/issues/167),
-and confirmed there. What follows is about the version `5a4afcd`, and so are the proofs.
+The first three are about percolator-cli `5a4afcd`. The first two of them were reported in [percolator-cli#167](https://github.com/aeyakovenko/percolator-cli/issues/167),
+confirmed there, and fixed in `6cd66cb`: since then the keeper asks for another amount when it is refused. The fourth is about that fix.
 
 **1. A takeover of the wrong size.** `takerFor` asks for as much as the free money of the keeper's best portfolio carries. But
 the program refuses a piece that is too small, and one that leaves too little (the last line of `Call.Allowed` in `Core/Audit/Takeover.lean`), and
@@ -35,14 +35,26 @@ be rare.
 Both are proved in Lean, for a whole call on a chain with these numbers: what `keeper.ts` asks for is refused, and the same call for less succeeds.
 The page to read is [`RefusedClaim.lean`](PercolatorTs/RefusedClaim.lean).
 
-Since `6cd66cb`, the keeper asks again for another amount when it is refused (`portions` in `keeper.ts`): for all of it, for what the money carries, and for a little
-less. In the first example the program takes all of it, and also the third amount, 9.6 coins. In the second one it refuses the first two, and takes the
-third, 3.999999 coins. This was calculated in Lean with the program at `a6c7e9d`, for these two examples. That one of the amounts always works isn't proved.
+That page is about the first amount that the keeper asks for. `takerFor` is the same in `6cd66cb`, so it still holds.
 
 **3. An amount that doesn't fit.** The answer of `affordable` can need more than the 64 bits that a call has for it. Then `takeover` in `core.ts` throws, and
 that takeover isn't sent. It takes a very cheap coin and a rich taker: at 0.000001 dollars per coin and an initial margin of 5%, about 922,000
 dollars. A market has at most 10 million coins, so such a market is worth 10 dollars, and this hardly matters today.
 This one is tested in Node, and not proved here. Since `6cd66cb`, that amount is only sent if it is less than the whole position, so it fits.
+
+**4. What the fix does, and a rare case that it misses.** `portions` gives up to three amounts, and the keeper asks for one after the other while it is refused:
+for all of it, for what the money carries, and for a little less.
+
+- **On a side that wasn't cut, the third amount always works**, if there is one. There is one roughly when the taker's money, less 6 of the smallest units, carries the
+  smallest piece that the program allows, and the position is at least three such pieces. This is proved for every such call. In the first example above, it is 9.6 coins.
+- **On a side that was cut, all three can be refused although a little less works.** An example: a position of 7 coins at 100 dollars, on a side that was
+  cut to 7 tenths, with an empty lock, and a taker with 40 dollars. The keeper asks for all of it, for 4 coins and for 3.999999, and is refused each time. 3.999998
+  works. This is proved for whole calls on a chain with these numbers. On such a side the taker can get one contract more than was asked for, by the
+  rounding, and `portions` leaves no money for the margin of that one.
+
+Both stand in [`PortionsClaim.lean`](PercolatorTs/PortionsClaim.lean). It is a small thing: no money is lost, and as soon as the price moves a little, the next try can
+work. In 3,000 made-up states with a cut side, it came up 133 times, and each time one contract less was enough. So
+`- (isCut ? 1n : 0n)` in `careful` would do, as far as that was tried. That isn't proved. The second example above does work with the fix: there it is 3.999999 coins.
 
 **One that was known already, to see whether a proof would have caught it.** Until December 27, `takeable` also listed positions that are worth no contract,
 and the program refuses to take those over ([percolator-cli#160](https://github.com/aeyakovenko/percolator-cli/issues/160), fixed in `3a9749f`). With
@@ -80,6 +92,9 @@ position on it. `Sane` rules that out.
   money for the whole position, one is picked, and asked for all of it. The program then does the takeover, if the one
   that was picked has nothing in this market yet, the side wasn't cut, the rate divides evenly (as 5% does), and
   everything else is as the program wants it.
+- **`portions` gives an amount that works**, on a side that wasn't cut, if the taker's money carries at least the smallest piece and the position is large enough for one.
+  The taker has nothing in this market yet and full locks, and everything else is as the program wants it. This one goes to the program too (see 4 above). That
+  `tend.ts` asks for the amounts one after the other isn't covered.
 - **`sales` makes one order for each position that can be closed now**: in an active market with a young price, and worth a contract. The order
   is on the other side, for all of the position, and its limit is at most `worstBps` away from the mark (but never below 1).
   This one goes to the program too: when it accepts a call with such an order, or with a part of it, the position gets smaller by what was
@@ -104,6 +119,7 @@ with any number of markets. The pages to read are
 [`AffordClaim.lean`](PercolatorTs/AffordClaim.lean),
 [`TakerClaim.lean`](PercolatorTs/TakerClaim.lean),
 [`RefusedClaim.lean`](PercolatorTs/RefusedClaim.lean),
+[`PortionsClaim.lean`](PercolatorTs/PortionsClaim.lean),
 [`SalesClaim.lean`](PercolatorTs/SalesClaim.lean) and
 [`ReadClaim.lean`](PercolatorTs/ReadClaim.lean), and
 [`SourceClaim.lean`](PercolatorTs/SourceClaim.lean) and
@@ -120,16 +136,16 @@ node ../../tool/source.ts records.json             # the same files as they are,
 node ../../tool/source.ts keeper.json
 lake build                                         # checks the proof; the first time takes about 30 minutes
 node test/axioms.ts                                # no proof has a hole in it (`sorry`), or an axiom of its own
-node test/same.ts                                  # Node and Lean: the same answers to 28,000 made-up inputs
+node test/same.ts                                  # Node and Lean: the same answers to 32,000 made-up inputs
 node test/same-records.ts                          # and the same out of 4,000 made-up accounts
 node test/lean-errors.ts                           # what the next four count as a lost proof, and what not
-node test/break.ts                                 # 82 wrong versions lose the proof, 22 harmless ones keep it
+node test/break.ts                                 # 89 wrong versions lose the proof, 23 harmless ones keep it
 node test/break-records.ts                         # the same for records.ts: 29 wrong, 6 harmless
 node test/break-source.ts                          # what if the translation were wrong? takes about 3 minutes
 node test/break-keeper-source.ts                   # the same for the keeper, about 9 minutes
 ```
 
-The last four run Lean almost 300 times, three at once. Each takes up to 1.5 GB. `LEAN_JOBS=1` in front, or another number, changes
+The last four run Lean more than 300 times, three at once. Each takes up to 1.5 GB. `LEAN_JOBS=1` in front, or another number, changes
 how many run at once.
 
 On Windows, use a short folder: the dependencies have long paths.
@@ -137,8 +153,8 @@ On Windows, use a short folder: the dependencies have long paths.
 GitHub runs all of this on every change ([check](https://github.com/0x-SquidSol/awaitproof/actions/workflows/check.yml)). And every Monday it tries the
 proofs on the newest percolator-cli and percolator-lean ([latest](https://github.com/0x-SquidSol/awaitproof/actions/workflows/latest.yml)), once with only
 percolator-cli moved, and once with both. If that is red, something changed there that somebody has to look at. It doesn't have to be a mistake. The
-summary of the run says what doesn't hold any more. The proofs are about the fixed versions. On December 31, 2026, they also hold with the newest
-percolator-cli. With the newest percolator-lean too they don't build yet: some fields of a market have other names there, and there are new ones, while percolator-cli still reads the old layout.
+summary of the run says what doesn't hold any more. The proofs are about the fixed versions. On December 31, 2026, `6cd66cb` is
+the newest percolator-cli. With the newest percolator-lean too they don't build yet: some fields of a market have other names there, and there are new ones, while percolator-cli still reads the old layout.
 `node latest.ts both` moves this folder to the newest versions, to try it here.
 
 ## Checking the translation
@@ -146,7 +162,7 @@ percolator-cli. With the newest percolator-lean too they don't build yet: some f
 How that works stands in the [main README](../../README.md#checking-the-translation). Here it is done for all bytes, and for every portfolio and market
 that `records.ts` can make of them:
 `readMarket` and `readPortfolio` in `records.ts`, and `isUpToDate`, `takeable`, `toRefresh`, `deadLegs`, `marginNeeded`, `payable`,
-`contractsOf`, `spare`, `affordable`, `takerFor`, `sales` and `smaller` in `keeper.ts`.
+`contractsOf`, `spare`, `affordable`, `takerFor`, `sales`, `smaller` and `portions` in `keeper.ts`.
 
 `test/break-source.ts` and `test/break-keeper-source.ts` try it: they make the TypeScript wrong and leave the translation as it was, and then nothing is
 proved.
@@ -173,3 +189,4 @@ What the keeper does with the answers isn't covered, such as whether the transac
 ## Licence
 
 The files `Generated*.lean` in `PercolatorTs` are made from percolator-cli, which is under [Apache 2.0](LICENSE-percolator), as this repository is.
+`PieceWorks.lean` there is made from three proofs of percolator-lean, which is under the same licence.
