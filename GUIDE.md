@@ -5,17 +5,17 @@ time. It takes about ten minutes, and you don't need to know Lean. After that, y
 
 ## 1. Install
 
-You need [Node 24](https://nodejs.org) or newer, git, and [elan](https://github.com/leanprover/elan#installation), which gets Lean. Then put awaitproof next to your project, not in it:
+You need [Node 24](https://nodejs.org) or newer, git, and [elan](https://github.com/leanprover/elan#installation), which gets Lean. Lean checks the proofs. You don't have to write any.
+
+Then, in your project:
 
 ```sh
-git clone https://github.com/0x-SquidSol/awaitproof
-cd awaitproof
-npm ci
+npm install --save-dev github:0x-SquidSol/awaitproof
 ```
 
 ## 2. A function that looks right
 
-Make a folder `refunds` next to `awaitproof`, with these files.
+To follow along, do that in a new folder with these two files.
 
 `tsconfig.json`
 
@@ -43,60 +43,52 @@ A test that asks twice, one after the other, passes. Can you see what is wrong?
 
 ## 3. Say what has to hold
 
-The proof gets a folder of its own, `proof`, with four small files.
+```sh
+npx awaitproof
+```
 
-`proof/settings.json` says which function you mean, and what its calls are to the claim:
+The first time, it asks. These are its questions about the function above, in short, with the answers:
+
+| Question | Answer |
+|---|---|
+| What has to hold, however many requests come in at the same time? | 2. Nothing is paid, sent or used twice |
+| What does `refunds.has(order)` do? | 1. It answers whether it is remembered |
+| What does `refunds.add(order)` do? | 1. It remembers it, whether it was there or not |
+| What does `bank.refund(order)` do? | 3. It pays, sends or uses it: this must not happen twice |
+
+It writes the answers to `awaitproof.json`. That file belongs to your project, so commit it:
 
 ```json
 {
-  "root": "..",
-  "claim": "once",
-  "entry": { "file": "src/refunds.ts", "function": "makeRefunds" },
-  "effects": { "refunds.has": "has", "refunds.add": "mark", "bank.refund": "pay" }
+  "proofs": {
+    "refunds": {
+      "claim": "once",
+      "entry": {
+        "file": "src/refunds.ts",
+        "function": "makeRefunds"
+      },
+      "effects": {
+        "refunds.has": "has",
+        "refunds.add": "mark",
+        "bank.refund": "pay"
+      }
+    }
+  }
 }
 ```
 
-`proof/Proof.lean` is the claim. `Code.request` is your function, in Lean:
+## 4. Look at the answer
 
-```lean
-import Code
-open Awaitproof.Claims
-
-theorem never_twice (o : Code.Options) : Once.NeverTwice (Code.request o) := by prove_claim
-```
-
-`proof/lakefile.toml` and `proof/lean-toolchain` tell Lean where things are. You don't have to change them:
-
-```toml
-name = "proof"
-defaultTargets = ["Proof"]
-
-[[require]]
-name = "awaitproof"
-path = "../../awaitproof/lean"
-
-[[lean_lib]]
-name = "Proof"
-roots = ["Code", "Proof"]
-```
-
-```
-leanprover/lean4:v4.36.0
-```
-
-## 4. Check it
-
-In the folder `proof`:
-
-```sh
-node ../../awaitproof/tool/overlapping.ts settings.json
-lake build
-```
-
-The first line writes your function down in Lean, as `Code.lean`. The second one checks the claim. The first time, it also gets Lean, which takes a few minutes. This is what it says:
+Then it writes your function down in Lean, and lets Lean look for a proof. The first time, it also gets Lean, which can take a few minutes. This is what it says:
 
 ```text
-This claim isn't proved. After `pay`, it may not hold any more.
+NOT PROVED  refunds
+    src/refunds.ts, makeRefunds
+    What should hold: Nothing is paid, sent or used twice, however many requests come in at the same time, and however they end.
+
+    The proof is lost after `bank.refund` (src/refunds.ts:8). Look for a real mistake first:
+      - Is there an `await` from `refunds.has` to `refunds.add`? Then another request can come in between, and see the same.
+        Looking and changing has to be one step in your store.
 ```
 
 And that is right. Two requests for the same order can both ask `has` before one of them gets to `add`. Then both pay.
@@ -118,25 +110,27 @@ export function makeRefunds({ refunds, bank }: { refunds: Refunds; bank: Bank })
 }
 ```
 
-and `effects` in `proof/settings.json`:
+The calls are other ones now, so let it ask again:
 
-```json
-{
-  "root": "..",
-  "claim": "once",
-  "entry": { "file": "src/refunds.ts", "function": "makeRefunds" },
-  "effects": { "refunds.claim": "take", "bank.refund": "pay" }
-}
+```sh
+npx awaitproof init
 ```
 
-Do step 4 again. Now it says:
+| Question | Answer |
+|---|---|
+| What has to hold, however many requests come in at the same time? | 2. Nothing is paid, sent or used twice |
+| What does `refunds.claim(order)` do? | 3. It remembers it, and answers whether it was new, all in one step |
+| What does `bank.refund(order)` do? | 3. It pays, sends or uses it: this must not happen twice |
+| awaitproof.json already has this about makeRefunds, as "refunds". | 1. Put the new answers in its place |
+
+Now it says:
 
 ```text
-Build completed successfully
+PROVED  refunds
 ```
 
-This is a proof, not a test: for any number of requests, in any order, also if the bank fails or a request stops in the middle. Put both lines of step 4
-into your CI, and a change that breaks the claim turns it red.
+This is a proof, not a test: for any number of requests, in any order, also if the bank fails or a request stops in the middle. From now on, `npx awaitproof check` checks it
+without asking. Put that into your CI, and a change that breaks the claim turns it red.
 
 It doesn't say that everybody gets their money: if the bank fails, the order stays taken, and somebody has to look at it. Paying again by itself could pay twice, and
 if you try, you will see that the proof is lost.
@@ -145,18 +139,18 @@ if you try, you will see that the proof is lost.
 
 ### Pick a claim
 
-| `"claim"` | It says | In `Proof.lean` |
-|---|---|---|
-| `"limit"` | Never more than a limit leaves, in all or for each person or day | `Limit.NeverMoreThan Code.LIMIT (Code.request o)` |
-| `"once"` | Nothing is paid, sent or used twice | `Once.NeverTwice (Code.request o)` |
-| `"balance"` | No balance goes below zero | `Balance.NeverBelowZero (Code.request o)` |
+| `"claim"` | It says |
+|---|---|
+| `"limit"` | Never more than a limit leaves, in all or for each person or day |
+| `"once"` | Nothing is paid, sent or used twice |
+| `"balance"` | No balance goes below zero |
 
-`Code.LIMIT` is a `const LIMIT` in your file. If the limit comes from outside, as in `makeGifts(o: { …; limit: number })`, write `o.limit`, and add `"options": { "o": ["limit"] }` to
-the settings. Your code can't change it then.
+With `"limit"`, `"limit"` also says which one: a `const` at the top of a file, such as `"LIMIT"`, a number, or something that your function is given, such as `"limit"` in
+`makeGifts({ budget, bank, limit }: …)` or `"o.limit"` in `makeGifts(o: …)`. Your code can't change it then.
 
 ### Say what your calls are
 
-`"effects"` names every call that matters, and what it is. The words in brackets are what it has to be told, in this order.
+`npx awaitproof init` asks this. You can also write it down yourself. `"effects"` names every call that matters, and what it is. The words in brackets are what it has to be told, in this order.
 
 | Claim | Name | What your call does |
 |---|---|---|
@@ -182,7 +176,7 @@ doesn't change anything here, put it in `"harmless": ["store.log"]`.
 
 ### What the code has to look like
 
-- A function that is given its store and its bank, and gives back the function that handles one request: `makeRefunds({ refunds, bank })` above. All forms like
+- A function at the top of a file, written as `function`, that is given its store and its bank, and gives back the function that handles one request: `makeRefunds({ refunds, bank })` above. All forms like
   `make(o)`, `make({ store, bank })` and `make(store, bank)` work.
 - Every call that matters is awaited right where it is made.
 - The store isn't given to other functions or put into other objects. Functions inside `make…` can use it.
@@ -203,16 +197,17 @@ First look for a real mistake. These are the usual ones:
 - trying again, or giving back, after an error. The bank may have paid, and only the answer got lost.
 - an amount that can be negative
 
-It can also be that the code is right and `prove_claim` doesn't see it. Then look at `Code.lean`: `Prog.anyOf` stands where the tool doesn't follow a value, such as `amount / 2`. A constant or a check
-of its own often helps. The most common one is a value that is read twice, such as `request.id` or `String(id)`: the tool doesn't know that it is the same both times. Give it a name
+It can also be that the code is right and the tool doesn't see it. Then `npx awaitproof check --lean lean` writes down what Lean was given, in the folder `lean`: `Prog.anyOf`
+stands where the tool doesn't follow a value, such as `amount / 2`. A constant or a check of its own often helps. The most common one is a value that is read twice, such as `request.id` or `String(id)`: the tool doesn't know that it is the same both times. Give it a name
 first, `const id = request.id`, and use that.
 
 ## What a proof here doesn't say
 
 - That your store and your bank do what the settings say. What is assumed about each call stands in [`Claims.lean`](lean/Awaitproof/Claims.lean).
 - Anything about other programs, or other functions, that change the same store. The tool stops if it sees one of them in the same project with the same name, but not under another name.
+- Anything about two copies of your function that share a store and have different limits, or about a limit that is `NaN`.
 - Anything about rounding. `number` is exact in Lean, so count in whole cents.
 - That the store keeps what it was told. One that is only in memory forgets everything when the server starts again.
 - That something good happens. It only says that the bad thing never does.
 
-More about what you have to trust stands in the [README](README.md#what-you-still-have-to-trust). For a claim of your own, look at [`examples/faucet`](examples/faucet), where everything is written by hand.
+More about what you have to trust stands in the [README](README.md#what-you-still-have-to-trust). The Lean files can also be part of a Lean project of your own, as in [`examples/shop`](examples/shop). For a claim of your own, look at [`examples/faucet`](examples/faucet), where everything is written by hand.

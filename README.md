@@ -11,8 +11,17 @@ A test tries some inputs. A proof is about all of them.
 **Status: early.** It has been used on two real programs. It is for small, critical rules, such as a spending limit or a
 margin formula, not for whole apps.
 
-**New here? Start with the [guide](GUIDE.md).** It takes ten minutes, and you don't need to know Lean. For the most common rules about overlapping calls, the
-claim is ready-made and the proof is one line:
+## Try it
+
+You need Node 24, git and [Lean](https://github.com/leanprover/elan#installation). Then, in your own TypeScript project:
+
+```sh
+npm install --save-dev github:0x-SquidSol/awaitproof
+npx awaitproof
+```
+
+It asks what should hold and what your calls do, and answers with PROVED, NOT PROVED and where to look, or REFUSED and why. You don't need to know Lean. The
+[guide](GUIDE.md) shows it on a refund that can be paid twice, in ten minutes. These are the rules that it knows so far, for any number of calls at once:
 
 | | |
 |---|---|
@@ -31,9 +40,9 @@ claim is ready-made and the proof is one line:
 `lean/Awaitproof/Core.lean` says what overlapping means: code between two `await`s runs in one go, and at an `await` any
 other call can go on. The number of calls has no limit.
 
-## How to use it
+## A claim of your own
 
-You need Node 24 and Lean ([elan](https://github.com/leanprover/elan)). [`examples/fee`](examples/fee) is a whole project, and small enough to
+This part needs somebody who knows Lean, or an AI that does. Clone this repository for it. [`examples/fee`](examples/fee) is a whole project, and small enough to
 copy. This is the TypeScript:
 
 ```ts
@@ -89,8 +98,8 @@ theorem too_much : ∃ w, Reach (Wrong.request o) start w ∧ w.state.sent > Wro
 ```
 
 What the store and the bank do is an assumption, and stands on a page of its own: [`World.lean`](examples/faucet/Faucet/World.lean). Here all of it is written
-by hand. With a ready-made claim, that isn't needed: [`examples/shop`](examples/shop) has gifts with a limit, refunds and a wallet, with a few lines of
-settings and a proof of one line each. What is assumed there stands in [`Claims.lean`](lean/Awaitproof/Claims.lean).
+by hand. With a ready-made claim, `npx awaitproof` does all of it. [`examples/shop`](examples/shop) has gifts with a limit, refunds and a wallet, and shows how these
+proofs look as part of a Lean project. What is assumed there stands in [`Claims.lean`](lean/Awaitproof/Claims.lean).
 
 ```sh
 cd examples/faucet

@@ -10,18 +10,17 @@ const guide = fs.readFileSync(path.join(repo, 'GUIDE.md'), 'utf8').replace(/\r\n
 const blocks = (n: number, kind: string) => [...part(n).matchAll(/^```(\w*)\n([^]*?)^```$/gm)].filter((m) => m[1] === kind).map((m) => m[2]), only = (n: number, kind: string) => { const b = blocks(n, kind); if (b.length !== 1) throw new Error(`step ${n} has ${b.length} blocks of ${kind || 'plain text'}`); return b[0]; };
 let bad = 0; const say = (ok: boolean, what: string) => { if (!ok) bad++; console.log(`${ok ? 'ok ' : 'BAD'} ${what}`); };
 const put = (file: string, text: string) => { fs.mkdirSync(path.dirname(path.join(project, file)), { recursive: true }); fs.writeFileSync(path.join(project, file), text); };
-/** Step 4, with this copy of awaitproof as the one next to the project. */
-function check(): string {
-  let out = ''; for (const line of only(4, 'sh').trim().split('\n')) { const [cmd, ...args] = line.replace('../../awaitproof', repo.replace(/\\/g, '/')).split(' '); const r = spawnSync(cmd, args, { cwd: path.join(project, 'proof'), encoding: 'utf8' }); out += (r.stdout ?? '') + (r.stderr ?? ''); }
-  return out;
+/** `npx awaitproof …` as the guide says, but this copy of it, and with the answers from the table in that step. */
+function ask(n: number, args: string[]): string {
+  const table = [...part(n).matchAll(/^\| (.*?) \| (\d+)\. (.*?) \|$/gm)].map((m) => ({ question: m[1], nr: m[2], answer: m[3] }));
+  const r = spawnSync(process.execPath, [path.join(repo, 'tool/cli.ts'), ...args], { cwd: project, encoding: 'utf8', input: table.map((q) => `${q.nr}\n`).join('') }), out = r.stdout + r.stderr; let at = 0;
+  for (const q of table) { const found = out.indexOf(q.question, at), line = out.indexOf(`\n  ${q.nr}. ${q.answer}`, found), typed = out.indexOf(`\n> ${q.nr}\n`, line); say(found >= 0 && line > found && typed > line, `step ${n}: ${q.question} ${q.answer}`); at = Math.max(typed, at); }
+  say((out.match(/^> /gm) ?? []).length === table.length, `step ${n}: these are all the questions`); if (bad) console.log(out); return out;
 }
 try {
-  put('tsconfig.json', only(2, 'json')); put('src/refunds.ts', only(2, 'ts'));
-  put('proof/settings.json', only(3, 'json')); put('proof/Proof.lean', only(3, 'lean')); put('proof/lean-toolchain', only(3, ''));
-  put('proof/lakefile.toml', only(3, 'toml').replace('../../awaitproof', repo.replace(/\\/g, '/')));
-  const first = check(); say(first.includes(only(4, 'text').trim()), 'step 4: the first version isn\'t proved'); if (bad) console.log(first);
-  put('src/refunds.ts', only(5, 'ts')); put('proof/settings.json', only(5, 'json'));
-  const then = check(); say(then.includes(only(5, 'text').trim()) && !/error|sorry/.test(then), 'step 5: the repaired one is'); if (bad) console.log(then);
+  put('tsconfig.json', only(2, 'json')); put('src/refunds.ts', only(2, 'ts')); say(only(3, 'sh').trim() === 'npx awaitproof' && only(5, 'sh').trim() === 'npx awaitproof init', 'the commands');
+  const first = ask(3, []); say(first.includes(only(4, 'text')), 'step 4: the first version isn\'t proved'); say(fs.readFileSync(path.join(project, 'awaitproof.json'), 'utf8') === only(3, 'json'), 'step 3: awaitproof.json');
+  put('src/refunds.ts', only(5, 'ts')); const then = ask(5, ['init']); say(then.includes(`\n${only(5, 'text')}`) && then.includes('1 of 1 proved'), 'step 5: the repaired one is');
   // the tables name exactly the calls and the claims that there are
   const tool = fs.readFileSync(path.join(repo, 'tool/overlapping.ts'), 'utf8'), named = new Set([...guide.slice(guide.indexOf('### Say what')).split('\n').filter((l) => l.startsWith('| ')).join('\n').matchAll(/`(\w+)`/g)].map((m) => m[1]));
   const calls = [...tool.slice(tool.indexOf('const LIMIT = {'), tool.indexOf('const WORD')).matchAll(/(\w+): call\(/g)].map((m) => m[1]); for (const c of calls) say(named.has(c), `the guide explains \`${c}\``);
