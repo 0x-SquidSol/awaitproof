@@ -117,6 +117,7 @@ const REFUSED: [string, Program, RegExp][] = [
   ['a label', { inside: '  const t = async () => { a: for (;;) { await o.store.add(1); break a; } };', call: 'await t();' }, /outside the subset/],
   ['`continue` with a label', { inside: '  const t = async () => { a: for (const x of [1]) { for (;;) { await o.store.add(x); continue a; } } };', call: 'await t();' }, /outside the subset/],
   ['`for await`', { inside: '  const t = async () => { for await (const n of [1]) await o.store.add(n); };', call: 'await t();' }, /outside the subset/],
+  ['a default that can throw', { inside: "  const g = async (n: number, note = JSON.parse('')) => { await o.store.add(n); };", call: 'await g(3);' }, /^a\.ts:4: this default is outside the subset/],
   ['`for` over the names in an object', { inside: '  const t = async () => { for (const k in { a: 1 }) await o.store.add(1); };', call: 'await t();' }, /outside the subset/],
   ['`continue` in a `try` that something follows', { inside: '  const t = async () => { for (const n of [1]) { try { if (n > 0) continue; } catch { } await o.store.add(n); } };', call: 'await t();' }, /that something follows/],
   ['the store between two rounds', { inside: '  const t = async () => { for (let i = 0; i < 9; await o.store.add(1)) i++; };', call: 'await t();' }, /this part of a loop/],

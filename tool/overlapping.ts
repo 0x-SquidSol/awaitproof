@@ -661,7 +661,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const f = fns.get(s)!, env: Env = { vars: new Map(), tainted: new Set(), ret: typeName(checker.getSignatureFromDeclaration(f)!.getReturnType()), at: f }, params: Param[] = [];
     f.parameters.forEach((p, index) => {
       if (p.dotDotDotToken) stop('rest parameters are outside the subset', p);
-      if (ts.isIdentifier(p.name)) { const job = promiseMaker(p), ty = job ? `P ${job}` : typeAt(p), x = nameFor(p.name.text, env); env.vars.set(symbolOf(p.name)!, T(x, ty, [x])); if (job) relevant.add(symbolOf(p.name)!); if (described.has(checker.getTypeAtLocation(p))) env.tainted.add(symbolOf(p.name)!); params.push({ x, ty, index, dflt: p.initializer && exact(p.initializer, env).s }); }
+      if (ts.isIdentifier(p.name)) { const job = promiseMaker(p), ty = job ? `P ${job}` : typeAt(p), x = nameFor(p.name.text, env); env.vars.set(symbolOf(p.name)!, T(x, ty, [x])); if (job) relevant.add(symbolOf(p.name)!); if (described.has(checker.getTypeAtLocation(p))) env.tainted.add(symbolOf(p.name)!);
+        let dflt: string | undefined; if (p.initializer) try { dflt = exact(p.initializer, env).s; } catch (x) { if (!(x instanceof Inexact)) throw x; stop('this default is outside the subset', p.initializer); } params.push({ x, ty, index, dflt }); }
       else if (ts.isObjectBindingPattern(p.name)) for (const el of p.name.elements) { if (!ts.isIdentifier(el.name) || el.initializer || el.dotDotDotToken) stop('this parameter is outside the subset', el); const x = nameFor((el.name as ts.Identifier).text, env), ty = typeAt(el.name); env.vars.set(symbolOf(el.name)!, T(x, ty, [x])); params.push({ x, ty, index, field: (el.propertyName ?? el.name).getText() }); }
       else stop('this parameter is outside the subset', p);
     });
@@ -740,5 +741,5 @@ if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {
   const configPath = path.resolve(process.argv[2]);
   try {
     const { lean, report } = translate(configPath); fs.writeFileSync(path.resolve(path.dirname(configPath), settings(configPath).out), lean); console.log(report.join('\n'));
-  } catch (e) { if (!(e instanceof Refused)) throw e; try { fs.rmSync(path.resolve(path.dirname(configPath), settings(configPath).out), { force: true }); } catch (x) { if (!(x instanceof Refused)) throw x; } console.error('REFUSED ' + e.message); process.exit(1); } // an old translation must not stay and look like this one
+  } catch (e) { try { fs.rmSync(path.resolve(path.dirname(configPath), settings(configPath).out), { force: true }); } catch (x) { if (!(x instanceof Refused)) throw e; } if (!(e instanceof Refused)) throw e; console.error('REFUSED ' + e.message); process.exit(1); } // an old translation must not stay and look like this one
 }
