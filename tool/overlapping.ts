@@ -347,7 +347,9 @@ export function translate(configPath: string, readSource: (file: string) => stri
   function called(e: ts.Expression, env: Env, awaited: boolean): { b: Bind[]; t: Term } | undefined {
     if (!ts.isCallExpression(e)) return undefined;
     const now = (promise: boolean): void => { if (promise && !awaited) stop('this call touches guarded state and gives back a promise, so it needs an `await` right here', e); };
+    const callee = strip(e.expression), s = symbolOf(callee);
     const p = pathOf(e.expression) ?? '', done = (b: Bind[], s: string, ty: string, vars: string[], join: boolean) => { const x = temp(); return { b: [...b, { x, p: { k: 'call' as const, s, ty, vars, join } }], t: T(x, ty, [x]) }; };
+    if ((p in config.effects || p in config.paid || (s && relevant.has(s))) && e.arguments.some(ts.isSpreadElement)) stop('spread arguments are outside the subset', e);
     if (p in config.effects) {
       const promise = maybePromise(e); now(promise); seen.add(e); const keep = config.effectArgs?.[p], first: Bind[] = [], args: Term[] = [];
       e.arguments.forEach((a, i) => { // in the order in which they are worked out
@@ -365,7 +367,6 @@ export function translate(configPath: string, readSource: (file: string) => stri
       return done(first, `${lean} ${owner.join(' ')}`, 'Paid', vars, awaited);
     }
     if (p in config.runsOnce) { now(true); const f = e.arguments[0] && strip(e.arguments[0]); if (e.arguments.length !== 1 || !f || !ts.isArrowFunction(f)) return stop(`\`${p}\` takes one function here`, e); const j = thunk(f, env); return done([], `${config.runsOnce[p]} ${j.s}`, j.ty, j.vars, awaited); }
-    const callee = strip(e.expression), s = symbolOf(callee);
     if (s && env.vars.get(s)?.ty.startsWith('P ')) { now(true); return done([], env.vars.get(s)!.s, env.vars.get(s)!.ty.slice(2), env.vars.get(s)!.vars, awaited); }
     if (s && relevant.has(s) && ts.isIdentifier(callee)) {
       seen.add(callee); const f = makeFn(s); now(f.async || maybePromise(e)); const vars: string[] = [], first = e.arguments.flatMap((a, i) => {
@@ -374,7 +375,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
         return lit.properties.filter((x) => !of.some((q) => q.field === x.name?.getText())).flatMap(aside);
       });
       const args = f.params.map((q) => {
-        let a: ts.Expression | undefined = e.arguments[q.index]; if (a && ts.isSpreadElement(a)) stop('spread arguments are outside the subset', a);
+        let a: ts.Expression | undefined = e.arguments[q.index];
         if (a && matters(a) && !q.ty.startsWith('P ')) stop('an argument touches guarded state', a);
         if (!a) return q.dflt ?? (q.ty === 'Val' ? 'Val.undefined' : q.ty.startsWith('Option') ? 'none' : stop('an argument is missing', e));
         if (q.field) { const lit = strip(a), prop = ts.isObjectLiteralExpression(lit) && !lit.properties.some(ts.isSpreadAssignment) ? lit.properties.find((x) => x.name?.getText() === q.field) : undefined; a = prop && ts.isPropertyAssignment(prop) ? prop.initializer : prop && ts.isShorthandPropertyAssignment(prop) ? prop.name : undefined; }

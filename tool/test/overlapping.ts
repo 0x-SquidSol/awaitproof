@@ -64,6 +64,8 @@ const REFUSED: [string, Program, RegExp][] = [
   ['code in a text', { call: "eval('o.store.now(1)'); await o.store.add(1);" }, /only a text/],
   ['code in a text, under another name', { call: "const run = globalThis.eval; run('1'); await o.store.add(1);" }, /only a text/],
   ['code in a text, as a function', { call: "new Function('return 1')(); await o.store.add(1);" }, /only a text/],
+  ['spread arguments, before one that is used', { inside: '  const g = async (a: unknown, n: number, c?: unknown) => { await o.store.add(n); };\n  const two: [number, number] = [7, 8];', call: 'await g(...two, 5);' }, /spread arguments/],
+  ['spread arguments for the store', { inside: '  const two: [number, number] = [7, 8];', call: 'await o.store.add(...two);' }, /spread arguments/],
   ['two constants with one name', { top: PLUS + 'const LIMIT = 5;', call: 'await o.store.add(plus(LIMIT));', b: B }, /two things are called LIMIT/],
   ['two objects with one name', { top: PLUS + 'const R = { fee: 5 };', call: 'await o.store.add(plus(R.fee));', b: 'const R = { fee: 10 };\nexport const plus = (x: number) => x + R.fee;' }, /two things are called R\.fee/],
   ['two functions with one name', { top: PLUS + 'const more = (x: number) => x + 1;', call: 'await o.store.add(plus(more(1)));', b: 'const more = (x: number) => x + 2;\nexport const plus = (x: number) => more(x);' }, /two things are called more/],
