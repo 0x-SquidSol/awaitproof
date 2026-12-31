@@ -58,6 +58,7 @@ open PercolatorTs
 #check (source_taker : SourceTaker)
 #check (source_pick : SourcePick)
 #check (source_pick_succeeds : SourcePickSucceeds)
+#check (source_refused : SourceRefused)
 #check (source_sales : SourceSales)
 #check (source_smaller : SourceSmaller)
 #check (source_from_bytes : SourceFromBytes)
@@ -110,6 +111,7 @@ open PercolatorTs
 #print axioms source_taker
 #print axioms source_pick
 #print axioms source_pick_succeeds
+#print axioms source_refused
 #print axioms source_sales
 #print axioms source_smaller
 #print axioms source_from_bytes

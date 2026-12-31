@@ -3,6 +3,7 @@ import PercolatorTs.RefreshClaim
 import PercolatorTs.ClearClaim
 import PercolatorTs.TakerClaim
 import PercolatorTs.SalesClaim
+import PercolatorTs.RefusedClaim
 import PercolatorTs.KeeperJs
 
 /-!
@@ -145,6 +146,16 @@ def SourcePickSucceeds : Prop :=
     ∃ (t : ReadAt) (n : Nat),
       keeper ofText toBase58 "takerFor" [.list (takers.map atJs), legJs l, marketJs r.hit.m] = .ok (pickedJs (some (t, n))) ∧ t ∈ takers ∧
       (t.key = r.taker.key → r.hit.y = noPosition → r.hit.asks.toNat = n → r.ok ∧ r.hit.qty = r.hit.needed)
+
+/-- **Two takeovers that the file asks for, and that the program refuses although it would do them for less** (`RefusedClaim.lean`): one for its
+    size, and one on a side that was cut, for the cushion of the margin. The amount `n` is what the `takerFor` in the file gives. -/
+def SourceRefused : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String), WireLoads ofText →
+    let asks (r : Call) (t : ReadAt) (n : Nat) := ∀ l : PlacedLeg, l.toLeg = r.hit.x →
+      keeper ofText toBase58 "takerFor" [.list [atJs t], legJs l, marketJs r.hit.m] = .ok (pickedJs (some (t, n)))
+    (∃ (r s : Call) (t : ReadAt) (n : Nat), asks r t n ∧ RefusedForMore r s t.seen n ∧ cushion r.hit.x r.hit.m = 0 ∧
+      n < r.hit.needed ∧ (r.hit.held - n) / 2 < r.hit.smallest) ∧
+    ∃ (r s : Call) (t : ReadAt) (n : Nat), asks r t n ∧ RefusedForMore r s t.seen n ∧ 0 < cushion r.hit.x r.hit.m ∧ r.Allowed
 
 /-- **The `sales` in the file makes one order for each position that can be closed now**, for all of it and within `worst` (`RightSales`). It never
     throws. When the program accepts a call with such an order, the position gets smaller by what was traded, and the price was within

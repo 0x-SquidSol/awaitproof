@@ -4,6 +4,7 @@ import PercolatorTs.Proof
 import PercolatorTs.ClearProof
 import PercolatorTs.TakerProof
 import PercolatorTs.SalesProof
+import PercolatorTs.RefusedProof
 import PercolatorTs.SourceProof
 
 namespace PercolatorTs
@@ -199,6 +200,41 @@ theorem source_from_bytes : SourceFromBytes := by
   have ⟨R, e, read⟩ := reads_right make toBase58 c pid dex p markets keeps sane own filled
   have ⟨answer, i, j⟩ := source_up_to_date ofText toBase58 c pid dex p R markets none loads sane own read
   exact ⟨portfolioJs R, answer, by rw [portfolio_follows, e]; rfl, i, j.trans Classical.not_not⟩
+
+/-- Everything that the translation has of a portfolio is what `records.ts` can have made. -/
+theorem seen_of (t : At) : ∃ R : ReadAt, R.seen = t := by
+  refine ⟨{ key := t.key, value := { toPortfolio := t.value.toPortfolio, legs := t.value.legs.map fun l => { toLeg := l, place := 0 } } }, ?_⟩
+  have legs : (t.value.legs.map fun l => ({ toLeg := l, place := 0 } : PlacedLeg)).map (·.toLeg) = t.value.legs := by
+    rw [List.map_map]; exact List.map_id _
+  unfold ReadAt.seen ReadPortfolio.seen
+  rw [legs]
+
+/-- What the translation gives for a single portfolio, the file gives too. -/
+theorem picks_only {ofText : String → Option Pubkey} {toBase58 : Pubkey → String} (loads : WireLoads ofText) {t : ReadAt} {l : PlacedLeg}
+    {m : Rec.Market} {n : Int} (h : Keeper.takerFor Js.insertion [t.seen] l.toLeg m = some (some (n, t.seen))) :
+    keeper ofText toBase58 "takerFor" [.list [atJs t], legJs l, marketJs m] = .ok (pickedJs (some (t, n))) := by
+  have ⟨_, _, _, _, _, follows, _⟩ := keeper_follows ofText toBase58 loads
+  have ⟨y, runs, e, from_⟩ := follows [t] l m
+  have ⟨y, i, j⟩ := Option.map_eq_some_iff.mp (e.symm.trans h)
+  subst i
+  have ⟨⟨t', n'⟩, i, j⟩ := Option.map_eq_some_iff.mp j
+  subst i
+  have : t' = t := List.mem_singleton.mp (from_ t' n' rfl)
+  have : n' = n := (Prod.mk.inj (Option.some.inj j)).1
+  subst t'; subst n'
+  exact runs
+
+theorem source_refused : SourceRefused := by
+  intro ofText toBase58 loads
+  have ⟨r, s, t, n, refused, uncut, less, _, small⟩ := size_refused
+  have ⟨r', s', t', n', refused', cut, _, allowed⟩ := cushion_refused
+  have ⟨R, e⟩ := seen_of t
+  have ⟨R', e'⟩ := seen_of t'
+  subst e; subst e'
+  refine ⟨⟨r, s, R, n, fun l same => picks_only loads ?_, refused, uncut, less, small⟩,
+    r', s', R', n', fun l same => picks_only loads ?_, refused', cut, allowed⟩
+  · rw [same]; exact refused.2.2.2.1 _
+  · rw [same]; exact refused'.2.2.2.1 _
 
 theorem source_sales : SourceSales := by
   intro ofText toBase58 c pid dex p P markets worst loads sane own read
