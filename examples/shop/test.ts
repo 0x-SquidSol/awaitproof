@@ -135,12 +135,14 @@ const ARROWS: [what: string, write: (t: string) => string, want: RegExp][] = [
   ['given to another function', (t) => `${put(put(short(t), '= (', '= wrap(('), '\n;', '\n);')}declare function wrap<F>(f: F): F;`, /makeGifts has to be a function/],
   ['one of two', (t) => put(short(t), '= (', '= Math.random() > 0.5 ? () => async () => {} : ('), /makeGifts has to be a function/],
   ['that is only declared', (t) => `${t.slice(0, t.indexOf('export function'))}export declare const makeGifts: () => () => Promise<string>;`, /makeGifts has to be a function/],
-  ['that gives a function to another one', (t) => `${put(put(short(t), 'async (', 'wrap(async ('), '\n;', '\n);')}declare function wrap<F>(f: F): F;`, /makeGifts has to give back the function/],
+  ['that gives a function to another one', (t) => `${put(put(short(t), 'async (', 'wrap(async ('), '\n;', '\n);')}declare function wrap<F>(f: F): F;`, /it has to give back the function/],
   ['that gives back a function that gives back the function', (t) => put(short(t), 'async (', '(n: number) => async ('), /this touches guarded state/],
   ['with another `return` before', (t) => put(arrow(t), '  return async (', '  if (Math.random() > 0.5) return async () => { await bank.send(\'me\', 1000); };\n  return async ('), /was not translated/],
   ['with a default that sends', (t) => put(arrow(t), 'bank: Bank }) =>', "bank: Bank }, sent = bank.send('me', 1000)) =>"), /was not translated/],
   ['when other files get something else', (t) => `${put(arrow(t), 'export const makeGifts', 'const makeGifts')}const other = () => 1;\nexport { other as makeGifts };`, /other files get something else as makeGifts/],
 ];
+// The same as a function that handles a request itself, with its store at the top of the file. Each line stays where it is here too.
+const plain = (t: string) => t.replace(/^export function (\w+)\(\{ [^}]* \}: \{ (.*) \}\) \{\n  return ([^]*?^  \};)\n\}$/m, (_, name, types: string, f) => (/\blimit: number/.test(types) ? _ : `declare const ${types.split('; ').join(', ')};\nexport const ${name} = ${f}\n`));
 function lean(name: Name, change: [string, string][], settings: object = {}, namespace = 'T', other = 'export {};', write = (t: string) => t): string {
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true }); fs.copyFileSync(path.join(here, 'tsconfig.json'), path.join(dir, 'tsconfig.json'));
   fs.writeFileSync(path.join(dir, `src/${name}.ts`), write(changed(name, change))); fs.writeFileSync(path.join(dir, 'src/other.ts'), other);
@@ -194,11 +196,12 @@ try {
   }
   for (const [want, list] of FROM) for (const [what, given, first] of list) { const t = lean('gifts', from(given, first), { limit: 'limit' }), r = t.startsWith('refused') ? t : 'translated'; say(want.test(r), `a limit from ${what}: ${r.split('\n')[0]}`); }
   for (const [what, write, want] of ARROWS) { const t = lean('gifts', [], {}, 'T', undefined, write), r = t.startsWith('refused') ? t : 'translated'; say(want.test(r), `an arrow function ${what}: ${r.split('\n')[0]}`); }
-  for (const [how, write, least] of [['an arrow function', arrow, 69], ['an arrow function without a `return`', short, 62]] as const) {
+  const usual = new Map<string, string>(), said = (t: string) => (t.startsWith('refused') ? t.split('\n')[0] : t);
+  for (const [how, write, least] of [['an arrow function', arrow, 69], ['an arrow function without a `return`', short, 62], ['a function that handles a request itself', plain, 52]] as const) {
     let same = 0; const all = [...(['gifts', 'refunds', 'wallet'] as const).flatMap((n) => TRIES[n].map(([what, change, , settings]) => [n, `${n}, ${what}`, change, settings] as const)), ...REFUSED.map(([what, change, , settings]) => ['gifts', what, change, settings] as const)];
     for (const [name, what, change, settings] of all) { // of a refusal, only what it says: under it stands the code itself
-      const before = changed(name, change); if (write(before) === before || (write === short && short(before) === arrow(before))) continue; // something stands before the `return`
-      const [a, b] = [lean(name, change, settings), lean(name, change, settings, 'T', undefined, write)].map((t) => (t.startsWith('refused') ? t.split('\n')[0] : t)); if (a === b) same++; else say(false, `${what}, as ${how}: ${b.split('\n')[0]}`);
+      const before = changed(name, change); if (write(before) === before || (write === plain && what.includes('given to the entry')) || (write === short && short(before) === arrow(before))) continue; // something stands before the `return`
+      if (!usual.has(what)) usual.set(what, said(lean(name, change, settings))); const a = usual.get(what)!, b = said(lean(name, change, settings, 'T', undefined, write)); if (a === b || (write === plain && a.startsWith('refused') && b.startsWith('refused'))) same++; else say(false, `${what}, as ${how}: ${b.split('\n')[0]}`);
     }
     say(same >= least, `${same} programs as ${how}: the same as before`);
   }

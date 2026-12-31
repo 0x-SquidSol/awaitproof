@@ -26,6 +26,7 @@ jobs:
       - run: node tool/test/records.ts
       - run: node tool/test/overlapping.ts
       - run: node tool/test/nan.ts
+      - run: node tool/test/plain.ts
       - run: node tool/test/source.ts
       - run: node tool/test/cli.ts
       - run: node tool/test/cli.ts packed
