@@ -1,4 +1,6 @@
 import Awaitproof.Core
+import Awaitproof.Claims
+import Awaitproof.ProveClaim
 import Awaitproof.Big
 import Awaitproof.Js
 import Awaitproof.Bytes
