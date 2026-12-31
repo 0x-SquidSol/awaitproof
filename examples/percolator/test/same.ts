@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { amounts, carries, crowds, dead, decides, inputs, lists, load, offers, picks, portfolios, refreshes, risks, sellers, sells } from './run.ts';
+import { amounts, carries, crowds, dead, decides, inputs, lists, load, offers, parts, picks, portfolios, portions, refreshes, risks, sellers, sells } from './run.ts';
 const here = path.join(import.meta.dirname, '..'), k = await load(fs.readFileSync(path.join(here, 'source/src/next/keeper.ts'), 'utf8')), all = inputs(3000);
 // also what `Sane` rules out, where the two formulas may differ but the translation may not: units that don't add up
 const odd = inputs(1000).map((i) => ({ ...i, l: { ...i.l, side: 1 + (Number(i.bps) % 2), rawBasis: 7n }, m: { ...i.m, rawBasisLong: i.bps % 5n, oiLong: i.bps % 3n } }));
@@ -25,6 +25,9 @@ console.log(`toRefresh lists ${[0, 1, 2, 3, 4, 5].map((n) => `${n}: ${order.filt
 const money = amounts(4000), carried = money.map((c) => carries(k, c)), spent = path.join(here, '.lake/carried.txt'), count = (f: (x: string) => boolean) => carried.filter((x) => f(x.split(' ')[1])).length;
 fs.writeFileSync(spent, money.map(({ p, money, m }, i) => [p.capital, p.totalLockedMm, p.totalIm, money, m.minMm, m.imBps, m.markPrice, carried[i].replace('throws', '-1')].join(' ')).join('\n'));
 console.log(`affordable says 0 ${count((x) => x === '0')} times, more than 64 bits hold ${count((x) => x !== 'throws' && BigInt(x) >= 1n << 64n)} times; it throws ${count((x) => x === 'throws')} times`);
+const pieces = parts(4000), shares = pieces.map((c) => portions(k, c)), parted = path.join(here, '.lake/parted.txt'), give = (n: number) => shares.filter((x) => x !== 'throws' && x.split(',').length === n).length;
+fs.writeFileSync(parted, pieces.map(({ contracts, l, m }, i) => [contracts, l.side, l.rawBasis, m.oiLong, m.oiShort, m.rawBasisLong, m.rawBasisShort, m.markPrice, m.minMm, m.mmBps, m.imBps, m.liqFeeBps].join(' ') + `|${shares[i]}`).join('\n'));
+console.log(`portions gives one amount ${give(1)} times, two ${give(2)} times, three ${give(3)} times; it throws ${shares.filter((x) => x === 'throws').length} times`);
 const asked = offers(4000), chosen = asked.map((c) => picks(k, c)), offered = path.join(here, '.lake/offered.txt');
 fs.writeFileSync(offered, asked.map(({ takers, l, m }, i) => [[l.at, l.side, m.minMm, m.imBps, m.markPrice].join(' '), ...takers.map((p) => [p.capital, p.totalLockedMm, p.totalIm, ...p.legs.flatMap((l) => [l.at, l.side])].join(' '))].join(';') + `|${chosen[i]}`).join('\n'));
 console.log(`takerFor picks the first ${chosen.filter((x) => x.startsWith('0 ')).length} times, another one ${chosen.filter((x) => /^[1-9]\d* /.test(x)).length} times, nobody ${chosen.filter((x) => x === 'nobody').length} times; it throws ${chosen.filter((x) => x === 'throws').length} times`);
@@ -108,6 +111,15 @@ def refreshed (r : String) : Bool :=
       | _ => false
     | _ => false
   | _ => false
+def parted (r : String) : Bool :=
+  match r.splitOn "|" with
+  | [given, said] => match (given.splitOn " ").map String.toInt! with
+    | [contracts, side, raw, ol, os, rl, rs, mark, least, mm, im, fee] =>
+      let l := { Rec.Leg.readBytes ByteArray.empty with side := UInt8.ofNat side.toNat, rawBasis := u raw }
+      let m := { Rec.Market.readBytes ByteArray.empty with oiLong := u ol, oiShort := u os, rawBasisLong := u rl, rawBasisShort := u rs, markPrice := u mark, minMm := u least, mmBps := u mm, imBps := u im, liqFeeBps := u fee }
+      said == (match Keeper.portions contracts l m with | none => "throws" | some l => ",".intercalate (l.map toString))
+    | _ => false
+  | _ => false
 def carried (r : String) : Bool :=
   match (r.splitOn " ").map String.toInt! with
   | [capital, locked, margins, money, minMm, rate, mark, spare, contracts] =>
@@ -142,6 +154,9 @@ def offered (r : String) : Bool :=
   IO.println s!"takers: {(rows.filter offered).size} of {rows.size} the same"
   for r in (rows.filter (!offered ·)).toList.take 2 do IO.println s!"DIFFERENT {r}"
 #eval show IO Unit from do
+  let rows := (← IO.FS.lines ${JSON.stringify(parted.replace(/\\/g, '/'))})
+  IO.println s!"portions: {(rows.filter parted).size} of {rows.size} the same"
+  for r in (rows.filter (!parted ·)).toList.take 2 do IO.println s!"DIFFERENT {r}"
   let rows := (← IO.FS.lines ${JSON.stringify(spent.replace(/\\/g, '/'))})
   IO.println s!"amounts: {(rows.filter carried).size} of {rows.size} the same"
   for r in (rows.filter (!carried ·)).toList.take 2 do IO.println s!"DIFFERENT {r}"

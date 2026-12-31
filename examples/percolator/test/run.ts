@@ -5,9 +5,10 @@ export type Input = { l: Record<string, any>; m: Record<string, any>; bps: bigin
 export type Case = { p: { capital: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; ours: number };
 export type Risk = { p: { capital: bigint; totalLockedMm: bigint; totalMm: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; slot: bigint };
 export type Crowd = { all: Case['p'][]; list: Record<string, any>[]; missing: number; ours: number };
-export type Keeper = { deadLegs(p: object, markets: Map<string, any>): Record<string, any>[]; toRefresh(l: object[], markets: Map<string, any>, ours?: Set<string>): { key: number }[]; takeable(p: object, markets: Map<string, any>, slot: bigint): Record<string, any>[]; contractsOf(l: object, m: object): bigint; isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint; spare(p: object): bigint; affordable(money: bigint, m: object): bigint; takerFor(takers: object[], l: object, m: object): { taker: { key: number }; contracts: bigint } | null; sales(p: object, markets: Map<string, any>, slot: bigint, worstBps: bigint): Record<string, any>[]; smaller(qty: bigint): bigint[] };
+export type Keeper = { deadLegs(p: object, markets: Map<string, any>): Record<string, any>[]; toRefresh(l: object[], markets: Map<string, any>, ours?: Set<string>): { key: number }[]; takeable(p: object, markets: Map<string, any>, slot: bigint): Record<string, any>[]; contractsOf(l: object, m: object): bigint; isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint; spare(p: object): bigint; affordable(money: bigint, m: object): bigint; takerFor(takers: object[], l: object, m: object): { taker: { key: number }; contracts: bigint } | null; sales(p: object, markets: Map<string, any>, slot: bigint, worstBps: bigint): Record<string, any>[]; smaller(qty: bigint): bigint[]; portions(contracts: bigint, l: object, m: object): bigint[] };
 export type Amount = { p: Record<string, bigint>; money: bigint; m: Record<string, bigint> };
 export type Offer = { takers: { capital: bigint; totalLockedMm: bigint; totalIm: bigint; legs: { at: number; side: number }[] }[]; l: { at: number; side: number }; m: Record<string, bigint> };
+export type Part = { contracts: bigint; l: { side: number; rawBasis: bigint }; m: Record<string, bigint> };
 export type Seller = Risk & { worst: bigint; qty: bigint };
 /** The file without its imports, which these functions don't need: only `U64_MAX`, as `wire.ts` has it. */
 export async function load(text: string): Promise<Keeper> {
@@ -129,5 +130,18 @@ export function inputs(n: number): Input[] {
     return { l: { side, rawBasis: side === 0 || units === 0n ? 0n : u64(one([units, upTo(units) + 1n])) },
       m: { status: Number(one([0n, 0n, 0n, 1n, 2n])), oiLong, oiShort, rawBasisLong: u64(rawBasisLong), rawBasisShort: u64(rawBasisShort), markPrice: amount(), minMm: amount(), insurance: amount(), insFronted: amount(), realizedPool: amount(), totalPosPnl: owed, maxFrontBps: Number(upTo(10_001n)) },
       bps: upTo(10_001n), gain: owed === 0n ? 0n : one([owed, upTo(owed) + 1n]) };
+  });
+}
+
+/** The amounts to ask for in a takeover, or that this throws. */
+export function portions(k: Keeper, { contracts, l, m }: Part): string { try { return k.portions(contracts, l, m).join(','); } catch { return 'throws'; } }
+
+/** Positions and markets for that. Half of the sides were cut, and seldom there is no price, no rate, or a fee as high as the margin. */
+export function parts(n: number): Part[] {
+  let s = 77n; const next = () => (s = (s * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n)) >> 11n, upTo = (n: bigint) => next() % n, seldom = (x: bigint, or: bigint) => (upTo(15n) === 0n ? or : x), one = (...l: bigint[]) => l[Number(upTo(BigInt(l.length)))];
+  return Array.from({ length: n }, () => {
+    const units = 1n + upTo(one(10n, 10n ** 6n, 10n ** 9n, 10n ** 13n)), left = one(units, units, upTo(units + 1n), units - upTo(1n + units / 5n)), rawBasis = seldom(1n + upTo(units), 0n), side = Number(seldom(1n + upTo(2n), 0n)), held = (rawBasis * left) / units;
+    const [oiShort, rawBasisShort] = side === 1 ? [upTo(100n), 100n] : [left, units], [oiLong, rawBasisLong] = side === 1 ? [left, units] : [upTo(100n), 100n], mmBps = seldom(1n + upTo(1000n), 0n);
+    return { contracts: one(held, held + 1n, upTo(held + 1n), upTo(held + 1n), upTo(2n ** 70n)), l: { side, rawBasis }, m: { oiLong, oiShort, rawBasisLong, rawBasisShort, markPrice: seldom(1n + upTo(one(10n ** 4n, 10n ** 8n, 10n ** 12n)), 0n), minMm: upTo(one(1n, 10n, 10n ** 6n)), mmBps, imBps: seldom(1n + upTo(10_000n), 0n), liqFeeBps: seldom(upTo(1n + mmBps), mmBps + 1n) } };
   });
 }

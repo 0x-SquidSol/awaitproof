@@ -10,7 +10,7 @@
   "source": [{ "file": "src/next/records.ts", "out": "PercolatorTs/GeneratedSource.lean", "name": "Records.source" }],
   "imports": ["PercolatorTs.Portfolio"],
   "made": { "class": "PublicKey", "lean": "LeanSVM.Verify.Pubkey" },
-  "from": "percolator-cli at 5a4afcd5a6e47d8caf303e1f781306943dab4779 (Apache-2.0)",
+  "from": "percolator-cli at 6cd66cb429347230394059178acc47842c77eb0e (Apache-2.0)",
   "modules": {
     "@solana/web3.js": "web3.d.ts"
   }

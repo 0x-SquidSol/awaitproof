@@ -31,6 +31,11 @@ def pickedJs : Option (ReadAt × Int) → V Pubkey
   | some (t, n) => .obj [("taker", atJs t), ("contracts", .big n)]
   | none => .null
 
+/-- What `smallestPiece` gives: a number, or `null`. -/
+def orNullJs : Option Int → V Pubkey
+  | some n => .big n
+  | none => .null
+
 /-- What a function of the source gives, and what its translation gives, when these are the same elements, and all of them are from
     `xs`: `js` is how one looks in JavaScript, and `pr` is what the translation has of it. -/
 def SameList {α β : Type} (js : α → V Pubkey) (pr : α → β) (xs : List α) (o : Out Pubkey) (x : Option (List β)) : Prop :=

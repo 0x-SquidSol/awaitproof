@@ -46,6 +46,9 @@ def KeeperFollows : Prop :=
       SamePick takers (keeper ofText toBase58 "takerFor" [.list (takers.map atJs), legJs l, marketJs m])
         (Keeper.takerFor Js.insertion (takers.map ReadAt.seen) l.toLeg m)) ∧
     (∀ qty : Int, keeper ofText toBase58 "smaller" [.big qty] = result (Keeper.smaller qty) fun l => .list (l.map .big)) ∧
+    (∀ (contracts : Int) (l : PlacedLeg) (m : Rec.Market),
+      keeper ofText toBase58 "portions" [.big contracts, legJs l, marketJs m] =
+        result (Keeper.portions contracts l.toLeg m) fun l => .list (l.map .big)) ∧
     ∀ markets : String → Option Rec.Market,
       (∀ (P : ReadPortfolio) (ours : Option (String → Bool)),
         keeper ofText toBase58 "isUpToDate" [portfolioJs P, marketsJs markets, oursJs ours] =

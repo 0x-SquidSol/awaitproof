@@ -49,6 +49,13 @@ theorem marketOf_follows (toBase58 : Pubkey → String) (markets : String → Op
     inKeeper w (n + 100) Keeper.top.marketOf [marketsJs markets, legJs l] k = orThrow (Keeper.marketOf toBase58 markets l.toLeg) fun m => k (marketJs m) := by
   have := text l.market
   agree [] keeping []
+theorem smallestPiece_follows (isCut : Bool) : inKeeper w (n + 100) Keeper.top.smallestPiece [marketJs m, .bool isCut] k =
+    orThrow (Keeper.smallestPiece m isCut) fun r => k (orNullJs r) := by
+  agree [divUp_follows w, max_follows w] keeping [Keeper.divUp, Keeper.max]
+theorem portions_follows (limit : w.value "./wire.js" "U64_MAX" = some (.big Keeper.U64_MAX)) :
+    inKeeper w (n + 200) Keeper.top.portions [.big a, legJs l, marketJs m] k = orThrow (Keeper.portions a l.toLeg m) fun r => k (.list (r.map .big)) := by
+  agree [divUp_follows w, min_follows w, contractsOf_follows w, smallestPiece_follows w]
+    keeping [Keeper.min, Keeper.divUp, Keeper.contractsOf, Keeper.smallestPiece, Keeper.U64_MAX]
 end
 
 end PercolatorTs

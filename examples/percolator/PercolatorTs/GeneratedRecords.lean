@@ -1,5 +1,5 @@
 /-
-Made by awaitproof from src/next/records.ts, percolator-cli at 5a4afcd5a6e47d8caf303e1f781306943dab4779 (Apache-2.0). Don't change it by hand.
+Made by awaitproof from src/next/records.ts, percolator-cli at 6cd66cb429347230394059178acc47842c77eb0e (Apache-2.0). Don't change it by hand.
 -/
 import Awaitproof.Bytes
 import PercolatorTs.Portfolio

@@ -1,5 +1,5 @@
 /-
-Made by awaitproof from src/next/keeper.ts, percolator-cli at 5a4afcd5a6e47d8caf303e1f781306943dab4779 (Apache-2.0). Don't change it by hand.
+Made by awaitproof from src/next/keeper.ts, percolator-cli at 6cd66cb429347230394059178acc47842c77eb0e (Apache-2.0). Don't change it by hand.
 -/
 import Awaitproof.Big
 import Awaitproof.Js
@@ -107,7 +107,7 @@ def isUpToDate (toBase58 : LeanSVM.Verify.Pubkey → String) (p : PercolatorTs.P
         some (decide (((v₁₇ = true) ∧ ((l.lockedMm.toNat : Int) ≤ (l.cachedMm.toNat : Int))) ∧ (((p.capital.toNat : Int) = (0 : Int)) ∨ ((l.lockedMm.toNat : Int) = (l.cachedMm.toNat : Int)))))) p.legs
   some v₁₈
 
-/-- src/next/keeper.ts:170 -/
+/-- src/next/keeper.ts:192 -/
 def contractsOf (l : Percolator.Rec.Leg) (m : Percolator.Rec.Market) : Option Int := do
   let v₁₉ := (if ((l.side.toNat : Int) = LONG) then ((m.oiLong.toNat : Int), (m.rawBasisLong.toNat : Int)) else ((m.oiShort.toNat : Int), (m.rawBasisShort.toNat : Int)))
   let all := v₁₉.1
@@ -155,7 +155,7 @@ def takeable (toBase58 : LeanSVM.Verify.Pubkey → String) (engine : Js.Engine) 
       (if (x > y) then (-(1 : Int)) else (if (x < y) then (1 : Int) else (0 : Int)))) v₃₃
   some v₃₅
 
-/-- src/next/keeper.ts:157 -/
+/-- src/next/keeper.ts:179 -/
 def deadLegs (toBase58 : LeanSVM.Verify.Pubkey → String) (p : PercolatorTs.Portfolio) (markets : (String → Option Percolator.Rec.Market)) : Option (List Percolator.Rec.Leg) := do
   let v₃₉ ← Js.filter (fun l => do
       let v₃₆ ← (marketOf toBase58 markets l)
@@ -222,7 +222,7 @@ def takerFor (engine : Js.Engine) (takers : (List PercolatorTs.At)) (l : Percola
   let fitting := v₅₈
   some fitting[0]?
 
-/-- src/next/keeper.ts:181 -/
+/-- src/next/keeper.ts:203 -/
 def sales (toBase58 : LeanSVM.Verify.Pubkey → String) (p : PercolatorTs.Portfolio) (markets : (String → Option Percolator.Rec.Market)) (slot : Int) (worstBps : Int) : Option (List (Int × LeanSVM.Verify.Pubkey × Int × Int × Bool)) := do
   let v₆₃ ← Js.flatMap (fun l => do
       let v₅₉ ← (marketOf toBase58 markets l)
@@ -241,12 +241,52 @@ def sales (toBase58 : LeanSVM.Verify.Pubkey → String) (p : PercolatorTs.Portfo
         some [(limit, l.market, (l.marketId.toNat : Int), maxQty, takerBuys)]) p.legs
   some v₆₃
 
-/-- src/next/keeper.ts:193 -/
+/-- src/next/keeper.ts:215 -/
 def smaller (qty : Int) : Option (List Int) := do
   let v₆₄ ← Big.div qty (4 : Int)
   let v₆₅ ← Big.div qty (16 : Int)
   let v₆₆ ← Js.filter (fun q => do
       some (decide (q > (0 : Int)))) [qty, v₆₄, v₆₅]
   some v₆₆
+
+/-- src/next/keeper.ts:140 -/
+def smallestPiece (m : Percolator.Rec.Market) (isCut : Bool) : Option (Option Int) := do
+  if ((m.mmBps.toNat : Int) ≤ (m.liqFeeBps.toNat : Int)) then
+    some none
+  else do
+    let worth : Int → Option Int := fun money => do
+      let v₆₉ ← (divUp (money * COIN) (m.markPrice.toNat : Int))
+      some v₆₉
+    let v₇₁ : Int ← if (isCut = true) then (do
+        let v₇₀ ← Big.div (m.markPrice.toNat : Int) COIN
+        some ((6 : Int) + ((2 : Int) * v₇₀))) else (some (6 : Int))
+    let rounding := v₇₁
+    let v₇₂ ← (divUp ((m.minMm.toNat : Int) * BPS) (m.mmBps.toNat : Int))
+    let v₇₃ ← (worth v₇₂)
+    let v₇₄ ← (divUp (rounding * BPS) ((m.mmBps.toNat : Int) - (m.liqFeeBps.toNat : Int)))
+    let v₇₅ ← (worth v₇₄)
+    some (some (max v₇₃ v₇₅))
+
+/-- src/next/keeper.ts:152 -/
+def portions (contracts : Int) (l : Percolator.Rec.Leg) (m : Percolator.Rec.Market) : Option (List Int) := do
+  let v₆₇ := (if ((l.side.toNat : Int) = LONG) then ((m.oiLong.toNat : Int), (m.rawBasisLong.toNat : Int)) else ((m.oiShort.toNat : Int), (m.rawBasisShort.toNat : Int)))
+  let all := v₆₇.1
+  let units := v₆₇.2
+  let v₆₈ ← (contractsOf l m)
+  let held := v₆₈
+  let isCut := decide (units > all)
+  let v₇₆ ← (smallestPiece m isCut)
+  let smallest := v₇₆
+  match smallest with
+  | none =>
+    some [U64_MAX]
+  | some smallest' => do
+    let v₇₈ : Int ← if (isCut = true) then (do
+        let v₇₇ ← (divUp contracts (2000000 : Int))
+        some v₇₇) else (some (0 : Int))
+    let extra := ((6 : Int) + v₇₈)
+    let v₇₉ ← (divUp ((extra * BPS) * COIN) ((m.imBps.toNat : Int) * (m.markPrice.toNat : Int)))
+    let careful := (min (contracts - v₇₉) (held - ((2 : Int) * smallest')))
+    some ([U64_MAX] ++ (if (contracts < held) then [contracts] else []) ++ (if (careful ≥ smallest') then [careful] else []))
 
 end Keeper

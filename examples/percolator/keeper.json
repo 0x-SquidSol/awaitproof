@@ -1,7 +1,7 @@
 {
   "root": "source",
   "file": "src/next/keeper.ts",
-  "functions": ["marginNeeded", "payable", "isUpToDate", "contractsOf", "takeable", "deadLegs", "toRefresh", "spare", "affordable", "takerFor", "sales", "smaller"],
+  "functions": ["marginNeeded", "payable", "isUpToDate", "contractsOf", "takeable", "deadLegs", "toRefresh", "spare", "affordable", "takerFor", "sales", "smaller", "portions"],
   "source": [
     { "file": "src/next/keeper.ts", "out": "PercolatorTs/GeneratedKeeperSource.lean", "name": "Keeper.source" },
     { "file": "src/next/wire.ts", "out": "PercolatorTs/GeneratedWireSource.lean", "name": "Wire.source" }
@@ -15,7 +15,7 @@
     "Portfolio": "PercolatorTs.Portfolio",
     "At<Portfolio>": "PercolatorTs.At"
   },
-  "from": "percolator-cli at 5a4afcd5a6e47d8caf303e1f781306943dab4779 (Apache-2.0)",
+  "from": "percolator-cli at 6cd66cb429347230394059178acc47842c77eb0e (Apache-2.0)",
   "opaque": {
     "PublicKey": {
       "lean": "LeanSVM.Verify.Pubkey",
