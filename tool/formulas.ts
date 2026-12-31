@@ -6,7 +6,9 @@
 //
 // A `bigint` becomes an `Int`: exact, of any size, and it may be negative. `a / b` rounds toward 0, as in JavaScript, and
 // throws when b is 0. A function that could throw gives back an `Option`, and `none` means that it threw.
-// A `number` may only be compared, or turned into a `bigint`, so its rounding never matters.
+// A `number` may only be compared, or turned into a `bigint`, so its rounding never matters. In Lean it is a whole number. That is right for a length
+// and for the field of a record, which has an unsigned type in Lean, such as `UInt8`. But a function can also be called with `NaN` or `1.5`. So one that is
+// given a `number` directly is refused, unless `wholeNumbers` says that it only gets whole ones. Then that is an assumption.
 // A `Map` or a `Set` with texts as keys becomes a function from texts: nothing here changes one.
 // `sort` changes its list, so it may only stand right behind `filter` or `map`, which make a new one. How an engine sorts is left
 // open (`Js.Engine`): the order is known only once the comparison is proved to be consistent.
@@ -22,6 +24,7 @@ type Config = {
   // a method does: it gets another one, and says whether the two are equal.
   opaque?: Record<string, { lean: string; methods: Record<string, 'String' | '='> }>;
   modules?: Record<string, string>; // a package -> a file with the types of what is used from it
+  wholeNumbers?: boolean; // the functions are never called with a `number` that isn't a whole one
   from: string; // where the file comes from, for the first line of what is written
 };
 export class Refused extends Error {}
@@ -66,6 +69,8 @@ export function formulas(configPath: string, readSource: (file: string) => strin
   const lean = (t: Ty): string => (t === 'any' ? stop('nothing says what this empty list is of') : t === 'bool' ? 'Bool' : t === 'str' ? 'String' : t === 'set' ? '(String → Bool)' : typeof t === 'string' ? 'Int' : 'record' in t ? records.get(t.record)! : 'opaque' in t ? config.opaque![t.opaque].lean
     : 'takes' in t ? stop('a function can only be called') : 'list' in t ? `(List ${lean(t.list)})` : 'map' in t ? `(String → Option ${lean(t.map)})` : 'opt' in t ? `(Option ${lean(t.opt)})` : 'orNull' in t ? `(Option ${lean(t.orNull)})` : 'fields' in t ? `(${t.fields.map(([, f]) => lean(f)).join(' × ')})` : `(${t.pair.map(lean).join(' × ')})`);
   const isObject = (t: Ty) => t === 'set' || typeof t === 'object' && !('opt' in t) && !('orNull' in t) && !('takes' in t); // never false in a test, unlike 0 or ''
+  // a record says itself, in Lean, what its numbers are
+  const hasNumber = (t: Ty): boolean => t === 'num' || typeof t === 'object' && ('list' in t ? hasNumber(t.list) : 'map' in t ? hasNumber(t.map) : 'opt' in t ? hasNumber(t.opt) : 'orNull' in t ? hasNumber(t.orNull) : 'pair' in t ? t.pair.some(hasNumber) : 'fields' in t && t.fields.some(([, f]) => hasNumber(f)));
   const same = (a: Ty, b: Ty) => JSON.stringify(a) === JSON.stringify(b);
   // What two ways through the same code give, when it is the same kind of thing. `[]` goes with every list.
   const either = (a: Ty, b: Ty): Ty | undefined => { const of = (t: Ty) => (typeof t === 'object' && 'list' in t ? t.list : undefined); return same(a, b) || (of(a) && of(b) === 'any') ? a : of(b) && of(a) === 'any' ? b : undefined; };
@@ -331,7 +336,8 @@ export function formulas(configPath: string, readSource: (file: string) => strin
   }
 
   const top = file.statements.flatMap((x): (ts.FunctionDeclaration | ts.VariableDeclaration)[] => (ts.isFunctionDeclaration(x) ? [x] : ts.isVariableStatement(x) ? [...x.declarationList.declarations] : []));
-  for (const name of config.functions) { const d = top.find((x) => x.name?.getText() === name) ?? stop(`no ${name} in ${config.file}`); if (exportedElse(d.getSourceFile(), checker, name, symbolOf(d.name!))) stop(`other files get something else as ${name}`, d); fn(symbolOf(d.name!), d); }
+  for (const name of config.functions) { const d = top.find((x) => x.name?.getText() === name) ?? stop(`no ${name} in ${config.file}`); if (exportedElse(d.getSourceFile(), checker, name, symbolOf(d.name!))) stop(`other files get something else as ${name}`, d); const { params } = fn(symbolOf(d.name!), d);
+    if (!config.wholeNumbers && params.some((p) => hasNumber(p.ty))) stop(`${name} is given a \`number\`, which could be NaN or 1.5. If it is always a whole number, say so with \`"wholeNumbers": true\` in the settings`, d); }
   // a changed function would not be the one that was read
   const names = new Set([...fns.keys(), ...consts.keys()]);
   changed(files, checker, names, (n) => stop('this is changed after it is made', n));

@@ -139,7 +139,7 @@ const REFUSED: [string, string, RegExp, More?][] = [
   ['a list that is changed', 'const m = l.filter((x) => x > k);\n  m.push(k);\n  return m;', /outside the subset/],
 ];
 
-let bad = 0; const say = (ok: boolean, what: string) => { if (!ok) bad++; console.log(`${ok ? 'ok ' : 'BAD'} ${what}`); };
+let bad = 0, numbers = 0; const say = (ok: boolean, what: string) => { if (!ok) bad++; console.log(`${ok ? 'ok ' : 'BAD'} ${what}`); };
 const lists = [[], [1n], [3n, 1n, 2n], [0n, 5n], [5n, 0n, 7n], [2n, 2n, 1n], [-3n, 4n, -1n, 4n, 9n], [6n, 5n, 4n, 3n, 2n, 1n]], ks = [0n, 1n, 4n, -7n, 100n], inputs = lists.flatMap((l) => ks.map((k) => ({ l, k })));
 try {
   const parts: string[] = [], show = (kind: string) => (kind === 'list' ? '(fun x => ",".intercalate (x.map toString))' : kind === 'maybe' ? '(fun x => match x with | some x => toString x | none => "null")' : 'toString'), want: string[] = [];
@@ -157,5 +157,12 @@ try {
   for (const [name, body, why, more] of REFUSED) { try { translate(body, more); say(false, `refused: ${name}: it was translated`); } catch (e) { if (!(e instanceof Refused)) { say(false, `refused: ${name}: it crashed: ${e}`); continue; } say(why.test(e.message), `refused: ${name}: ${e.message.split('\n')[0]}`); } }
   fs.writeFileSync(path.join(dir, 'a.ts'), 'const f = (k: bigint) => k + 1n;\nconst g = (k: bigint) => k + 2n;\nexport { g as f };'); let why = 'it was translated'; try { formulas(config); } catch (e: any) { why = e.message.split('\n')[0]; }
   say(/something else/.test(why), `refused: a function that others get under this name: ${why}`);
+  // a `number` from outside could be NaN or 1.5, which Lean's whole numbers don't have
+  const NUMBERS = ['export const f = (a: number, b: number) => (!(a < b) ? (a >= b ? 1n : 3n) : 2n);', 'export const f = (a: number) => BigInt(a);', 'export const f = (l: number[]) => l.every((x) => x > 1);', 'export const f = (m: ReadonlyMap<string, number>, k: bigint) => k;', 'export function f(k: bigint, a?: number) { return k; }'];
+  for (const text of NUMBERS) for (const whole of [false, true]) {
+    fs.writeFileSync(path.join(dir, 'a.ts'), text); const at = path.join(dir, 'n.json'); fs.writeFileSync(at, JSON.stringify({ ...JSON.parse(fs.readFileSync(config, 'utf8')), wholeNumbers: whole })); let what = 'it was translated'; try { formulas(at); } catch (e) { if (!(e instanceof Refused)) throw e; what = e.message.split('\n')[0]; }
+    if (!whole) say(/could be NaN or 1\.5/.test(what), `refused: ${text}: ${what}`); else say(what === 'it was translated', `with whole numbers: ${text}: ${what}`);
+  }
+  numbers = 2 * NUMBERS.length;
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-console.log(bad ? `${bad} wrong` : `all ${SAME.length + REFUSED.length + 1} as they should be`); process.exit(bad ? 1 : 0);
+console.log(bad ? `${bad} wrong` : `all ${SAME.length + REFUSED.length + numbers + 1} as they should be`); process.exit(bad ? 1 : 0);
