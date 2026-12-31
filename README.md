@@ -122,8 +122,8 @@ node test.ts       # shows the 120 in Node, and that the first proof fails for t
 
 [`examples/percolator`](examples/percolator) is the large example: the keeper of [percolator-cli](https://github.com/aeyakovenko/percolator-cli), a
 TypeScript client of an on-chain program that is itself proved in Lean. It proves that the keeper decides what the program's own definitions say. It also found
-three bugs that could stop a takeover. They were fixed after that. For the fix there is a proof of when it always works, and an example of a rare case that
-it misses. What is proved, what was found and how to run it
+three bugs that could stop a takeover. They were fixed after that. For the fix there is a proof of when it always works, and examples of two rare cases
+that it misses. What is proved, what was found and how to run it
 stands in [its own README](examples/percolator/README.md).
 
 ## Checking the translation

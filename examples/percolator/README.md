@@ -42,7 +42,7 @@ that takeover isn't sent. It takes a very cheap coin and a rich taker: at 0.0000
 dollars. A market has at most 10 million coins, so such a market is worth 10 dollars, and this hardly matters today.
 This one is tested in Node, and not proved here. Since `6cd66cb`, that amount is only sent if it is less than the whole position, so it fits.
 
-**4. What the fix does, and a rare case that it misses.** `portions` gives up to three amounts, and the keeper asks for one after the other while it is refused:
+**4. What the fix does, and two rare cases that it misses.** `portions` gives up to three amounts, and the keeper asks for one after the other while it is refused:
 for all of it, for what the money carries, and for a little less.
 
 - **On a side that wasn't cut, the third amount always works**, if there is one. There is one roughly when the taker's money, less 6 of the smallest units, carries the
@@ -51,9 +51,14 @@ for all of it, for what the money carries, and for a little less.
   cut to 7 tenths, with an empty lock, and a taker with 40 dollars. The keeper asks for all of it, for 4 coins and for 3.999999, and is refused each time. 3.999998
   works. This is proved for whole calls on a chain with these numbers. On such a side the taker can get one contract more than was asked for, by the
   rounding, and `portions` leaves no money for the margin of that one.
+- **When the taker's money carries about the smallest piece or slightly less, there is no third amount, although the smallest piece can work**, because the
+  taker also gets the fee. This comes up on both kinds of sides. An example on a side that wasn't cut: `markPrice` 290000, `imBps` 659, `mmBps` 330,
+  `liqFeeBps` 229, `minMm` 1000000, a position of 810001364 contracts with a lock of 1609816, and a taker with 1996911. All of it is refused, and so are 104490136
+  contracts. The smallest piece, 104493211, works. This was calculated in Lean with the program's `Takeover.takeOver`, and isn't proved for a whole call. To ask for the
+  smallest piece last, when there is no other third amount and the position is at least three of them, was enough in 1,529 of 1,530 such made-up states.
 
-Both stand in [`PortionsClaim.lean`](PercolatorTs/PortionsClaim.lean). It is a small thing: no money is lost, and as soon as the price moves a little, the next try can
-work. In 3,000 made-up states with a cut side, it came up 133 times, and each time one contract less was enough. So
+The first two stand in [`PortionsClaim.lean`](PercolatorTs/PortionsClaim.lean). These are small things: no money is lost, and as soon as the price moves a little, the next try can
+work. In 3,000 made-up states with a cut side and a third amount, the second one came up 133 times, and each time one contract less was enough. So
 `- (isCut ? 1n : 0n)` in `careful` would do, as far as that was tried. That isn't proved. The second example above does work with the fix: there it is 3.999999 coins.
 
 **One that was known already, to see whether a proof would have caught it.** Until December 27, `takeable` also listed positions that are worth no contract,
