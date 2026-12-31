@@ -286,6 +286,12 @@ def kept (l : List (V K)) (tests : List (V K)) : Option (List (Bool × V K)) := 
     | _, _ => none
   | _, _ => none
 
+/-- What `flatMap` makes of the lists that its function gave. JavaScript takes anything else as one element; that is stuck here. -/
+def flat : List (V K) → Option (List (V K))
+  | [] => some []
+  | .list l :: r => (flat r).map (l ++ ·)
+  | _ => none
+
 /-! Going through a list. `f` gets an element and its number. JavaScript also gives it the list, and that can't be used here. -/
 section
 variable (go : Ask K → (V K → Out K) → Out K) (f : V K)
@@ -384,6 +390,7 @@ def step (go : Ask K → (V K → Out K) → Out K) : Ask K → (V K → Out K) 
         | _, _, _ => .stuck
       | on, _ => go (.exp env on) fun v => go (.items env args) fun args => match v, name, args with
         | .list l, "map", .list [f] => if isFn f then each go f l 0 fun l => k (.list l) else .stuck
+        | .list l, "flatMap", .list [f] => if isFn f then each go f l 0 fun ls => orStuck (flat ls) fun l => k (.list l) else .stuck
         | .list l, "filter", .list [f] =>
           if isFn f then each go f l 0 fun tests => orStuck (kept l tests) fun r => k (.list (Bytes.kept r)) else .stuck
         | .list l, "every", .list [f] => if isFn f then every go f l 0 k else .stuck
@@ -540,7 +547,7 @@ def libraryLooks (name : String) (args : Nat) : Bool :=
   if name = "from" then args = 2 else ["entries", "values", "fromEntries", "max"].contains name
 /-- The same for methods of a value. Not `values` and `entries`: those of a list give something that is used up by looking. -/
 def looks (name : String) (args : Nat) : Bool :=
-  if name = "map" || name = "filter" || name = "every" || name = "find" then args = 1 else if name = "reduce" then args = 2 else
+  if ["map", "flatMap", "filter", "every", "find"].contains name then args = 1 else if name = "reduce" then args = 2 else
   ["toString", "subarray", "readUInt8", "readUInt16LE", "readUInt32LE", "readBigUInt64LE"].contains name
 
 def Param.names : Param → List String

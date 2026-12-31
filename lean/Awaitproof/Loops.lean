@@ -67,6 +67,23 @@ theorem map_agrees {δ : Type} {out : δ → V K} {pr' : δ → γ} {g : β → 
       | none => rw [m] at h; exact h
       | some l => rw [m] at h; exact h
 
+theorem flat_lists {δ : Type} {out : δ → V K} : ∀ l : List (List δ), flat (l.map fun ys => .list (ys.map out)) = some (l.flatten.map out)
+  | [] => rfl
+  | ys :: l => by simp [flat, flat_lists l]
+
+/-- For `flatMap`, where the function gives lists. Their elements lose nothing in the translation. -/
+theorem flatMap_agrees {out : γ → V K} {g : β → Option (List γ)} {F : List γ → Option T} {k : List (V K) → Out K} (throws : P .throws none)
+    (same : ∀ x i k, go (.call f [js x, .num i, .notYet]) k = orThrow (g (pr x)) fun ys => k (.list (ys.map out)))
+    (rest : ∀ ys, P (k (ys.map out)) (F ys)) (xs : List α) (i : Nat) :
+    P (each go f (xs.map js) i fun ls => orStuck (flat ls) k) (Js.flatMap g (xs.map pr) >>= F) := by
+  have h := map_agrees (P := P) (pr := pr) (g := g) (out := fun ys : List γ => .list (ys.map out)) (pr' := id) (F := fun l => F l.flatten)
+    (k := fun ls => orStuck (flat ls) k) (fun x => g (pr x)) throws same (fun x => by simp) xs i fun l _ => by
+      rw [flat_lists, List.map_id]; exact rest _
+  unfold Js.flatMap
+  cases m : Js.map g (xs.map pr) with
+  | none => rw [m] at h; exact h
+  | some l => rw [m] at h; exact h
+
 theorem kept_filter {g : β → Option Bool} : ∀ (xs : List α) (bs : List Bool), Js.map (fun x => g (pr x)) xs = some bs →
     ∃ ys, kept (xs.map js) (bs.map .bool) = some ys ∧ ∃ zs : List α, (Bytes.kept ys = zs.map js) ∧ Js.filter g (xs.map pr) = some (zs.map pr) ∧
       ∀ z ∈ zs, z ∈ xs ∧ g (pr z) = some true

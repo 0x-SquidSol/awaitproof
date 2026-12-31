@@ -84,6 +84,14 @@ theorem map_eq {β : Type} {f : α → Option β} {g : α → β} : ∀ {l : Lis
   | [], _ => rfl
   | a :: rest, h => by simp [map, h a (by simp), map_eq (l := rest) fun x hx => h x (by simp [hx])]
 
+/-- `list.flatMap(f)`, where `f` gives lists: all their elements, one list after the other. If `f` throws, so does this. -/
+def flatMap {β : Type} (f : α → Option (List β)) (l : List α) : Option (List β) := (map f l).map List.flatten
+
+/-- When `f` never throws here, `flatMap` is the usual one. -/
+theorem flatMap_eq {β : Type} {f : α → Option (List β)} {g : α → List β} {l : List α} (h : ∀ a ∈ l, f a = some (g a)) :
+    flatMap f l = some (l.flatMap g) := by
+  unfold flatMap; rw [map_eq h, List.flatMap_def]; rfl
+
 /-- `list.reduce(f, start)`: from the first to the last. If `f` throws, so does this. -/
 def reduce {β : Type} (f : β → α → Option β) (start : β) : List α → Option β
   | [] => some start

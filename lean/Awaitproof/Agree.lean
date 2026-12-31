@@ -103,7 +103,7 @@ def Side.proof (s : Side) : MetaM Expr := do
 
 /-- These aren't looked into: sums and comparisons, loops, and what is in `keep`. -/
 def isClosed (keep : Name → Bool) (n : Name) : Bool :=
-  [``find, ``run, ``each, ``every, ``findIn, ``reduce, ``sorted, ``Js.every, ``Js.find, ``Js.filter, ``Js.map, ``Js.reduce, ``Js.Engine.sort, ``Decidable.decide, ``ite, ``dite].contains n || keep n ||
+  [``find, ``run, ``each, ``every, ``findIn, ``reduce, ``sorted, ``Js.every, ``Js.find, ``Js.filter, ``Js.map, ``Js.flatMap, ``Js.reduce, ``flat, ``Js.Engine.sort, ``Decidable.decide, ``ite, ``dite].contains n || keep n ||
   [`Int, `Nat, `UInt8, `UInt16, `UInt32, `UInt64, `String, `ByteArray].any (·.isPrefixOf n) || (n.isStr && n.getString!.startsWith "instDecidable")
 
 /-- Can a `match` look at this? -/
