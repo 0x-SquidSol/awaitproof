@@ -7,6 +7,7 @@ const PAGES: [name: string, page: string, lost: boolean, loses?: string[], heart
   ['a goal that is left', T + 'a + b = a := by\n  simp only [Nat.add_comm]', true],
   ['a false sum', T + 'a + b = a := by omega', true],
   ['not the same', T + 'a + b = a := by rfl', true],
+  ['an example that is false', 'theorem t : 2 + 2 = 5 := by decide', true],
   ['another type', T + 'a + b = a := Nat.add_comm a b', true],
   ['nothing to rewrite', T + 'a + b = a := by rw [Nat.mul_comm]', true],
   ['nothing to simplify', 'theorem t (p q : Prop) (h : p) : q := by simp_all only [Nat.add_zero]', true],

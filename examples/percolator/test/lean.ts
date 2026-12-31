@@ -17,7 +17,7 @@ export type Page = { wrong: Wrong[]; clean: string[] };
 
 const DECLARES = /^(?:@\[[^\]]*\] )?(?:private |noncomputable )*(theorem|def|abbrev|structure|instance|loaded|#print) ?(\S*)/;
 const GAVE_UP = /unknown (identifier|constant)|maximum (number of heartbeats|recursion depth)|\(deterministic\) timeout/i; // also inside of another error
-const FAILS = /^(unsolved goals|Tactic `\w+` failed|omega could not prove the goal|`?simp(_all)?`? made no progress|Type mismatch|\(kernel\) .*type mismatch)/;
+const FAILS = /^(unsolved goals|Tactic `\w+` failed|Tactic `decide` proved that the proposition|omega could not prove the goal|`?simp(_all)?`? made no progress|Type mismatch|\(kernel\) .*type mismatch)/;
 const IDLE = /^No goals to be solved/; // a step that has nothing to do any more, because of what failed before it. Alone it isn't a failure: without that step the proof might hold
 
 let running = 0; const waiting: (() => void)[] = [];
