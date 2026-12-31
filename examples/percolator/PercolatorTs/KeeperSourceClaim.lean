@@ -1,7 +1,7 @@
 import PercolatorTs.TakeoverClaim
 import PercolatorTs.RefreshClaim
 import PercolatorTs.ClearClaim
-import PercolatorTs.AffordClaim
+import PercolatorTs.TakerClaim
 import PercolatorTs.KeeperJs
 
 /-!
@@ -40,6 +40,9 @@ def KeeperFollows : Prop :=
       keeper ofText toBase58 "contractsOf" [legJs l, marketJs m] = result (Keeper.contractsOf l.toLeg m) .big) ∧
     (∀ P : ReadPortfolio, keeper ofText toBase58 "spare" [portfolioJs P] = .ok (.big (Keeper.spare P.seen))) ∧
     (∀ (money : Int) (m : Rec.Market), keeper ofText toBase58 "affordable" [.big money, marketJs m] = result (Keeper.affordable money m) .big) ∧
+    (∀ (takers : List ReadAt) (l : PlacedLeg) (m : Rec.Market),
+      SamePick takers (keeper ofText toBase58 "takerFor" [.list (takers.map atJs), legJs l, marketJs m])
+        (Keeper.takerFor Js.insertion (takers.map ReadAt.seen) l.toLeg m)) ∧
     ∀ markets : String → Option Rec.Market,
       (∀ (P : ReadPortfolio) (ours : Option (String → Bool)),
         keeper ofText toBase58 "isUpToDate" [portfolioJs P, marketsJs markets, oursJs ours] =
@@ -109,6 +112,34 @@ def SourceTaker : Prop :=
     ∃ (money : Int) (a : Nat), keeper ofText toBase58 "spare" [portfolioJs P] = .ok (.big money) ∧
       keeper ofText toBase58 "affordable" [.big money, marketJs r.hit.m] = .ok (.big a) ∧
       (r.hit.asks.toNat = a → r.ok ∧ r.hit.qty = r.hit.needed)
+
+/-- **The `takerFor` in the file picks somebody who can take the position, and of those one who can carry most**, as in `TakerMatches`. It gives
+    `null` exactly when none of those can carry anything, and it never throws. -/
+def SourcePick : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (c : Chain) (pid dex : Pubkey) (takers : List ReadAt) (l : PlacedLeg)
+    (m : Rec.Market), WireLoads ofText → Sane c pid dex → OwnRead c pid dex (takers.map ReadAt.seen) → m.imBps ≠ 0 →
+    ∃ answer : Option (ReadAt × Int),
+      keeper ofText toBase58 "takerFor" [.list (takers.map atJs), legJs l, marketJs m] = .ok (pickedJs answer) ∧
+      (answer = none ↔ ∀ x ∈ takers, Suits c x.key l.toLeg → Carries m x.seen 0) ∧
+      ∀ t n, answer = some (t, n) → t ∈ takers ∧ Suits c t.key l.toLeg ∧
+        ∃ most : Nat, n = most ∧ 0 < most ∧ Carries m t.seen most ∧
+          ∀ x ∈ takers, Suits c x.key l.toLeg → ∃ a, Carries m x.seen a ∧ a ≤ most
+
+/-- **The `takerFor` in the file finds a taker, and the takeover works.** One of the keeper's portfolios can pay for the whole position. Then the answer
+    isn't `null`. And if the call is made for the one that was picked, with the amount that came with it, the program does the takeover,
+    under the conditions of `PickedSucceeds`. -/
+def SourcePickSucceeds : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (r : Call) (vault : Pubkey) (takers : List ReadAt) (l : PlacedLeg),
+    WireLoads ofText → Sane r.c r.pid r.dex.key → VaultCovers r.c r.pid r.dex.key vault → r.Distinct →
+    PortfolioOf r.c r.pid r.dex.key r.loser.key → UpToDate r.c r.loser.key → l.toLeg = r.hit.x → 0 < r.hit.held →
+    (r.hit.qty = r.hit.needed → r.Allowed) → r.hit.m.activeLegs.toNat < 2 ^ 63 →
+    HasRate r.hit.m → cushion r.hit.x r.hit.m = 0 → BPS_DEN.toNat % r.hit.m.imBps.toNat = 0 →
+    OwnRead r.c r.pid r.dex.key (takers.map ReadAt.seen) →
+    (∃ x ∈ takers, Suits r.c x.key r.hit.x ∧ (r.hit.m.minMm.toNat : Int) < Keeper.spare x.value.seen ∧
+      (im r.hit.x r.hit.m : Int) ≤ Keeper.spare x.value.seen) →
+    ∃ (t : ReadAt) (n : Nat),
+      keeper ofText toBase58 "takerFor" [.list (takers.map atJs), legJs l, marketJs r.hit.m] = .ok (pickedJs (some (t, n))) ∧ t ∈ takers ∧
+      (t.key = r.taker.key → r.hit.y = noPosition → r.hit.asks.toNat = n → r.ok ∧ r.hit.qty = r.hit.needed)
 
 /-- **From the bytes to the answer, with both files**: `readPortfolio` and `readMarket` in `records.ts` read the accounts, and what they
     give goes to the `isUpToDate` in `keeper.ts`. It says yes exactly when the portfolio is up to date. That the map has each

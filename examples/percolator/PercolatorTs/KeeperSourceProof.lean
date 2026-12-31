@@ -2,7 +2,7 @@ import PercolatorTs.KeeperSourceClaim
 import PercolatorTs.KeeperLists
 import PercolatorTs.Proof
 import PercolatorTs.ClearProof
-import PercolatorTs.AffordProof
+import PercolatorTs.TakerProof
 import PercolatorTs.SourceProof
 
 namespace PercolatorTs
@@ -23,6 +23,8 @@ theorem limit_is {ofText : String → Option Pubkey} (toBase58 : Pubkey → Stri
   rw [limit_from, e]; rfl
 theorem text_is (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (key : Pubkey) :
     (keeperImports ofText toBase58).method key "toBase58" [] = some (some (.str (toBase58 key))) := rfl
+theorem equal_is (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (a b : Pubkey) :
+    (keeperImports ofText toBase58).method a "equals" [.made b] = some (some (.bool (decide (a = b)))) := rfl
 
 /-- A call from another file, as a call inside. -/
 theorem called (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) {f : String} {v : V Pubkey} (args : List (V Pubkey))
@@ -39,12 +41,13 @@ theorem keeper_follows : KeeperFollows := by
   intro ofText toBase58 loads
   have limit := limit_is toBase58 loads
   have text := text_is ofText toBase58
-  refine ⟨fun l m bps => ?_, fun m gain => ?_, fun l m => ?_, fun P => ?_, fun money m => ?_, fun markets => ⟨fun P ours => ?_, fun P slot => ?_, fun P => ?_, fun ps ours => ?_⟩⟩
+  refine ⟨fun l m bps => ?_, fun m gain => ?_, fun l m => ?_, fun P => ?_, fun money m => ?_, fun takers l m => ?_, fun markets => ⟨fun P ours => ?_, fun P slot => ?_, fun P => ?_, fun ps ours => ?_⟩⟩
   · exact (called _ _ _ rfl rfl).trans ((marginNeeded_follows _ 900 l m bps .ok).trans (ok_or_throws ..))
   · exact (called _ _ _ rfl rfl).trans ((payable_follows _ 900 m gain .ok limit).trans (ok_or_throws ..))
   · exact (called _ _ _ rfl rfl).trans ((contractsOf_follows _ 900 l m .ok).trans (ok_or_throws ..))
   · exact (called _ _ _ rfl rfl).trans (spare_follows _ 900 .ok P)
   · exact (called _ _ _ rfl rfl).trans ((affordable_follows _ 900 m money .ok).trans (ok_or_throws ..))
+  · rw [called _ _ _ rfl rfl]; exact takerFor_follows _ (equal_is ofText toBase58) 700 takers l m
   · exact (called _ _ _ rfl rfl).trans ((isUpToDate_follows _ toBase58 markets text limit 800 P ours .ok).trans (ok_or_throws ..))
   · rw [called _ _ _ rfl rfl]; exact takeable_follows _ toBase58 markets text 800 P slot
   · rw [called _ _ _ rfl rfl]; exact deadLegs_follows _ toBase58 markets text 800 P
@@ -57,7 +60,7 @@ theorem source_keeps_nothing : SourceKeepsNothing := fun _ _ => rfl
 theorem source_up_to_date : SourceUpToDate := by
   intro ofText toBase58 c pid dex p P markets ours loads sane own read
   have ⟨b, e, i⟩ := behind_is ours sane own read
-  exact ⟨b, by rw [((keeper_follows ofText toBase58 loads).2.2.2.2.2 markets).1, e]; rfl, i⟩
+  exact ⟨b, by rw [((keeper_follows ofText toBase58 loads).2.2.2.2.2.2 markets).1, e]; rfl, i⟩
 
 /-- When both lists have each market once, elements that look the same are the same. -/
 theorem same_leg {xs : List PlacedLeg} (once : (xs.map (·.market)).Nodup) : ∀ x ∈ xs, ∀ y ∈ xs, x.toLeg = y.toLeg → x = y := by
@@ -88,7 +91,7 @@ theorem listed {toBase58 : Pubkey → String} {c : Chain} {pid dex p : Pubkey} {
 
 theorem source_takeable : SourceTakeable := by
   intro ofText toBase58 c pid dex p P markets loads sane own read
-  have ⟨ys, runs, e, from_⟩ := ((keeper_follows ofText toBase58 loads).2.2.2.2.2 markets).2.1 P c.slot.toNat
+  have ⟨ys, runs, e, from_⟩ := ((keeper_follows ofText toBase58 loads).2.2.2.2.2.2 markets).2.1 P c.slot.toNat
   have ⟨answer, e', is, once, sorted⟩ := takeable_matches toBase58 Js.insertion c pid dex p P.seen markets sane own read
   rw [e'] at e
   have ⟨ys, i, j⟩ := Option.map_eq_some_iff.mp e.symm
@@ -98,7 +101,7 @@ theorem source_takeable : SourceTakeable := by
 
 theorem source_dead : SourceDead := by
   intro ofText toBase58 c pid dex p P markets loads sane own read
-  have ⟨ys, runs, e, from_⟩ := ((keeper_follows ofText toBase58 loads).2.2.2.2.2 markets).2.2.1 P
+  have ⟨ys, runs, e, from_⟩ := ((keeper_follows ofText toBase58 loads).2.2.2.2.2.2 markets).2.2.1 P
   have ⟨answer, e', is, once⟩ := dead_matches toBase58 c pid dex p P.seen markets sane own read
   rw [e'] at e
   have ⟨ys, i, j⟩ := Option.map_eq_some_iff.mp e.symm
@@ -108,7 +111,7 @@ theorem source_dead : SourceDead := by
 
 theorem source_refresh : SourceRefresh := by
   intro ofText toBase58 c pid dex ps markets ours loads sane read
-  have ⟨ys, runs, e, from_⟩ := ((keeper_follows ofText toBase58 loads).2.2.2.2.2 markets).2.2.2 ps ours
+  have ⟨ys, runs, e, from_⟩ := ((keeper_follows ofText toBase58 loads).2.2.2.2.2.2 markets).2.2.2 ps ours
   have ⟨answer, e', is, once, sorted⟩ := refresh_matches toBase58 Js.insertion c pid dex (ps.map ReadAt.seen) markets ours sane read
   rw [e'] at e
   have ⟨ys, i, j⟩ := Option.map_eq_some_iff.mp e.symm
@@ -133,6 +136,44 @@ theorem source_taker : SourceTaker := by
   have ⟨a, e, works⟩ := ready_taker_succeeds r vault P.seen sane covers distinct own current allowed ready few reads rate more
   have ⟨_, _, _, spare, affordable, _⟩ := keeper_follows ofText toBase58 loads
   exact ⟨_, a, spare P, by rw [affordable, e]; rfl, works⟩
+
+theorem source_pick : SourcePick := by
+  intro ofText toBase58 c pid dex takers l m loads sane read rate
+  have ⟨_, _, _, _, _, follows, _⟩ := keeper_follows ofText toBase58 loads
+  have ⟨y, runs, e, from_⟩ := follows takers l m
+  have ⟨answer, e', none_, picked⟩ := taker_matches Js.insertion c pid dex (takers.map ReadAt.seen) l.toLeg m sane read rate
+  rw [e'] at e
+  have ⟨y, i, j⟩ := Option.map_eq_some_iff.mp e.symm
+  subst i; subst j
+  have each : ∀ {P : At → Prop}, (∀ x ∈ takers.map ReadAt.seen, P x) ↔ ∀ x ∈ takers, P x.seen := by simp
+  refine ⟨y, runs, ?_, fun t n h => ?_⟩
+  · rw [each] at none_
+    refine Iff.trans ?_ none_
+    cases y <;> simp
+  · subst h
+    have ⟨_, suits, most, n_is, pos, carries, largest⟩ := picked n t.seen rfl
+    exact ⟨from_ t n rfl, suits, most, n_is, pos, carries, each.mp largest⟩
+
+theorem source_pick_succeeds : SourcePickSucceeds := by
+  intro ofText toBase58 r vault takers l loads sane covers distinct own current same some_ allowed few rate uncut divides read rich
+  have side : r.hit.x.side ≠ SIDE_FLAT := fun flat => by have := flat_has_none r sane own flat; omega
+  have ⟨x, hx, can⟩ := rich
+  have rich : ∃ x ∈ takers.map ReadAt.seen, Suits r.c x.key r.hit.x ∧ (r.hit.m.minMm.toNat : Int) < Keeper.spare x.value ∧
+      (im r.hit.x r.hit.m : Int) ≤ Keeper.spare x.value := ⟨x.seen, List.mem_map_of_mem hx, can⟩
+  have held : r.hit.held ≤ contractsUp r.hit.x r.hit.m := by
+    have ⟨mem, e⟩ := hit_is r side
+    have m : r.hit.m = marketAt r.c r.hit.x.market := by rw [e]; rfl
+    exact contracts_le_up (by rw [m]; exact side_has sane own mem)
+  have ⟨n, t, e, _⟩ := somebody_is_picked Js.insertion r.c r.pid r.dex.key _ r.hit.x r.hit.m sane read rate (by omega) rich
+  have ⟨_, _, _, _, _, follows, _⟩ := keeper_follows ofText toBase58 loads
+  have ⟨y, runs, e', from_⟩ := follows takers l r.hit.m
+  rw [same, e] at e'
+  have ⟨y, i, j⟩ := Option.map_eq_some_iff.mp e'.symm
+  subst i
+  have ⟨⟨t', n'⟩, i, j⟩ := Option.map_eq_some_iff.mp j
+  subst i; cases j
+  exact ⟨t', n, runs, from_ t' n rfl, fun key none_ asks => picked_succeeds Js.insertion r vault _ n t'.seen sane covers distinct own current side
+    allowed few rate uncut divides read rich e key none_ (by omega)⟩
 
 theorem marketJs_inj {a b : Rec.Market} (h : marketJs a = marketJs b) : a = b := by
   cases a; cases b

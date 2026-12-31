@@ -154,4 +154,62 @@ theorem toRefresh_follows (n : Nat) (ps : List ReadAt) (ours : Option (String �
             cases i
             exact (member y hy).1
 
+omit text in
+theorem takerFor_follows (equal : ∀ a b, w.method a "equals" [.made b] = some (some (.bool (decide (a = b))))) (n : Nat) (takers : List ReadAt)
+    (l : PlacedLeg) (m : Rec.Market) :
+    SamePick takers (inKeeper w (n + 300) Keeper.top.takerFor [.list (takers.map atJs), legJs l, marketJs m] .ok)
+      (Keeper.takerFor Js.insertion (takers.map ReadAt.seen) l.toLeg m) := by
+  have throws : SamePick takers .throws none := ⟨none, rfl, rfl, by simp⟩
+  ahead [] keeping []
+  refine filter_agrees (P := SamePick takers) (pr := ReadAt.seen) throws ?_ _ ?_ _
+  · intro t i k
+    agree [] keeping []
+    refine find_agrees (P := fun o x => o = orThrow x fun b => k (.bool b)) (pr := PlacedLeg.toLeg) rfl ?_ _ _ ?_
+    · intro x i k
+      have := equal x.market l.market
+      have := equal l.market x.market
+      agree [] keeping []
+    · intro own _
+      cases own
+      all_goals agree [] keeping []
+      -- both lists are as long as the one they were made from
+      all_goals simp only [List.length_map] at *; contradiction
+  · intro ys r e member
+    ahead [] keeping []
+    rw [e]
+    refine map_agrees (P := SamePick takers) (pr := ReadAt.seen) (pr' := fun y : ReadAt × Int => (y.2, y.1.seen))
+      (out := fun y => .obj [("taker", atJs y.1), ("contracts", .big y.2)])
+      (fun t => (Keeper.affordable (Keeper.spare t.value.seen) m).map fun n => (t, n)) throws ?_ ?_ _ _ ?_
+    · intro t i k
+      agree [spare_follows w, affordable_follows w] keeping [Keeper.spare, Keeper.affordable]
+    · intro t
+      show (Keeper.affordable (Keeper.spare t.value.seen) m).bind _ = _
+      cases Keeper.affordable (Keeper.spare t.value.seen) m <;> rfl
+    · intro zs from_
+      ahead [] keeping []
+      refine filter_agrees (P := SamePick takers) (pr := fun y : ReadAt × Int => (y.2, y.1.seen)) throws ?_ _ ?_ _
+      · intro y i k
+        agree [] keeping []
+      · intro us r e some_
+        ahead [] keeping []
+        rw [e]
+        refine sort_agrees (P := SamePick takers) (F := fun l => some l[0]?) (pr := fun y : ReadAt × Int => (y.2, y.1.seen)) us (fun _ => rfl) ?_ ?_ ?_
+        · intro x _ y _
+          agree [] keeping []
+        · refine ⟨fun a _ => ?_, fun a _ b _ => ?_, fun a _ b _ d _ => ?_⟩ <;> repeat' split
+          all_goals first | omega | (intros; omega)
+        · intro vs perm
+          cases vs with
+          | nil =>
+            ahead [] keeping []
+            exact ⟨some none, rfl, rfl, by simp⟩
+          | cons v vs =>
+            ahead [] keeping []
+            refine ⟨some (some v), ?_, rfl, fun t n h => ?_⟩
+            · rfl
+            have ⟨x, hx, i⟩ := Js.mem_map from_ v (some_ v (perm.mem_iff.mp List.mem_cons_self)).1
+            have ⟨_, _, i⟩ := Option.map_eq_some_iff.mp i
+            cases Option.some.inj (Option.some.inj h); cases i
+            exact (member t hx).1
+
 end PercolatorTs
