@@ -695,8 +695,13 @@ export function translate(configPath: string, readSource: (file: string) => stri
   onlyRead(ownFiles, checker, new Set(objects.keys()), (n) => stop('this object could be changed here', n));
   defs.push(`/-- ${where(handler)}: one request, of any kind, from anyone -/\ndef request (o : Options) : P Unit := do\n  let _ ← (do\n      ${show(ir, 3)} : P Val)\n  .ret ()`);
 
-  // `makeFaucet({ store })` is short for `makeFaucet({ store: store })`
-  const handedOver = (n: ts.Node): boolean => ts.isShorthandPropertyAssignment(n) && ts.isCallExpression(n.parent.parent) && symbolOf(n.parent.parent.expression) === symbolOf(entryFn.name!);
+  // Given to the entry itself: `makeFaucet({ store })`, `makeFaucet({ store: app.store })` or `makeFaucet(store)`
+  const handedOver = (n: ts.Node): boolean => {
+    const it = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, p = it.parent, call = ts.isShorthandPropertyAssignment(p) || (ts.isPropertyAssignment(p) && p.initializer === it) ? p.parent.parent : p;
+    return ts.isCallExpression(call) && call.expression !== it && symbolOf(call.expression) === symbolOf(entryFn.name!);
+  };
+  // only says that there is something with this name: in a type, a class, or an import or export that doesn't rename it
+  const namesOnly = (n: ts.Node): boolean => ts.isTypeElement(n.parent) || ts.isPropertyDeclaration(n.parent) || ts.isImportClause(n.parent) || ((ts.isImportSpecifier(n.parent) || ts.isExportSpecifier(n.parent)) && !n.parent.propertyName);
   const unsaid = new Set<string>(); // with a page of your own about the calls, that page has to say why these don't matter
   const held = new Map<string, ts.Type[]>(); // what is behind each guarded name, by its type
   walk(entryFn, (n) => { if (!ts.isCallExpression(n) || !((pathOf(n.expression) ?? '') in config.effects)) return; const on = strip(n.expression); if (!ts.isPropertyAccessExpression(on)) return; const p = pathOf(on.expression)!.split('.').at(-1)!; held.set(p, [...(held.get(p) ?? []), checker.getTypeAtLocation(on.expression)]); });
@@ -708,7 +713,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (ts.isCallExpression(n)) { const p = pathOf(n.expression); if (p && (p in config.effects || p in config.paid) && inside(n, entryFn)) { count++; if (!seen.has(n)) stop('this touches guarded state and was not translated', n); } }
     if (ts.isIdentifier(n) && !isDeclName(n)) {
       const s = symbolOf(n); if (s && relevant.has(s) && fns.has(s)) { count++; if (!seen.has(n)) stop(`\`${n.text}\` is used here and was not translated`, n); }
-      if (n.text in config.guarded && !(ts.isPropertyAccessExpression(n.parent) && inside(n, entryFn) && pathOf(n.parent) !== undefined && Object.keys(config.effects).some((x) => x === pathOf(n.parent) || x.startsWith(pathOf(n.parent) + '.'))) && abs(config.guarded[n.text]) !== file && !ts.isPropertyAssignment(n.parent) && !handedOver(n.parent) && couldBe(n)) stop(config.byType ? `\`${n.text}\` could be the one that ${config.entry.function} uses, and what is done with it here isn't in the claim` : `\`${n.text}\` is used in a place that isn't covered`, n);
+      if (n.text in config.guarded && !(ts.isPropertyAccessExpression(n.parent) && inside(n, entryFn) && pathOf(n.parent) !== undefined && Object.keys(config.effects).some((x) => x === pathOf(n.parent) || x.startsWith(pathOf(n.parent) + '.'))) && (config.byType ? !inside(n, entryFn) && !namesOnly(n) : abs(config.guarded[n.text]) !== file) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !handedOver(n) && couldBe(n)) stop(config.byType ? `\`${n.text}\` could be the one that ${config.entry.function} uses, and what is done with it here isn't in the claim` : `\`${n.text}\` is used in a place that isn't covered`, n);
     }
     if (ts.isIdentifier(n) && (n.text === 'eval' || n.text === 'Function') && !ts.isTypeReferenceNode(n.parent) && (symbolOf(n)?.declarations ?? []).every((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()))) stop('this can run code that is only a text here', n);
     if (ts.isStringLiteral(n) && n.text in config.guarded && ts.isElementAccessExpression(n.parent)) stop('guarded state is reached by a computed name', n);

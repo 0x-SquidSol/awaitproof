@@ -78,6 +78,17 @@ const HIDE = 'budget: Budget; bank: Bank }) {\n', REFUSED: Try[] = [
   ...['o.limit = o.limit + amount', 'o.limit += amount', 'o.limit++', "o['limit'] = 1000", '(o as any).limit = 1000', '({ n: o.limit } = { n: 1000 })', '[o.limit] = [1000]', 'for (o.limit of [1000]) {}', 'delete (o as any).limit', '(() => { o.limit = 1000; })()']
     .map((e): Try => [`\`${e}\`, where the limit is an option`, [...OUTSIDE, ["    if (!(amount > 0)) return", `    ${e};\n    if (!(amount > 0)) return`]], /this changes an option/, outside]),
   ['an option that changes before the first request', [...OUTSIDE, ['  return async (person', '  o.limit = 1000;\n  return async (person']], /this changes an option/, outside],
+  ...([
+    ['a second function that sends', 'export async function again({ bank }: { bank: Bank }, person: string) { await bank.send(person, 1000); }', /`bank` could be the one that makeGifts uses/],
+    ['a second function that sends, above a class with a bank', 'export class Shop { constructor(readonly bank: Bank) {} again(person: string) { return this.bank.send(person, 1000); } }', /`bank` could be/],
+    ['a second function that hands the bank on', 'declare function use(b: Bank): void;\nexport const again = (bank: Bank) => use(bank);', /`bank` could be/],
+    ['a second function that hands the bank on in an object', 'declare function use(b: { b: Bank }): void;\nexport const again = (bank: Bank) => use({ b: bank });', /`bank` could be/],
+    ['a second function that takes the bank under another name', 'export const again = ({ bank: b }: { bank: Bank }) => b.send(\'me\', 1000);', /`bank` could be/],
+    ['a second function with another bank', 'export const again = (bank: { close(): void }) => bank.close();', /^translated$/],
+    ['the types of what is given, by name', 'export interface Parts { budget: Budget; bank: Bank }', /^translated$/],
+    ['the bank from another file, given to the entry', "import { bank, budget } from './stores.ts';\nexport const gifts = makeGifts({ budget, bank });", /^translated$/],
+    ['the bank out of an object, given to the entry', "import * as stores from './stores.ts';\nexport const gifts = makeGifts({ budget: stores.budget, bank: stores.bank });", /^translated$/],
+  ] as [string, string, RegExp][]).map(([what, more, want]): Try => [`${what}, in the same file`, [['const LIMIT = 100;', `${more}\nconst LIMIT = 100;`]], want]),
   ['no effects', [], /"effects" has to say/, { effects: {} }],
   ['no entry', [], /"entry" has to say/, { entry: {} }],
   ['neither claim nor import', [], /"claim" or "import"/, { claim: undefined }],
@@ -85,6 +96,7 @@ const HIDE = 'budget: Budget; bank: Bank }) {\n', REFUSED: Try[] = [
 function lean(name: Name, change: [string, string][], settings: object = {}, namespace = 'T', other = 'export {};'): string {
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true }); fs.copyFileSync(path.join(here, 'tsconfig.json'), path.join(dir, 'tsconfig.json'));
   fs.writeFileSync(path.join(dir, `src/${name}.ts`), changed(name, change)); fs.writeFileSync(path.join(dir, 'src/other.ts'), other);
+  fs.writeFileSync(path.join(dir, 'src/stores.ts'), "import type { Bank, Budget } from './gifts.ts';\nexport declare const bank: Bank, budget: Budget;");
   fs.writeFileSync(path.join(dir, 's.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(here, `${name}.json`), 'utf8')), namespace, ...settings }));
   try { return translate(path.join(dir, 's.json')).lean; } catch (e) { if (!(e instanceof Refused)) throw e; return 'refused: ' + e.message.replace(/^\S+: /, ''); }
 }
