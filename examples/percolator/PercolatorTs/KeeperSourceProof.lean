@@ -5,6 +5,8 @@ import PercolatorTs.ClearProof
 import PercolatorTs.TakerProof
 import PercolatorTs.SalesProof
 import PercolatorTs.RefusedProof
+import PercolatorTs.PortionsProof
+import PercolatorTs.PortionsGap
 import PercolatorTs.SourceProof
 
 namespace PercolatorTs
@@ -236,6 +238,34 @@ theorem source_refused : SourceRefused := by
     r', s', R', n', fun l same => picks_only loads ?_, refused', cut, allowed⟩
   · rw [same]; exact refused.2.2.2.1 _
   · rw [same]; exact refused'.2.2.2.1 _
+
+/-- What the file gives is what the translation gives. -/
+theorem of_result {α : Type} {x : Option α} {js : α → V Pubkey} {v : V Pubkey} (h : result x js = .ok v) : ∃ a, x = some a ∧ js a = v := by
+  cases x with
+  | none => cases h
+  | some a => exact ⟨a, rfl, Out.ok.inj h⟩
+
+theorem bigs_inj {xs ys : List Int} (h : xs.map (V.big (K := Pubkey)) = ys.map .big) : xs = ys :=
+  (List.map_inj_right fun _ _ e => V.big.inj e).mp h
+
+theorem source_last_amount : SourceLastAmount := by
+  intro ofText toBase58 r vault P l money n amounts loads sane covers distinct allowed uncut empty few full legs reads rate same e1 e2 e3
+  have ⟨_, _, _, spare, affordable, _, _, portions, _⟩ := keeper_follows ofText toBase58 loads
+  have e1 : Keeper.spare P.seen = money := V.big.inj (Out.ok.inj ((spare P).symm.trans e1))
+  have ⟨n', i2, j⟩ := of_result ((affordable money r.hit.m).symm.trans e2)
+  cases j
+  have ⟨as, i3, j⟩ := of_result ((portions n l r.hit.m).symm.trans e3)
+  rw [bigs_inj (V.list.inj j), same] at i3
+  exact last_amount_works r vault P.seen n amounts sane covers distinct allowed uncut empty few full legs reads rate (e1 ▸ i2) i3
+
+theorem source_still_refused : SourceStillRefused := by
+  intro ofText toBase58 loads
+  have ⟨s, t, n, a, b, c, happened, read, key, picks, gives, rest⟩ := still_refused
+  have ⟨T, e⟩ := seen_of t
+  subst e
+  refine ⟨s, T, n, a, b, c, happened, read, key, fun l same => ⟨picks_only loads (by rw [same]; exact picks _), ?_⟩, rest⟩
+  rw [(keeper_follows ofText toBase58 loads).2.2.2.2.2.2.2.1 n l s.hit.m, same, gives]
+  rfl
 
 theorem source_sales : SourceSales := by
   intro ofText toBase58 c pid dex p P markets worst loads sane own read

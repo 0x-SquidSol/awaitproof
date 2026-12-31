@@ -4,6 +4,7 @@ import PercolatorTs.ClearClaim
 import PercolatorTs.TakerClaim
 import PercolatorTs.SalesClaim
 import PercolatorTs.RefusedClaim
+import PercolatorTs.PortionsClaim
 import PercolatorTs.KeeperJs
 
 /-!
@@ -159,6 +160,30 @@ def SourceRefused : Prop :=
     (∃ (r s : Call) (t : ReadAt) (n : Nat), asks r t n ∧ RefusedForMore r s t.seen n ∧ cushion r.hit.x r.hit.m = 0 ∧
       n < r.hit.needed ∧ (r.hit.held - n) / 2 < r.hit.smallest) ∧
     ∃ (r s : Call) (t : ReadAt) (n : Nat), asks r t n ∧ RefusedForMore r s t.seen n ∧ 0 < cushion r.hit.x r.hit.m ∧ r.Allowed
+
+/-- **On a side that wasn't cut, the careful amount that `portions` in the file gives always works**, as in `LastAmountWorks`. `spare` and
+    `affordable` in the file work out `n`. -/
+def SourceLastAmount : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (r : Call) (vault : Pubkey) (P : ReadPortfolio) (l : PlacedLeg)
+    (money n : Int) (amounts : List Int),
+    WireLoads ofText → Sane r.c r.pid r.dex.key → VaultCovers r.c r.pid r.dex.key vault → r.Distinct → (KeepsSizes r → r.Allowed) →
+    sideUnits r.hit.x r.hit.m ≤ sideContracts r.hit.x r.hit.m →
+    r.hit.y = noPosition → (positions r.c r.taker.key).length < 8 → r.taker.before.totalLockedMm = r.taker.before.totalMm →
+    r.hit.m.activeLegs.toNat < 2 ^ 63 → P.seen.toPortfolio = r.taker.before → HasRate r.hit.m → l.toLeg = r.hit.x →
+    keeper ofText toBase58 "spare" [portfolioJs P] = .ok (.big money) →
+    keeper ofText toBase58 "affordable" [.big money, marketJs r.hit.m] = .ok (.big n) →
+    keeper ofText toBase58 "portions" [.big n, legJs l, marketJs r.hit.m] = .ok (.list (amounts.map .big)) →
+    ∀ a ∈ amounts, a < n → a ≠ Keeper.U64_MAX → 0 < a ∧ a < 2 ^ 64 ∧ (r.hit.asks.toNat = a → r.ok)
+
+/-- **On a side that was cut, all that the file asks for can be refused, although one contract less works**, as in `StillRefused`. The amount `n`
+    is what the `takerFor` in the file gives, and `a`, `b` and `c` are what `portions` makes of it. -/
+def SourceStillRefused : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String), WireLoads ofText →
+    ∃ (s : Call) (t : ReadAt) (n a b c : Nat), s.Happened ∧ OwnRead s.c s.pid s.dex.key [t.seen] ∧ t.key = s.taker.key ∧
+      (∀ l : PlacedLeg, l.toLeg = s.hit.x →
+        keeper ofText toBase58 "takerFor" [.list [atJs t], legJs l, marketJs s.hit.m] = .ok (pickedJs (some (t, n))) ∧
+        keeper ofText toBase58 "portions" [.big n, legJs l, marketJs s.hit.m] = .ok (.list [.big a, .big b, .big c])) ∧
+      c < b ∧ b < a ∧ s.hit.asks.toNat + 1 = c ∧ ∀ x ∈ [a, b, c], ∃ r : Call, SameBut r s ∧ r.hit.asks.toNat = x ∧ ¬ r.ok
 
 /-- **The `sales` in the file makes one order for each position that can be closed now**, for all of it and within `worst` (`RightSales`). It never
     throws. When the program accepts a call with such an order, the position gets smaller by what was traded, and the price was within

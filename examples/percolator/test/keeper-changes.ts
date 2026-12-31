@@ -84,10 +84,18 @@ export const BAD: Wrong[] = [
   ['a limit ten times as far', '(m.markPrice * worstBps) / BPS', '(m.markPrice * worstBps * 10n) / BPS', 'orders_are'],
   ['a size of nothing', '(q) => q > 0n', '(q) => q >= 0n', 'smaller_matches'],
   ['a quarter first', '[qty, qty / 4n, qty / 16n]', '[qty / 4n, qty, qty / 16n]', 'smaller_matches'],
+  ['asks for a part without a cent left for the rounding', 'const extra = 6n +', 'const extra = 0n +', 'portions_uncut'],
+  ['leaves less than two of the smallest pieces', 'held - 2n * smallest', 'held - smallest', 'portions_uncut'],
+  ['asks for less than the smallest piece', 'careful >= smallest', 'careful > 0n', 'portions_uncut'],
+  ['a part by the size of the other side', '[m.oiLong, m.rawBasisLong] : [m.oiShort, m.rawBasisShort];\n  const held', '[m.oiShort, m.rawBasisShort] : [m.oiLong, m.rawBasisLong];\n  const held', 'portions_uncut'],
+  ['a part when the fee takes all the margin', 'm.mmBps <= m.liqFeeBps', 'm.mmBps < m.liqFeeBps', 'smallest_is'],
+  ['the smaller of the two smallest pieces', 'max(worth(', 'min(worth(', 'smallest_is'],
+  ['a smallest piece without the fee', 'm.mmBps - m.liqFeeBps)', 'm.mmBps)', 'smallest_is'],
   ['a size that is more than there is', '[qty, qty / 4n, qty / 16n]', '[qty, qty * 4n, qty / 16n]', 'smaller_matches'],
 ];
 export const FINE: Case[] = [
   ['nothing', 'const COIN', 'const COIN'],
+  ['the amounts to ask for, turned around', 'contracts < held ? [contracts] : []', 'contracts >= held ? [] : [contracts]'],
   ['a new name', 'const isCut = units > all;', 'const wasCut = units > all, isCut = wasCut;'],
   ['the test turned round', 'units > all', 'all < units'],
   ['a comment', 'const cushion', '// for the rounding\n  const cushion'],

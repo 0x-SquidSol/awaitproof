@@ -5,6 +5,8 @@ import PercolatorTs.AffordProof
 import PercolatorTs.TakerProof
 import PercolatorTs.SalesProof
 import PercolatorTs.RefusedProof
+import PercolatorTs.PortionsProof
+import PercolatorTs.PortionsGap
 import PercolatorTs.RefreshProof
 import PercolatorTs.ReadProof
 import PercolatorTs.SourceProof
@@ -37,6 +39,8 @@ open PercolatorTs
 #check (wrong_size_fails : WrongSizeFails)
 #check (size_refused : SizeRefused)
 #check (cushion_refused : CushionRefused)
+#check (last_amount_works : LastAmountWorks)
+#check (still_refused : StillRefused)
 #check (sales_match : SalesMatch)
 #check (sale_stands : SaleStands)
 #check (sale_kept : SaleKept)
@@ -59,6 +63,8 @@ open PercolatorTs
 #check (source_pick : SourcePick)
 #check (source_pick_succeeds : SourcePickSucceeds)
 #check (source_refused : SourceRefused)
+#check (source_last_amount : SourceLastAmount)
+#check (source_still_refused : SourceStillRefused)
 #check (source_sales : SourceSales)
 #check (source_smaller : SourceSmaller)
 #check (source_from_bytes : SourceFromBytes)
@@ -90,6 +96,8 @@ open PercolatorTs
 #print axioms wrong_size_fails
 #print axioms size_refused
 #print axioms cushion_refused
+#print axioms last_amount_works
+#print axioms still_refused
 #print axioms sales_match
 #print axioms sale_stands
 #print axioms sale_kept
@@ -112,6 +120,8 @@ open PercolatorTs
 #print axioms source_pick
 #print axioms source_pick_succeeds
 #print axioms source_refused
+#print axioms source_last_amount
+#print axioms source_still_refused
 #print axioms source_sales
 #print axioms source_smaller
 #print axioms source_from_bytes

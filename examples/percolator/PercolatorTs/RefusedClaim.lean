@@ -11,8 +11,9 @@ When the free money of the keeper's best portfolio doesn't cover the margin of a
 - **The money doesn't reach** (`CushionRefused`). On a side that was cut the margin has a cushion on top, and `affordable` leaves it out
   (`HardlyTooMany`). The fee that the taker gets mostly pays for that, but an empty lock pays no fee.
 
-Both are shown on a chain with real numbers: the call is refused, and the same call for less works. While nothing changes on the chain, the
-keeper of this version (`5a4afcd`) asks for the same amount again. How often that comes up isn't said here. Since `6cd66cb` it asks for other amounts too.
+Both are shown on a chain with real numbers: the call is refused, and the same call for less works. How often that comes up isn't said here.
+Up to percolator-cli `5a4afcd`, the keeper asked for the same amount again as long as nothing changed. Since `6cd66cb` it asks for other amounts too, and
+`PortionsClaim.lean` is about these.
 
 The other pages stay true. What they promise is about a taker who can pay for the whole position.
 -/
