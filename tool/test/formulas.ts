@@ -19,7 +19,7 @@ const translate = (body: string, { top = '', other = 'export {};', types }: More
 };
 
 // [name, the function, what kind of thing it gives back]
-const SAME: [string, string, 'list' | 'big' | 'bool', More?][] = [
+const SAME: [string, string, 'list' | 'big' | 'bool' | 'maybe', More?][] = [
   ['filter keeps the order', 'return l.filter((x) => x > k);', 'list'],
   ['filter throws', 'return l.filter((x) => k / x > 0n);', 'list'],
   ['every stops at the first that is false', 'return l.every((x) => x < k && k / x > 0n);', 'bool'],
@@ -45,6 +45,15 @@ const SAME: [string, string, 'list' | 'big' | 'bool', More?][] = [
   ['a field that throws is worked out', 'const o = { a: k, b: 1n / k };\n  return o.a;', 'big'],
   ['a field with the name of a local', 'const x = 3n;\n  return l.map((y) => ({ x: y })).map(({ x: z }) => z * x);', 'list'],
   ['a part hides a name outside', 'const p = 3n;\n  return l.map((x) => ({ p: x + k })).map(({ p }) => p * 2n).reduce((a, x) => a + x, p);', 'big'],
+  ['find gives the first', 'const o = l.map((x) => ({ x, y: x * x })).find((o) => o.y > k);\n  return o ? o.x : -1n;', 'big'],
+  ['find throws', 'const o = l.map((x) => ({ x, y: 1n })).find((o) => k / o.x > 0n);\n  return o ? o.x * 2n : 0n;', 'big'],
+  ['find stops before it throws', 'const o = l.map((x) => ({ x, y: 1n })).find(({ x }) => x === 5n || k / x > 100n);\n  return o ? 1n : 0n;', 'big'],
+  ['what find gives, turned around', 'const o = l.map((x) => ({ x, y: 1n })).find((o) => o.x === k);\n  if (!o) return -5n;\n  return o.x + 1n;', 'big'],
+  ['what find gives, with a test behind it', 'const o = l.map((x) => ({ x, y: k })).find((o) => o.x > 1n);\n  return o && o.x > o.y ? 1n : 2n;', 'big'],
+  ['what is missing has the name of something else', 'const a = l.map((x) => ({ a: x, b: k }));\n  return a.every(({ a: b }) => { const x = a.find((a) => a.a > b); return x ? x.a > x.b : b > k; });', 'bool'],
+  ['the length', 'return l.length < 3 && l.filter((x) => x > k).length === 1;', 'bool'],
+  ['the first element, or null', 'return l[0] ?? null;', 'maybe'],
+  ['the third element, or null', 'const m = l.filter((x) => x !== k);\n  return m[2] ?? null;', 'maybe'],
   // names that the translation uses itself, or that mean something else in Lean
   ['v1', 'const v1 = k; const q = k / 2n;\n  return v1 * 100n + q;', 'big'],
   ['v1 at the top', 'const q = k / 2n;\n  return v1 * 100n + q;', 'big', { top: 'const v1 = 7n;' }],
@@ -78,6 +87,19 @@ const REFUSED: [string, string, RegExp, More?][] = [
   ['a field that every object has', 'const o = { a: k };\n  return o.toString;', /no such field/],
   ['a field with a function', 'const g = (x: bigint) => x;\n  const o = { g };\n  return k;', /only be called/],
   ['a part with a value to fall back on', 'return l.map((x) => ({ x })).map(({ x = 1n }) => x);', /outside the subset/],
+  ['find among numbers', 'const x = l.find((x) => x > k);\n  return x ? x : 0n;', /0 or empty/],
+  ['find by a number', 'const o = l.map((x) => ({ x, y: k })).find((o) => o.x);\n  return k;', /true or false/],
+  ['find that looks at the place', 'const o = l.map((x) => ({ x, y: k })).find((o, i) => i > 1);\n  return k;', /outside the subset/],
+  ['what find gives, untested', 'const o = l.map((x) => ({ x, y: k })).find((o) => o.x > k);\n  return o!.x;', /outside the subset/],
+  ['a side that can throw', 'const o = l.map((x) => ({ x, y: k })).find((o) => o.x > k);\n  return o ? k / o.y : k;', /could throw/],
+  ['a side of another kind', 'const o = l.map((x) => ({ x, y: k })).find((o) => o.x > k);\n  return o ? o.x : o;', /different kinds/],
+  ['an element that may not be there', 'return l[0];', /outside the subset/],
+  ['an element or a number', 'return l[0] ?? 0n;', /only `list\[0\] \?\? null`/],
+  ['a place that has to be worked out', 'return l[l.length] ?? null;', /only `list\[0\] \?\? null`/],
+  ['a number or null', 'return k ?? null;', /only `list\[0\] \?\? null`/],
+  ['null alone', 'return null;', /outside the subset/],
+  ['what is null, tested', 'const a = l[0] ?? null;\n  return a ? 1n : 0n;', /true or false/],
+  ['the length of a number', 'return (k as any).length;', /outside the subset|can be read/],
   ['an object that is changed', 'const o = { a: k };\n  o.a = 2n;\n  return o.a;', /outside the subset/],
   ['a function as a value', 'const g = (x: bigint) => x > k;\n  return l.filter(g);', /outside the subset/],
   ['a function that is given back', 'const g = (x: bigint) => x > k;\n  return g;', /only be called/],
@@ -101,7 +123,7 @@ const REFUSED: [string, string, RegExp, More?][] = [
 let bad = 0; const say = (ok: boolean, what: string) => { if (!ok) bad++; console.log(`${ok ? 'ok ' : 'BAD'} ${what}`); };
 const lists = [[], [1n], [3n, 1n, 2n], [0n, 5n], [5n, 0n, 7n], [2n, 2n, 1n], [-3n, 4n, -1n, 4n, 9n], [6n, 5n, 4n, 3n, 2n, 1n]], ks = [0n, 1n, 4n, -7n, 100n], inputs = lists.flatMap((l) => ks.map((k) => ({ l, k })));
 try {
-  const parts: string[] = [], show = (kind: string) => (kind === 'list' ? '(fun x => ",".intercalate (x.map toString))' : 'toString'), want: string[] = [];
+  const parts: string[] = [], show = (kind: string) => (kind === 'list' ? '(fun x => ",".intercalate (x.map toString))' : kind === 'maybe' ? '(fun x => match x with | some x => toString x | none => "null")' : 'toString'), want: string[] = [];
   for (const [i, [name, body, kind, more]] of SAME.entries()) {
     let t = { lean: '' }; try { t = { lean: translate(body, more, `a${i}.ts`) }; } catch (e) { if (!(e instanceof Refused)) throw e; want.push(''); say(false, `${name}: it was refused: ${e.message.split('\n')[0]}`); continue; }
     const js = await import(pathToFileURL(path.join(dir, `a${i}.ts`)).href);
