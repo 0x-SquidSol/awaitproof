@@ -56,6 +56,14 @@ export const BAD: Wrong[] = [
   ['clears flat positions', 'return l.side !== FLAT && m.status === ACTIVE && contractsOf', 'return m.status === ACTIVE && contractsOf', 'dead_list'],
   ['clears a position that is worth a contract', 'contractsOf(l, m) === 0n;', 'contractsOf(l, m) <= 1n;', 'dead_list'],
   ['looks at the units, not the contracts', 'contractsOf(l, m) === 0n;', 'l.rawBasis === 0n;', 'dead_list'],
+  ['forgets the locks', 'p.capital + p.totalLockedMm - p.totalIm', 'p.capital - p.totalIm', 'spare_matches'],
+  ['has less than nothing to spare', 'max(p.capital + p.totalLockedMm - p.totalIm, 0n)', 'p.capital + p.totalLockedMm - p.totalIm', 'spare_matches'],
+  ['leaves only the smaller margins', '- p.totalIm, 0n)', '- p.totalMm, 0n)', 'spare_matches'],
+  ['carries as much as the smaller margin allows', '(m.imBps * m.markPrice)', '(m.mmBps * m.markPrice)', 'amount'],
+  ['carries only what the money buys', '(money * BPS * COIN) / (m.imBps * m.markPrice)', '(money * COIN) / m.markPrice', 'amount'],
+  ['rounds what it carries up', '(money * BPS * COIN) / (m.imBps * m.markPrice)', 'divUp(money * BPS * COIN, m.imBps * m.markPrice)', 'amount'],
+  ['forgets that there may be no price', 'm.markPrice === 0n || money <= m.minMm', 'money <= m.minMm', 'nothing_without'],
+  ['carries something with less than the least margin', 'm.markPrice === 0n || money <= m.minMm', 'm.markPrice === 0n', 'nothing_without amount'],
 ];
 export const FINE: Case[] = [
   ['nothing', 'const COIN', 'const COIN'],
@@ -70,6 +78,9 @@ export const FINE: Case[] = [
   ['the fields in another order', '({ p, result: unsettled(p.value, markets) })', '({ result: unsettled(p.value, markets), p })'],
   ['winners last', 'a.result < b.result ? -1 : a.result > b.result ? 1 : 0', 'a.result > b.result ? 1 : b.result > a.result ? -1 : 0'],
   ['tests a dead position in another order', 'l.side !== FLAT && m.status === ACTIVE && contractsOf(l, m) === 0n', 'm.status === ACTIVE && l.side !== FLAT && contractsOf(l, m) === 0n'],
+  ['the price before the rate', '(m.imBps * m.markPrice)', '(m.markPrice * m.imBps)'],
+  ['looks at the money before the price', 'm.markPrice === 0n || money <= m.minMm', 'money <= m.minMm || m.markPrice === 0n'],
+  ['the locks before the money', 'p.capital + p.totalLockedMm - p.totalIm', 'p.totalLockedMm + p.capital - p.totalIm'],
 ];
 export const REFUSED: Case[] = [
   ["changes the portfolio's own list", 'const lacks =', 'p.legs.sort((a, b) => (a.side < b.side ? -1 : 1));\n  const lacks ='],

@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { crowds, dead, decides, inputs, lists, load, portfolios, refreshes, risks } from './run.ts';
+import { amounts, carries, crowds, dead, decides, inputs, lists, load, portfolios, refreshes, risks } from './run.ts';
 const here = path.join(import.meta.dirname, '..'), k = await load(fs.readFileSync(path.join(here, 'source/src/next/keeper.ts'), 'utf8')), all = inputs(3000);
 // also what `Sane` rules out, where the two formulas may differ but the translation may not: units that don't add up
 const odd = inputs(1000).map((i) => ({ ...i, l: { ...i.l, side: 1 + (Number(i.bps) % 2), rawBasis: 7n }, m: { ...i.m, rawBasisLong: i.bps % 5n, oiLong: i.bps % 3n } }));
@@ -22,6 +22,9 @@ console.log(`deadLegs lists none ${cleared.filter((x) => x === 'none').length} t
 const many = crowds(4000, k), order = many.map((c) => refreshes(k, c)), refreshed = path.join(here, '.lake/refreshed.txt');
 fs.writeFileSync(refreshed, many.map(({ all, list, missing, ours }, i) => [[missing, ours, ...list.flatMap(marketLine)].join(' '), ...all.map(portfolioLine)].join(';') + `|${order[i]}`).join('\n'));
 console.log(`toRefresh lists ${[0, 1, 2, 3, 4, 5].map((n) => `${n}: ${order.filter((x) => x !== 'throws' && (x === 'nobody' ? 0 : x.split(',').length) === n).length} times`).join(', ')}, in another order than given ${order.filter((x) => x.includes(',') && x !== x.split(',').sort().join(',')).length} times; it throws ${order.filter((x) => x === 'throws').length} times`);
+const money = amounts(4000), carried = money.map((c) => carries(k, c)), spent = path.join(here, '.lake/carried.txt'), count = (f: (x: string) => boolean) => carried.filter((x) => f(x.split(' ')[1])).length;
+fs.writeFileSync(spent, money.map(({ p, money, m }, i) => [p.capital, p.totalLockedMm, p.totalIm, money, m.minMm, m.imBps, m.markPrice, carried[i].replace('throws', '-1')].join(' ')).join('\n'));
+console.log(`affordable says 0 ${count((x) => x === '0')} times, more than 64 bits hold ${count((x) => x !== 'throws' && BigInt(x) >= 1n << 64n)} times; it throws ${count((x) => x === 'throws')} times`);
 const data = path.join(here, '.lake/same.txt'), lean = path.join(here, '.lake/Same.lean'); fs.writeFileSync(data, rows.join('\n'));
 fs.writeFileSync(lean, `import PercolatorTs.Generated
 open Percolator
@@ -86,6 +89,17 @@ def refreshed (r : String) : Bool :=
       | _ => false
     | _ => false
   | _ => false
+def carried (r : String) : Bool :=
+  match (r.splitOn " ").map String.toInt! with
+  | [capital, locked, margins, money, minMm, rate, mark, spare, contracts] =>
+    let P : PercolatorTs.Portfolio := { toPortfolio := { Rec.Portfolio.readBytes ByteArray.empty with capital := u capital, totalLockedMm := u locked, totalIm := u margins }, legs := [] }
+    let m := { Rec.Market.readBytes ByteArray.empty with minMm := u minMm, imBps := u rate, markPrice := u mark }
+    Keeper.spare P == spare && (Keeper.affordable money m).getD (-1) == contracts
+  | _ => false
+#eval show IO Unit from do
+  let rows := (← IO.FS.lines ${JSON.stringify(spent.replace(/\\/g, '/'))})
+  IO.println s!"amounts: {(rows.filter carried).size} of {rows.size} the same"
+  for r in (rows.filter (!carried ·)).toList.take 2 do IO.println s!"DIFFERENT {r}"
 #eval show IO Unit from do
   let rows := (← IO.FS.lines ${JSON.stringify(refreshed.replace(/\\/g, '/'))})
   IO.println s!"refreshes: {(rows.filter refreshed).size} of {rows.size} the same"
@@ -103,4 +117,4 @@ def refreshed (r : String) : Bool :=
   IO.println s!"sums: {(rows.filter check).size} of {rows.size} the same"
   for r in (rows.filter (!check ·)).toList.take 3 do IO.println s!"DIFFERENT {r}"
 `);
-const out = execFileSync('lake', ['env', 'lean', lean], { cwd: here, encoding: 'utf8' }); console.log(out.trim()); process.exit(out.includes(`sums: ${rows.length} of ${rows.length} the same`) && out.includes(`decisions: ${lines.length} of ${lines.length} the same`) && out.includes(`takeovers and dead positions: ${takes.length} of ${takes.length} the same`) && out.includes(`refreshes: ${many.length} of ${many.length} the same`) ? 0 : 1);
+const out = execFileSync('lake', ['env', 'lean', lean], { cwd: here, encoding: 'utf8' }); console.log(out.trim()); process.exit(out.includes(`sums: ${rows.length} of ${rows.length} the same`) && out.includes(`decisions: ${lines.length} of ${lines.length} the same`) && out.includes(`takeovers and dead positions: ${takes.length} of ${takes.length} the same`) && out.includes(`refreshes: ${many.length} of ${many.length} the same`) && out.includes(`amounts: ${money.length} of ${money.length} the same`) ? 0 : 1);

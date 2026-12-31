@@ -5,7 +5,8 @@ export type Input = { l: Record<string, any>; m: Record<string, any>; bps: bigin
 export type Case = { p: { capital: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; ours: number };
 export type Risk = { p: { capital: bigint; totalLockedMm: bigint; totalMm: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; slot: bigint };
 export type Crowd = { all: Case['p'][]; list: Record<string, any>[]; missing: number; ours: number };
-export type Keeper = { deadLegs(p: object, markets: Map<string, any>): Record<string, any>[]; toRefresh(l: object[], markets: Map<string, any>, ours?: Set<string>): { key: number }[]; takeable(p: object, markets: Map<string, any>, slot: bigint): Record<string, any>[]; contractsOf(l: object, m: object): bigint; isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint };
+export type Keeper = { deadLegs(p: object, markets: Map<string, any>): Record<string, any>[]; toRefresh(l: object[], markets: Map<string, any>, ours?: Set<string>): { key: number }[]; takeable(p: object, markets: Map<string, any>, slot: bigint): Record<string, any>[]; contractsOf(l: object, m: object): bigint; isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint; spare(p: object): bigint; affordable(money: bigint, m: object): bigint };
+export type Amount = { p: Record<string, bigint>; money: bigint; m: Record<string, bigint> };
 /** The file without its imports, which these functions don't need: only `U64_MAX`, as `wire.ts` has it. */
 export async function load(text: string): Promise<Keeper> {
   const js = ts.transpile(text.replace(/^import .*$/gm, ''), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
@@ -36,6 +37,22 @@ export function refreshes(k: Keeper, { all, list, missing, ours }: Crowd): strin
   const some = (bits: number) => [0, 1, 2].filter((i) => bits & (1 << i)).map(String), markets = new Map(list.map((m, i): [string, any] => [String(i), m]));
   for (const i of some(missing)) markets.delete(i);
   try { return k.toRefresh(all.map((value, key) => ({ key, value })), markets, ours < 0 ? undefined : new Set(some(ours))).map((x) => x.key).join(',') || 'nobody'; } catch { return 'throws'; }
+}
+
+/** What a portfolio has to spare, and the contracts that some money carries, or that this throws. */
+export function carries(k: Keeper, { p, money, m }: Amount): string {
+  let contracts: string; try { contracts = String(k.affordable(money, m)); } catch { contracts = 'throws'; }
+  return `${k.spare(p)} ${contracts}`;
+}
+
+/** Money and markets for that. Often no price, no rate, just the least margin, or an amount that needs more than 64 bits. */
+export function amounts(n: number): Amount[] {
+  let s = 31n; const next = () => (s = (s * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n)) >> 11n, one = (...l: bigint[]) => l[Number(next() % BigInt(l.length))];
+  const some = () => one(0n, 1n, next() % 10n, next() % 1_000_000n, next() % 10n ** 12n, (1n << 64n) - 1n - (next() % 5n));
+  return Array.from({ length: n }, () => {
+    const minMm = some(), rate = 1n + (next() % 10_000n);
+    return { p: { capital: some(), totalLockedMm: some(), totalIm: some(), totalMm: some() }, money: one(some(), minMm, minMm + 1n, 10n ** 12n), m: { minMm, imBps: one(rate, rate, 300n, 500n, 0n), mmBps: 1n + (next() % 10_000n), markPrice: one(some(), some(), 1n, 100_000n) } };
+  });
 }
 
 /** Up to five portfolios in the same three markets. Some are up to date, and the others won or lost amounts that are often close together. */
