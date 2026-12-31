@@ -126,7 +126,9 @@ On Windows, use a short folder: the dependencies have long paths.
 GitHub runs all of this on every change ([check](https://github.com/0x-SquidSol/awaitproof/actions/workflows/check.yml)). And every Monday it tries the
 proofs on the newest percolator-cli and percolator-lean ([latest](https://github.com/0x-SquidSol/awaitproof/actions/workflows/latest.yml)), once with only
 percolator-cli moved, and once with both. If that is red, something changed there that somebody has to look at. It doesn't have to be a mistake. The
-summary of the run says what doesn't hold any more. `node latest.ts both` moves this folder to the newest versions, to try it here.
+summary of the run says what doesn't hold any more. On December 31, 2026, everything holds with the newest percolator-cli. With the newest
+percolator-lean too it doesn't: some fields of a market have other names there, and there are new ones, while percolator-cli still reads the old layout.
+`node latest.ts both` moves this folder to the newest versions, to try it here.
 
 ## Checking the translation
 
