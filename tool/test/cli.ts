@@ -91,6 +91,9 @@ const TESTS: (() => Promise<void>)[] = [
     await no('a limit that is declared again', 'limit', gifts(APART, 'limit', '\n  var limit = 1000;'), 'the limit has to have one value');
     await no('a limit that is taken from a text', 'limit', gifts('{ budget, bank, text }: { budget: Budget; bank: Bank; text: string }', 'limit', '\n  const limit = Number(text);'), 'the limit has to have one value');
     await no('a limit that is made of itself', 'limit', gifts('{ budget, bank }: { budget: Budget; bank: Bank }', 'limit', '\n  const limit: number = limit;'), 'the limit has to have one value');
+    await no('a default that is NaN', 'limit', gifts("{ budget, bank, limit = Number('x') }: { budget: Budget; bank: Bank; limit?: number }", 'limit'), 'the limit has to have one value, and not NaN');
+    await no('a text that is called a number', 'limit', gifts('{ budget, bank, text }: { budget: Budget; bank: Bank; text: string }', 'limit', '\n  const limit = text as any as number;'), 'the limit has to have one value, and not NaN');
+    await no('a limit that could be anything', 'limit', gifts('{ budget, bank, all }: { budget: Budget; bank: Bank; all: any }', 'limit', '\n  const limit: number = all.limit;'), 'the limit has to have one value, and not NaN');
     await no('a limit that is a `let`', 'LIMIT', `let LIMIT = 100;\n${gifts('{ budget, bank }: { budget: Budget; bank: Bank }', 'LIMIT')}`, 'the limit has to have one value');
     await no('a limit that nobody knows before', 'LIMIT', `declare const process: any;\nconst LIMIT = Number(process.env.LIMIT);\n${gifts('{ budget, bank }: { budget: Budget; bank: Bank }', 'LIMIT')}`, "can't work out what `LIMIT` is");
     await no('a limit that is a text', 'limit', gifts(APART.replace('limit: number', 'limit: string'), '100'), "isn't a number");

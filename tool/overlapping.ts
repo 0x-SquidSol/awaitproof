@@ -158,19 +158,25 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // whoever made `o` can change it later.
   const ownOptions = new Map<string, { ty: string; s: ts.Symbol }>(), looking = new Set<ts.Symbol>(), atStart = (d: ts.Node) => ts.isVariableDeclaration(d) && d.parent.parent.parent === entryFn.body;
   const fromEntry = (e: ts.Node): boolean => { const x = strip(e), d = ts.isIdentifier(x) ? symbolOf(x)?.declarations?.[0] : undefined; return ts.isPropertyAccessExpression(x) ? fromEntry(x.expression) : !!d && ts.isParameter(d) && d.parent === entryFn; };
+  // Whether this has the type that the code says. `text as any as number` could be NaN, and so could something that is `any`.
+  const fits = (n: ts.Node): boolean => {
+    if (checker.getTypeAtLocation(n).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false; if (ts.isPropertyAccessExpression(n)) return fits(n.expression);
+    return strip(n) === n || (fits((n as ts.AsExpression).expression) && checker.isTypeAssignableTo(checker.getTypeAtLocation((n as ts.AsExpression).expression), checker.getTypeAtLocation(n)));
+  };
   // Whether this is made only of what the entry was given and of what is known. Anything else, such as `Number(text)`, could be NaN.
   const isGiven = (n: ts.Node): boolean => {
-    const e = strip(n), K = ts.SyntaxKind; if (fromEntry(e)) return true; try { exact(e, newEnv('', e)); return true; } catch (x) { if (!(x instanceof Inexact)) throw x; }
+    const e = strip(n), K = ts.SyntaxKind; if (!fits(n)) return false; if (fromEntry(e)) return true; try { exact(e, newEnv('', e)); return true; } catch (x) { if (!(x instanceof Inexact)) throw x; }
     return ts.isBinaryExpression(e) && [K.QuestionQuestionToken, K.BarBarToken, K.PlusToken, K.MinusToken, K.AsteriskToken].includes(e.operatorToken.kind) && isGiven(e.left) && isGiven(e.right);
   };
   const ownOption = (s: ts.Symbol): Term | undefined => {
     let d: ts.Node | undefined = s.declarations?.find(isVariable); if (!ready || !d || !constant(s)) return undefined; const parts: ts.Expression[] = [];
     while (ts.isBindingElement(d) || ts.isBindingName(d)) { if (ts.isBindingElement(d) && d.initializer) parts.push(d.initializer); d = d.parent; }
+    if (ts.isParameter(d) && d.initializer) parts.push(d.initializer);
     const ty = typeName(checker.getTypeOfSymbol(s)), name = leanName(s.name); if (!SIMPLE_TYPES.has(ty)) return undefined;
     if (!ts.isParameter(d)) { // `looking`: one that is made of itself has no value
       if (!ts.isVariableDeclaration(d) || !atStart(d) || !d.initializer || looking.has(s)) return undefined;
       looking.add(s); try { if (![d.initializer, ...parts].every(isGiven)) return undefined; } finally { looking.delete(s); }
-    } else if (d.parent !== entryFn) return undefined;
+    } else if (d.parent !== entryFn || (ty === 'Rat' && !parts.every(isGiven))) return undefined;
     const had = ownOptions.get(name); if (had && had.s !== s) stop(`two things are called ${name}`, d); ownOptions.set(name, { ty, s }); return T(`o.${name}`, ty, ['o']);
   };
   const optionFields = (): string => [...[...ownOptions].map(([x, { ty }]) => `\n  ${x} : ${ty}`), ...Object.entries(config.options).flatMap(([name, fields]) => { const p = entryFn.parameters.find((p) => p.name.getText() === name) ?? stop(`${config.entry.function} has no parameter ${name}`, entryFn);
@@ -778,7 +784,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     let s = checker.resolveName(l, answer!.parent, ts.SymbolFlags.Variable, false); if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
     const own = s && ownOption(s); if (own) return own.ty === 'Rat' ? own.s : stop(`\`${l}\` isn't a number, so it can't be the limit`, entryFn);
     const d = s?.declarations?.[0]; if (!d) return stop(`there is no \`${l}\` in ${config.entry.file}, which the settings name as the limit`);
-    if (!constant(s) || !ts.isVariableDeclaration(d) || !ts.isSourceFile(d.parent.parent.parent) || !d.initializer) return stop('the limit has to have one value: a `const` at the top of a file, a parameter that nothing changes, or a `const` at the start of the function that takes it from a parameter', d);
+    if (!constant(s) || !ts.isVariableDeclaration(d) || !ts.isSourceFile(d.parent.parent.parent) || !d.initializer) return stop('the limit has to have one value, and not NaN: a `const` at the top of a file, a parameter that nothing changes, or a `const` at the start of the function that takes it from a parameter', d);
     try { const t = moduleConst(s.name, d.initializer); return t.ty === 'Rat' ? `${config.namespace}.${t.s}` : stop('the limit has to be a number', d); }
     catch (e) { if (!(e instanceof Inexact)) throw e; return stop(`the tool can't work out what \`${l}\` is. If it isn't known before the program runs, give it to ${config.entry.function} as a parameter`, d); }
   }
