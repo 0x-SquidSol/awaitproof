@@ -33,6 +33,11 @@ const RIGHT: [string, Program, RegExp[]][] = [
   ['a call without a promise', { inside: '  const q = (n: number) => { o.store.now(n); };', call: 'q(3); o.store.now(4);' }, [/\bq o \(3 : Rat\)[^]*\bnow \(4 : Rat\)/, /^(?![^]*Prog\.join)/]],
   // others can run at every `await`, also when there is nothing to wait for
   ['`await` without a promise', { inside: '  const q = (n: number) => { o.store.now(n); };', call: 'await q(3); await o.store.now(4);' }, [/Prog\.join \(q o \(3 : Rat\)\)/, /Prog\.join \(now \(4 : Rat\)\)/]],
+  // an argument is worked out before the call, also when the function doesn't use it
+  ['an argument that is not used, and can throw', { inside: '  const g = async (note: unknown) => { await o.store.add(2); };', call: "try { await g(JSON.parse('')); } catch { await o.store.add(1); }" }, [/catch_ \(\(?do\s+let _ ← Prog\.run Unit\s+let _ ← Prog\.join \(g o\)/]],
+  ['an argument that is not used, and waits', { inside: '  const g = async (note: unknown) => { await o.store.add(2); };', call: 'await g(await null);' }, [/let _ ← Prog\.awaitAny Unit\s+let _ ← Prog\.join \(g o\)/]],
+  ['a field that is not used, and can throw', { inside: '  const g = async ({ n }: { n: number; note: unknown }) => { await o.store.add(n); };', call: "await g({ n: 2, note: JSON.parse('') });" }, [/let _ ← Prog\.run Unit\s+let _ ← Prog\.join \(g o \(2 : Rat\)\)/]],
+  ['an argument that is not used, and can\'t throw', { inside: '  const g = async (note: unknown) => { await o.store.add(2); };', call: "await g('text');" }, [/^(?![^]*← Prog\.(run|awaitAny))[^]*Prog\.join \(g o\)/]],
 ];
 const NO_AWAIT = /needs an `await` right here/;
 const REFUSED: [string, Program, RegExp][] = [

@@ -150,6 +150,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const nameFor = (text: string, env: Env): string => { const t = config.reserved?.includes(text) ? text + '_' : leanName(text), used = new Set([...env.vars.values()].map((v) => v.s)); let r = t; for (let i = 2; used.has(r) || above.has(r); i++) r = `${t}${i}`; return r; };
   const temp = () => `v${small(++fresh)}`, T = (s: string, ty: string, vars: string[] = []): Term => ({ s, ty, vars });
   const other = (n: ts.Node, ty: string): IR => ({ k: 'other', ty, throws: canThrow(n), waits: waits(n), note: '' });
+  // what the Lean text doesn't use is still worked out: it can throw, or wait
+  const aside = (n: ts.Node): Bind[] => (!ts.isFunctionLike(n) && (canThrow(n) || waits(n)) ? [{ x: '_', p: other(n, 'Unit') }] : []);
   const bindAll = (b: Bind[], rest: IR): IR => b.reduceRight<IR>((r, x) => ('p' in x ? { k: 'bind', x: x.x, p: x.p, rest: r } : { k: 'let', x: x.x, t: x.t, rest: r }), rest);
   const copy = (env: Env): Env => ({ ...env, vars: new Map(env.vars), tainted: new Set(env.tainted) });
 
@@ -342,7 +344,11 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const callee = strip(e.expression), s = symbolOf(callee);
     if (s && env.vars.get(s)?.ty.startsWith('P ')) { now(true); return done([], env.vars.get(s)!.s, env.vars.get(s)!.ty.slice(2), env.vars.get(s)!.vars, awaited); }
     if (s && relevant.has(s) && ts.isIdentifier(callee)) {
-      seen.add(callee); const f = makeFn(s); now(f.async || maybePromise(e)); const first: Bind[] = [], vars: string[] = [];
+      seen.add(callee); const f = makeFn(s); now(f.async || maybePromise(e)); const vars: string[] = [], first = e.arguments.flatMap((a, i) => {
+        const of = f.params.filter((q) => q.index === i), lit = strip(a); if (of.some((q) => !q.field)) return [];
+        if (!of.length || !ts.isObjectLiteralExpression(lit) || lit.properties.some(ts.isSpreadAssignment)) return aside(a);
+        return lit.properties.filter((x) => !of.some((q) => q.field === x.name?.getText())).flatMap(aside);
+      });
       const args = f.params.map((q) => {
         let a: ts.Expression | undefined = e.arguments[q.index]; if (a && ts.isSpreadElement(a)) stop('spread arguments are outside the subset', a);
         if (a && matters(a) && !q.ty.startsWith('P ')) stop('an argument touches guarded state', a);
