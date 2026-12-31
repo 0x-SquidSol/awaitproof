@@ -3,6 +3,7 @@ import PercolatorTs.TakeoverProof
 import PercolatorTs.ClearProof
 import PercolatorTs.AffordProof
 import PercolatorTs.TakerProof
+import PercolatorTs.SalesProof
 import PercolatorTs.RefreshProof
 import PercolatorTs.ReadProof
 import PercolatorTs.SourceProof
@@ -32,6 +33,11 @@ open PercolatorTs
 #check (program_agrees_on_taker : ProgramAgreesOnTaker)
 #check (somebody_is_picked : SomebodyIsPicked)
 #check (picked_succeeds : PickedSucceeds)
+#check (sales_match : SalesMatch)
+#check (sale_stands : SaleStands)
+#check (sale_kept : SaleKept)
+#check (only_old_is_left : OnlyOldIsLeft)
+#check (smaller_matches : SmallerMatches)
 #check (market_read : MarketRead)
 #check (portfolio_read : PortfolioRead)
 #check (reads_right : ReadsRight)
@@ -74,6 +80,11 @@ open PercolatorTs
 #print axioms program_agrees_on_taker
 #print axioms somebody_is_picked
 #print axioms picked_succeeds
+#print axioms sales_match
+#print axioms sale_stands
+#print axioms sale_kept
+#print axioms only_old_is_left
+#print axioms smaller_matches
 #print axioms market_read
 #print axioms portfolio_read
 #print axioms reads_right

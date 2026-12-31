@@ -222,4 +222,31 @@ def takerFor (engine : Js.Engine) (takers : (List PercolatorTs.At)) (l : Percola
   let fitting := v₅₈
   some fitting[0]?
 
+/-- src/next/keeper.ts:181 -/
+def sales (toBase58 : LeanSVM.Verify.Pubkey → String) (p : PercolatorTs.Portfolio) (markets : (String → Option Percolator.Rec.Market)) (slot : Int) (worstBps : Int) : Option (List (Int × LeanSVM.Verify.Pubkey × Int × Int × Bool)) := do
+  let v₆₃ ← Js.flatMap (fun l => do
+      let v₅₉ ← (marketOf toBase58 markets l)
+      let m := v₅₉
+      let v₆₁ : Int ← if ((l.side.toNat : Int) = FLAT) then (some (0 : Int)) else (do
+          let v₆₀ ← (contractsOf l m)
+          some v₆₀)
+      let maxQty := v₆₁
+      if (((maxQty = (0 : Int)) ∨ ((m.status.toNat : Int) ≠ ACTIVE)) ∨ (¬ ((isYoung m slot) = true))) then
+        some []
+      else do
+        let takerBuys := decide ((l.side.toNat : Int) ≠ LONG)
+        let v₆₂ ← Big.div ((m.markPrice.toNat : Int) * worstBps) BPS
+        let off := v₆₂
+        let limit := (if (takerBuys = true) then ((m.markPrice.toNat : Int) + off) else (max ((m.markPrice.toNat : Int) - off) (1 : Int)))
+        some [(limit, l.market, (l.marketId.toNat : Int), maxQty, takerBuys)]) p.legs
+  some v₆₃
+
+/-- src/next/keeper.ts:193 -/
+def smaller (qty : Int) : Option (List Int) := do
+  let v₆₄ ← Big.div qty (4 : Int)
+  let v₆₅ ← Big.div qty (16 : Int)
+  let v₆₆ ← Js.filter (fun q => do
+      some (decide (q > (0 : Int)))) [qty, v₆₄, v₆₅]
+  some v₆₆
+
 end Keeper
