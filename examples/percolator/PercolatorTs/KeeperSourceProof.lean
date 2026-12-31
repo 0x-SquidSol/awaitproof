@@ -3,6 +3,7 @@ import PercolatorTs.KeeperLists
 import PercolatorTs.Proof
 import PercolatorTs.ClearProof
 import PercolatorTs.TakerProof
+import PercolatorTs.SalesProof
 import PercolatorTs.SourceProof
 
 namespace PercolatorTs
@@ -41,17 +42,20 @@ theorem keeper_follows : KeeperFollows := by
   intro ofText toBase58 loads
   have limit := limit_is toBase58 loads
   have text := text_is ofText toBase58
-  refine ⟨fun l m bps => ?_, fun m gain => ?_, fun l m => ?_, fun P => ?_, fun money m => ?_, fun takers l m => ?_, fun markets => ⟨fun P ours => ?_, fun P slot => ?_, fun P => ?_, fun ps ours => ?_⟩⟩
+  refine ⟨fun l m bps => ?_, fun m gain => ?_, fun l m => ?_, fun P => ?_, fun money m => ?_, fun takers l m => ?_, fun qty => ?_,
+    fun markets => ⟨fun P ours => ?_, fun P slot => ?_, fun P => ?_, fun ps ours => ?_, fun P slot worst => ?_⟩⟩
   · exact (called _ _ _ rfl rfl).trans ((marginNeeded_follows _ 900 l m bps .ok).trans (ok_or_throws ..))
   · exact (called _ _ _ rfl rfl).trans ((payable_follows _ 900 m gain .ok limit).trans (ok_or_throws ..))
   · exact (called _ _ _ rfl rfl).trans ((contractsOf_follows _ 900 l m .ok).trans (ok_or_throws ..))
   · exact (called _ _ _ rfl rfl).trans (spare_follows _ 900 .ok P)
   · exact (called _ _ _ rfl rfl).trans ((affordable_follows _ 900 m money .ok).trans (ok_or_throws ..))
   · rw [called _ _ _ rfl rfl]; exact takerFor_follows _ (equal_is ofText toBase58) 700 takers l m
+  · rw [called _ _ _ rfl rfl]; exact smaller_follows _ 700 qty
   · exact (called _ _ _ rfl rfl).trans ((isUpToDate_follows _ toBase58 markets text limit 800 P ours .ok).trans (ok_or_throws ..))
   · rw [called _ _ _ rfl rfl]; exact takeable_follows _ toBase58 markets text 800 P slot
   · rw [called _ _ _ rfl rfl]; exact deadLegs_follows _ toBase58 markets text 800 P
   · rw [called _ _ _ rfl rfl]; exact toRefresh_follows _ toBase58 markets text limit 600 ps ours
+  · rw [called _ _ _ rfl rfl]; exact sales_follows _ toBase58 markets text 700 P slot worst
 
 theorem source_keeps_nothing : SourceKeepsNothing := fun _ _ => rfl
 
@@ -60,7 +64,7 @@ theorem source_keeps_nothing : SourceKeepsNothing := fun _ _ => rfl
 theorem source_up_to_date : SourceUpToDate := by
   intro ofText toBase58 c pid dex p P markets ours loads sane own read
   have ⟨b, e, i⟩ := behind_is ours sane own read
-  exact ⟨b, by rw [((keeper_follows ofText toBase58 loads).2.2.2.2.2.2 markets).1, e]; rfl, i⟩
+  exact ⟨b, by rw [((keeper_follows ofText toBase58 loads).2.2.2.2.2.2.2 markets).1, e]; rfl, i⟩
 
 /-- When both lists have each market once, elements that look the same are the same. -/
 theorem same_leg {xs : List PlacedLeg} (once : (xs.map (·.market)).Nodup) : ∀ x ∈ xs, ∀ y ∈ xs, x.toLeg = y.toLeg → x = y := by
@@ -91,7 +95,7 @@ theorem listed {toBase58 : Pubkey → String} {c : Chain} {pid dex p : Pubkey} {
 
 theorem source_takeable : SourceTakeable := by
   intro ofText toBase58 c pid dex p P markets loads sane own read
-  have ⟨ys, runs, e, from_⟩ := ((keeper_follows ofText toBase58 loads).2.2.2.2.2.2 markets).2.1 P c.slot.toNat
+  have ⟨ys, runs, e, from_⟩ := ((keeper_follows ofText toBase58 loads).2.2.2.2.2.2.2 markets).2.1 P c.slot.toNat
   have ⟨answer, e', is, once, sorted⟩ := takeable_matches toBase58 Js.insertion c pid dex p P.seen markets sane own read
   rw [e'] at e
   have ⟨ys, i, j⟩ := Option.map_eq_some_iff.mp e.symm
@@ -101,7 +105,7 @@ theorem source_takeable : SourceTakeable := by
 
 theorem source_dead : SourceDead := by
   intro ofText toBase58 c pid dex p P markets loads sane own read
-  have ⟨ys, runs, e, from_⟩ := ((keeper_follows ofText toBase58 loads).2.2.2.2.2.2 markets).2.2.1 P
+  have ⟨ys, runs, e, from_⟩ := ((keeper_follows ofText toBase58 loads).2.2.2.2.2.2.2 markets).2.2.1 P
   have ⟨answer, e', is, once⟩ := dead_matches toBase58 c pid dex p P.seen markets sane own read
   rw [e'] at e
   have ⟨ys, i, j⟩ := Option.map_eq_some_iff.mp e.symm
@@ -111,7 +115,7 @@ theorem source_dead : SourceDead := by
 
 theorem source_refresh : SourceRefresh := by
   intro ofText toBase58 c pid dex ps markets ours loads sane read
-  have ⟨ys, runs, e, from_⟩ := ((keeper_follows ofText toBase58 loads).2.2.2.2.2.2 markets).2.2.2 ps ours
+  have ⟨ys, runs, e, from_⟩ := ((keeper_follows ofText toBase58 loads).2.2.2.2.2.2.2 markets).2.2.2.1 ps ours
   have ⟨answer, e', is, once, sorted⟩ := refresh_matches toBase58 Js.insertion c pid dex (ps.map ReadAt.seen) markets ours sane read
   rw [e'] at e
   have ⟨ys, i, j⟩ := Option.map_eq_some_iff.mp e.symm
@@ -195,5 +199,23 @@ theorem source_from_bytes : SourceFromBytes := by
   have ⟨R, e, read⟩ := reads_right make toBase58 c pid dex p markets keeps sane own filled
   have ⟨answer, i, j⟩ := source_up_to_date ofText toBase58 c pid dex p R markets none loads sane own read
   exact ⟨portfolioJs R, answer, by rw [portfolio_follows, e]; rfl, i, j.trans Classical.not_not⟩
+
+theorem source_sales : SourceSales := by
+  intro ofText toBase58 c pid dex p P markets worst loads sane own read
+  have ⟨answer, sells, right⟩ := sales_match toBase58 c pid dex p P.seen markets worst sane own read
+  refine ⟨answer, ?_, right, fun t happened e same s hs o ho placed => ?_⟩
+  · rw [((keeper_follows ofText toBase58 loads).2.2.2.2.2.2.2 markets).2.2.2.2 P c.slot.toNat worst, sells]
+    show Out.ok (V.list _) = _
+    rw [List.map_map]; rfl
+  · subst e; subst same
+    exact sale_kept toBase58 t P.seen markets worst answer happened read sells s hs o ho placed
+
+theorem source_smaller : SourceSmaller := by
+  intro ofText toBase58 qty loads
+  have ⟨sizes, e, rest⟩ := smaller_matches qty
+  refine ⟨sizes, ?_, rest⟩
+  rw [(keeper_follows ofText toBase58 loads).2.2.2.2.2.2.1 qty, e]
+  show Out.ok (V.list _) = _
+  rw [List.map_map]; rfl
 
 end PercolatorTs

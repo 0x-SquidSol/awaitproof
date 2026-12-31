@@ -2,6 +2,7 @@ import PercolatorTs.TakeoverClaim
 import PercolatorTs.RefreshClaim
 import PercolatorTs.ClearClaim
 import PercolatorTs.TakerClaim
+import PercolatorTs.SalesClaim
 import PercolatorTs.KeeperJs
 
 /-!
@@ -43,6 +44,7 @@ def KeeperFollows : Prop :=
     (∀ (takers : List ReadAt) (l : PlacedLeg) (m : Rec.Market),
       SamePick takers (keeper ofText toBase58 "takerFor" [.list (takers.map atJs), legJs l, marketJs m])
         (Keeper.takerFor Js.insertion (takers.map ReadAt.seen) l.toLeg m)) ∧
+    (∀ qty : Int, keeper ofText toBase58 "smaller" [.big qty] = result (Keeper.smaller qty) fun l => .list (l.map .big)) ∧
     ∀ markets : String → Option Rec.Market,
       (∀ (P : ReadPortfolio) (ours : Option (String → Bool)),
         keeper ofText toBase58 "isUpToDate" [portfolioJs P, marketsJs markets, oursJs ours] =
@@ -56,7 +58,10 @@ def KeeperFollows : Prop :=
       (∀ (portfolios : List ReadAt) (ours : Option (String → Bool)),
         SameList atJs ReadAt.seen portfolios
           (keeper ofText toBase58 "toRefresh" [.list (portfolios.map atJs), marketsJs markets, oursJs ours])
-          (Keeper.toRefresh toBase58 Js.insertion (portfolios.map ReadAt.seen) markets ours))
+          (Keeper.toRefresh toBase58 Js.insertion (portfolios.map ReadAt.seen) markets ours)) ∧
+      (∀ (P : ReadPortfolio) (slot worst : Int),
+        keeper ofText toBase58 "sales" [portfolioJs P, marketsJs markets, .big slot, .big worst] =
+          result (Keeper.sales toBase58 P.seen markets slot worst) fun l => .list (l.map saleJs))
 
 /-- **The `isUpToDate` in the file says yes exactly when the portfolio is up to date** (`Positions.UpToDate`), and with a list of our
     own markets, exactly when nothing is behind in these (`Behind`). It never throws. -/
@@ -140,6 +145,24 @@ def SourcePickSucceeds : Prop :=
     ∃ (t : ReadAt) (n : Nat),
       keeper ofText toBase58 "takerFor" [.list (takers.map atJs), legJs l, marketJs r.hit.m] = .ok (pickedJs (some (t, n))) ∧ t ∈ takers ∧
       (t.key = r.taker.key → r.hit.y = noPosition → r.hit.asks.toNat = n → r.ok ∧ r.hit.qty = r.hit.needed)
+
+/-- **The `sales` in the file makes one order for each position that can be closed now**, for all of it and within `worst` (`RightSales`). It never
+    throws. When the program accepts a call with such an order, the position gets smaller by what was traded, and the price was within
+    `worst` (`Kept`). -/
+def SourceSales : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (c : Chain) (pid dex p : Pubkey) (P : ReadPortfolio)
+    (markets : String → Option Rec.Market) (worst : Nat),
+    WireLoads ofText → Sane c pid dex → PortfolioOf c pid dex p → HasRead toBase58 c p P.seen markets →
+    ∃ answer : List Sale,
+      keeper ofText toBase58 "sales" [portfolioJs P, marketsJs markets, .big c.slot.toNat, .big worst] = .ok (.list (answer.map fun s => saleJs s.given)) ∧
+      RightSales c p worst answer ∧
+      ∀ t : TradeOp23.Call, t.Happened → t.c = c → t.taker.key = p → ∀ s ∈ answer, ∀ o ∈ t.orders, Placed s o → Kept t worst s o
+
+/-- **The `smaller` in the file gives the sizes to try**: all of it first, then always less, and never nothing. -/
+def SourceSmaller : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (qty : Nat), WireLoads ofText →
+    ∃ sizes : List Nat, keeper ofText toBase58 "smaller" [.big qty] = .ok (.list (sizes.map fun q : Nat => .big q)) ∧
+      (0 < qty → sizes.head? = some qty) ∧ (∀ q ∈ sizes, 0 < q ∧ q ≤ qty) ∧ sizes.Pairwise fun a b => b < a
 
 /-- **From the bytes to the answer, with both files**: `readPortfolio` and `readMarket` in `records.ts` read the accounts, and what they
     give goes to the `isUpToDate` in `keeper.ts`. It says yes exactly when the portfolio is up to date. That the map has each

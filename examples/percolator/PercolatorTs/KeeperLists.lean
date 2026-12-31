@@ -212,4 +212,28 @@ theorem takerFor_follows (equal : ∀ a b, w.method a "equals" [.made b] = some 
             cases Option.some.inj (Option.some.inj h); cases i
             exact (member t hx).1
 
+theorem sales_follows (n : Nat) (p : ReadPortfolio) (slot worst : Int) :
+    inKeeper w (n + 300) Keeper.top.sales [portfolioJs p, marketsJs markets, .big slot, .big worst] .ok =
+      result (Keeper.sales toBase58 p.seen markets slot worst) fun l => .list (l.map saleJs) := by
+  ahead [] keeping []
+  refine flatMap_agrees (P := fun o x => o = result x fun l => .list (List.map saleJs l)) (pr := PlacedLeg.toLeg) (out := saleJs) rfl ?_ ?_ _ _
+  · intro l i k
+    agree [marketOf_follows w (toBase58 := toBase58) (text := text), contractsOf_follows w, isYoung_follows w, max_follows w]
+      keeping [Keeper.marketOf, Keeper.contractsOf, Keeper.isYoung, Keeper.max]
+    all_goals omega
+  · intro ys
+    agree [] keeping []
+
+omit text in
+theorem smaller_follows (n : Nat) (qty : Int) :
+    inKeeper w (n + 300) Keeper.top.smaller [.big qty] .ok = result (Keeper.smaller qty) fun l => .list (l.map .big) := by
+  ahead [] keeping []
+  show _ = result (Js.filter (fun q : Int => some (decide (q > 0))) ([qty, qty.tdiv 4, qty.tdiv 16].map id) >>= some) _
+  refine filter_agrees (P := fun o x => o = result x fun l => .list (List.map .big l)) (js := .big) (pr := id) rfl ?_ [qty, qty.tdiv 4, qty.tdiv 16] ?_ 0
+  · intro q i k
+    agree [] keeping []
+  · intro ys r e _
+    ahead [] keeping []
+    rw [e, List.map_id]; rfl
+
 end PercolatorTs

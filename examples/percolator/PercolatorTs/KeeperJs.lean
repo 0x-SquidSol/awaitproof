@@ -40,6 +40,10 @@ def SameList {α β : Type} (js : α → V Pubkey) (pr : α → β) (xs : List �
 def SamePick (takers : List ReadAt) (o : Out Pubkey) (x : Option (Option (Int × At))) : Prop :=
   ∃ y : Option (Option (ReadAt × Int)), o = result y pickedJs ∧ x = y.map (·.map fun (t, n) => (n, t.seen)) ∧ ∀ t n, y = some (some (t, n)) → t ∈ takers
 
+/-- What `sales` gives for a position. Here nothing is lost: the translation has the same five values. -/
+def saleJs : Int × Pubkey × Int × Int × Bool → V Pubkey := fun (limit, market, marketId, maxQty, takerBuys) =>
+  .obj [("market", .made market), ("marketId", .big marketId), ("takerBuys", .bool takerBuys), ("maxQty", .big maxQty), ("limit", .big limit)]
+
 /-- What `wire.ts` imports, as far as it matters here: `new PublicKey(text)` does what `ofText` says. -/
 def web3Text (ofText : String → Option Pubkey) : World Pubkey where
   new_ file name args := match args with
