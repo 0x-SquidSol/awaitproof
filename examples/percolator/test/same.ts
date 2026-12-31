@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { amounts, carries, crowds, dead, decides, inputs, lists, load, offers, picks, portfolios, refreshes, risks } from './run.ts';
+import { amounts, carries, crowds, dead, decides, inputs, lists, load, offers, picks, portfolios, refreshes, risks, sellers, sells } from './run.ts';
 const here = path.join(import.meta.dirname, '..'), k = await load(fs.readFileSync(path.join(here, 'source/src/next/keeper.ts'), 'utf8')), all = inputs(3000);
 // also what `Sane` rules out, where the two formulas may differ but the translation may not: units that don't add up
 const odd = inputs(1000).map((i) => ({ ...i, l: { ...i.l, side: 1 + (Number(i.bps) % 2), rawBasis: 7n }, m: { ...i.m, rawBasisLong: i.bps % 5n, oiLong: i.bps % 3n } }));
@@ -28,6 +28,10 @@ console.log(`affordable says 0 ${count((x) => x === '0')} times, more than 64 bi
 const asked = offers(4000), chosen = asked.map((c) => picks(k, c)), offered = path.join(here, '.lake/offered.txt');
 fs.writeFileSync(offered, asked.map(({ takers, l, m }, i) => [[l.at, l.side, m.minMm, m.imBps, m.markPrice].join(' '), ...takers.map((p) => [p.capital, p.totalLockedMm, p.totalIm, ...p.legs.flatMap((l) => [l.at, l.side])].join(' '))].join(';') + `|${chosen[i]}`).join('\n'));
 console.log(`takerFor picks the first ${chosen.filter((x) => x.startsWith('0 ')).length} times, another one ${chosen.filter((x) => /^[1-9]\d* /.test(x)).length} times, nobody ${chosen.filter((x) => x === 'nobody').length} times; it throws ${chosen.filter((x) => x === 'throws').length} times`);
+const holders = sellers(4000), sold = holders.map((c) => sells(k, c)), orders = path.join(here, '.lake/sold.txt'), made = sold.map((x) => x.split('|')[0]), sizes = sold.map((x) => x.split('|')[1]);
+fs.writeFileSync(orders, holders.map(({ p, list, missing, slot, worst, qty }, i) => [slot, missing, worst, qty, ...list.flatMap((m) => [m.status, m.markPrice, m.lastOracleSlot, m.maxStaleness, m.oiLong, m.oiShort, m.rawBasisLong, m.rawBasisShort]),
+  ...p.legs.flatMap((l) => [l.at, l.side, l.rawBasis, l.posPnl, l.cachedMm, l.lockedMm])].join(' ') + `|${sold[i]}`).join('\n'));
+console.log(`sales gives ${[0, 1, 2, 3, 4].map((n) => `${n}: ${made.filter((x) => x !== 'throws' && (x === 'nothing' ? 0 : x.split(',').length) === n).length} times`).join(', ')}; it throws ${made.filter((x) => x === 'throws').length} times. smaller gives ${[0, 1, 2, 3].map((n) => `${n}: ${sizes.filter((x) => (x === 'none' ? 0 : x.split(',').length) === n).length} times`).join(', ')}`);
 const data = path.join(here, '.lake/same.txt'), lean = path.join(here, '.lake/Same.lean'); fs.writeFileSync(data, rows.join('\n'));
 fs.writeFileSync(lean, `import PercolatorTs.Generated
 open Percolator
@@ -76,6 +80,18 @@ def taken (r : String) : Bool :=
       cleared == (match gone with | none => "throws" | some [] => "none" | some l => places l)
     | _ => false
   | _ => false
+def sold (r : String) : Bool :=
+  match r.splitOn "|" with
+  | [given, said, sizes] => match (given.splitOn " ").map String.toInt! with
+    | slot :: missing :: worst :: qty :: rest =>
+      let ms := #[riskMarket (rest.take 8), riskMarket ((rest.drop 8).take 8), riskMarket ((rest.drop 16).take 8)]
+      let P : PercolatorTs.Portfolio := { toPortfolio := Rec.Portfolio.readBytes ByteArray.empty, legs := riskLegs 0 (rest.drop 24) }
+      said == (match Keeper.sales (fun k => toString k.w0.toNat) P (fun key => if key.toInt! = missing then none else ms[key.toNat!]?) slot worst with
+        | none => "throws" | some [] => "nothing"
+        | some l => ",".intercalate (l.map fun (limit, market, id, most, buys) => s!"{limit} {market.w0.toNat} {id} {most} {buys}")) &&
+      sizes == (match Keeper.smaller qty with | none => "throws" | some [] => "none" | some l => ",".intercalate (l.map toString))
+    | _ => false
+  | _ => false
 def refreshed (r : String) : Bool :=
   let ints (s : String) := (s.splitOn " ").map String.toInt!
   match r.splitOn "|" with
@@ -118,6 +134,10 @@ def offered (r : String) : Bool :=
     | _ => false
   | _ => false
 #eval show IO Unit from do
+  let rows := (← IO.FS.lines ${JSON.stringify(orders.replace(/\\/g, '/'))})
+  IO.println s!"sales: {(rows.filter sold).size} of {rows.size} the same"
+  for r in (rows.filter (!sold ·)).toList.take 2 do IO.println s!"DIFFERENT {r}"
+#eval show IO Unit from do
   let rows := (← IO.FS.lines ${JSON.stringify(offered.replace(/\\/g, '/'))})
   IO.println s!"takers: {(rows.filter offered).size} of {rows.size} the same"
   for r in (rows.filter (!offered ·)).toList.take 2 do IO.println s!"DIFFERENT {r}"
@@ -142,4 +162,4 @@ def offered (r : String) : Bool :=
   IO.println s!"sums: {(rows.filter check).size} of {rows.size} the same"
   for r in (rows.filter (!check ·)).toList.take 3 do IO.println s!"DIFFERENT {r}"
 `);
-const out = execFileSync('lake', ['env', 'lean', lean], { cwd: here, encoding: 'utf8' }); console.log(out.trim()); process.exit(out.includes(`sums: ${rows.length} of ${rows.length} the same`) && out.includes(`decisions: ${lines.length} of ${lines.length} the same`) && out.includes(`takeovers and dead positions: ${takes.length} of ${takes.length} the same`) && out.includes(`refreshes: ${many.length} of ${many.length} the same`) && out.includes(`amounts: ${money.length} of ${money.length} the same`) && out.includes(`takers: ${asked.length} of ${asked.length} the same`) ? 0 : 1);
+const out = execFileSync('lake', ['env', 'lean', lean], { cwd: here, encoding: 'utf8' }); console.log(out.trim()); process.exit(out.includes(`sums: ${rows.length} of ${rows.length} the same`) && out.includes(`decisions: ${lines.length} of ${lines.length} the same`) && out.includes(`takeovers and dead positions: ${takes.length} of ${takes.length} the same`) && out.includes(`refreshes: ${many.length} of ${many.length} the same`) && out.includes(`amounts: ${money.length} of ${money.length} the same`) && out.includes(`takers: ${asked.length} of ${asked.length} the same`) && out.includes(`sales: ${holders.length} of ${holders.length} the same`) ? 0 : 1);

@@ -5,9 +5,10 @@ export type Input = { l: Record<string, any>; m: Record<string, any>; bps: bigin
 export type Case = { p: { capital: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; ours: number };
 export type Risk = { p: { capital: bigint; totalLockedMm: bigint; totalMm: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; slot: bigint };
 export type Crowd = { all: Case['p'][]; list: Record<string, any>[]; missing: number; ours: number };
-export type Keeper = { deadLegs(p: object, markets: Map<string, any>): Record<string, any>[]; toRefresh(l: object[], markets: Map<string, any>, ours?: Set<string>): { key: number }[]; takeable(p: object, markets: Map<string, any>, slot: bigint): Record<string, any>[]; contractsOf(l: object, m: object): bigint; isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint; spare(p: object): bigint; affordable(money: bigint, m: object): bigint; takerFor(takers: object[], l: object, m: object): { taker: { key: number }; contracts: bigint } | null };
+export type Keeper = { deadLegs(p: object, markets: Map<string, any>): Record<string, any>[]; toRefresh(l: object[], markets: Map<string, any>, ours?: Set<string>): { key: number }[]; takeable(p: object, markets: Map<string, any>, slot: bigint): Record<string, any>[]; contractsOf(l: object, m: object): bigint; isUpToDate(p: object, markets: Map<string, any>, ours?: Set<string>): boolean; marginNeeded(l: object, m: object, bps: bigint): bigint; payable(m: object, gain: bigint): bigint; spare(p: object): bigint; affordable(money: bigint, m: object): bigint; takerFor(takers: object[], l: object, m: object): { taker: { key: number }; contracts: bigint } | null; sales(p: object, markets: Map<string, any>, slot: bigint, worstBps: bigint): Record<string, any>[]; smaller(qty: bigint): bigint[] };
 export type Amount = { p: Record<string, bigint>; money: bigint; m: Record<string, bigint> };
 export type Offer = { takers: { capital: bigint; totalLockedMm: bigint; totalIm: bigint; legs: { at: number; side: number }[] }[]; l: { at: number; side: number }; m: Record<string, bigint> };
+export type Seller = Risk & { worst: bigint; qty: bigint };
 /** The file without its imports, which these functions don't need: only `U64_MAX`, as `wire.ts` has it. */
 export async function load(text: string): Promise<Keeper> {
   const js = ts.transpile(text.replace(/^import .*$/gm, ''), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
@@ -67,6 +68,19 @@ export function offers(n: number): Offer[] {
   let s = 555n; const next = () => (s = (s * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n)) >> 11n, upTo = (n: number) => Number(next() % BigInt(n)), seldom = <T>(x: T, or: () => T) => (upTo(12) === 0 ? or() : x);
   return Array.from({ length: n }, () => ({ l: { at: upTo(3), side: seldom(1 + upTo(2), () => 0) }, m: { minMm: BigInt(upTo(6)), imBps: seldom(500n, () => BigInt(upTo(3))), markPrice: seldom(10_000_000n, () => BigInt(upTo(3)) * 7_000_000n) },
     takers: Array.from({ length: upTo(6) }, () => ({ capital: BigInt(upTo(25)), totalLockedMm: BigInt(upTo(6)), totalIm: BigInt(upTo(8)), legs: Array.from({ length: [0, 1, 2, 7, 8, 8][upTo(6)] }, (_, i) => ({ at: i + seldom(0, () => upTo(2)) + (upTo(3) === 0 ? 3 : 0), side: upTo(3) })) })) }));
+}
+
+/** The orders for a portfolio, or that it throws, and the sizes to try for a quantity. */
+export function sells(k: Keeper, { p, list, missing, slot, worst, qty }: Seller): string {
+  const markets = new Map(list.map((m, i): [string, any] => [String(i), m])), sizes = k.smaller(qty).join(',') || 'none'; if (missing >= 0) markets.delete(String(missing));
+  try { return `${k.sales(p, markets, slot, worst).map((s) => `${s.limit} ${s.market.toBase58()} ${s.marketId} ${s.maxQty} ${s.takerBuys}`).join(',') || 'nothing'}|${sizes}`; } catch { return `throws|${sizes}`; }
+}
+
+/** The same with prices from 0 to the highest, limits from the mark itself to further away than the price, and quantities around those that give fewer sizes. */
+export function sellers(n: number): Seller[] {
+  let s = 8080n; const next = () => (s = (s * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n)) >> 11n, one = (...l: bigint[]) => l[Number(next() % BigInt(l.length))];
+  return risks(n).map((r) => ({ ...r, slot: one(r.slot, 1n + (next() % 5n)), worst: one(250n, 0n, 9_999n, 10_000n, 10_001n, next() % 20_000n), qty: one(next() % 70n, next() % 10n ** 12n, -(next() % 70n)),
+    list: r.list.map((m) => ({ ...m, markPrice: m.markPrice === 0n ? 0n : one(1n, 7n, 1n + (next() % 100n), 1n + (next() % 1_000_000n), 10n ** 12n) })), p: { ...r.p, legs: r.p.legs.map((l) => ({ ...l, marketId: BigInt(l.n) })) } }));
 }
 
 /** Up to five portfolios in the same three markets. Some are up to date, and the others won or lost amounts that are often close together. */

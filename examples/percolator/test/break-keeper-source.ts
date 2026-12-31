@@ -2,7 +2,7 @@
 // may not find any more that the translation does what the file does. `break.ts` sees to it that each of the wrong changes gives another answer.
 // So this shows that nothing wrong gets proved. It doesn't show that Lean saw what is wrong: with the old translation, half of the harmless
 // changes lose the proof too, because the same tests in another order are something else for Lean until somebody proves that they aren't.
-// The harmless ones are translated anew here, as anybody would who makes them, and the proof has to hold as it stands. One doesn't (`NAMED`).
+// The harmless ones are translated anew here, as anybody would who makes them, and the proof has to hold as it stands. Two don't (`NAMED`).
 //   node test/break-keeper-source.ts [part of a name]          (after `lake build`)
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,5 +28,5 @@ async function run([, from, to]: Case | Wrong, want: 'no proof' | 'proved', old:
   if (wrong.length) return { ok: want === 'no proof', said: 'no proof: ' + [...new Set(wrong.map((w) => w.at))].join(', ') };
   return clean.length === THEOREMS.length ? { ok: want === 'proved', said: 'proved' } : { ok: false, said: 'proved, but with other axioms' };
 }
-const NAMED = ['the fields in another order']; // harmless, but the proof about `toRefresh` names these fields, in their order
+const NAMED = ['the fields in another order', 'the fields of an order in another order']; // harmless, but the pages about `toRefresh` and `sales` name these fields, in their order
 await all([...BAD.map((c) => ({ name: c[0], c, want: 'no proof' as const, old: true })), ...FINE.map((c) => ({ name: c[0], c, want: NAMED.includes(c[0]) ? 'no proof' as const : 'proved' as const, old: false }))], ({ c, want, old }) => run(c, want, old));

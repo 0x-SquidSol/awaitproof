@@ -73,6 +73,18 @@ export const BAD: Wrong[] = [
   ['picks who can carry least', '(a.contracts > b.contracts ? -1 : a.contracts < b.contracts ? 1 : 0)', '(a.contracts < b.contracts ? -1 : a.contracts > b.contracts ? 1 : 0)', 'picks'],
   ['picks the first who can carry something', '(a.contracts > b.contracts ? -1 : a.contracts < b.contracts ? 1 : 0)', '0', 'picks'],
   ['picks the second', 'fitting[0]', 'fitting[1]', 'picks'],
+  ['sells at an old price', ' || !isYoung(m, slot)) return [];', ') return [];', 'orders_are'],
+  ['sells in a market that is closing', 'maxQty === 0n || m.status !== ACTIVE ||', 'maxQty === 0n ||', 'orders_are'],
+  ['makes orders for nothing', 'if (maxQty === 0n || m.status', 'if (m.status', 'orders_are'],
+  ['makes a position larger', 'takerBuys = l.side !== LONG', 'takerBuys = l.side === LONG', 'orders_are'],
+  ['sells the units, not the contracts', '0n : contractsOf(l, m);', '0n : l.rawBasis;', 'orders_are'],
+  ['sells only above the mark', 'max(m.markPrice - off, 1n)', 'max(m.markPrice + off, 1n)', 'orders_are'],
+  ['buys only below the mark', '? m.markPrice + off', '? m.markPrice - off', 'orders_are'],
+  ['a limit of nothing', 'max(m.markPrice - off, 1n)', 'max(m.markPrice - off, 0n)', 'orders_are'],
+  ['a limit ten times as far', '(m.markPrice * worstBps) / BPS', '(m.markPrice * worstBps * 10n) / BPS', 'orders_are'],
+  ['a size of nothing', '(q) => q > 0n', '(q) => q >= 0n', 'smaller_matches'],
+  ['a quarter first', '[qty, qty / 4n, qty / 16n]', '[qty / 4n, qty, qty / 16n]', 'smaller_matches'],
+  ['a size that is more than there is', '[qty, qty / 4n, qty / 16n]', '[qty, qty * 4n, qty / 16n]', 'smaller_matches'],
 ];
 export const FINE: Case[] = [
   ['nothing', 'const COIN', 'const COIN'],
@@ -94,6 +106,9 @@ export const FINE: Case[] = [
   ['up to seven places', 'value.legs.length < 8', 'value.legs.length <= 7'],
   ['compares the markets the other way round', 'x.market.equals(l.market)', 'l.market.equals(x.market)'],
   ['compares the contracts the other way round', '(a.contracts > b.contracts ? -1 : a.contracts < b.contracts ? 1 : 0)', '(a.contracts < b.contracts ? 1 : a.contracts > b.contracts ? -1 : 0)'],
+  ['looks at the price before the market', 'm.status !== ACTIVE || !isYoung(m, slot)', '!isYoung(m, slot) || m.status !== ACTIVE'],
+  ['compares a size the other way round', '(q) => q > 0n', '(q) => 0n < q'],
+  ['the fields of an order in another order', 'takerBuys, maxQty, limit }]', 'maxQty, limit, takerBuys }]'],
 ];
 export const REFUSED: Case[] = [
   ["changes the portfolio's own list", 'const lacks =', 'p.legs.sort((a, b) => (a.side < b.side ? -1 : 1));\n  const lacks ='],
@@ -103,5 +118,6 @@ export const REFUSED: Case[] = [
   ['a loop', 'const isCut', 'for (;;) {}\n  const isCut'],
   ['sorts the list that it was given', 'return portfolios.filter(', 'return portfolios.sort((a, b) => 0).filter('],
   ['a variable that changes', 'const isCut = units > all;', 'let isCut = units > all;'],
+  ['an order that is null', '!isYoung(m, slot)) return [];', '!isYoung(m, slot)) return null;'],
   ['trusts that somebody is there', 'fitting[0] ?? null', 'fitting[0]!'],
 ];
