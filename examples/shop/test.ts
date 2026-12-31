@@ -78,6 +78,7 @@ const HIDE = 'budget: Budget; bank: Bank }) {\n', REFUSED: Try[] = [
   ['too much to tell', [], /`send` has to be told a number, and this tells it a text and a number: "effectArgs"/, { effects: { 'budget.reserve': 'tryAddFor', 'bank.send': 'send' } }],
   ['an answer that doesn\'t fit', [['Promise<boolean>', 'Promise<void>'], [RESERVE, RESERVE.replace('if (!(', '').replace("))) return 'that is too much'", ')').replace('LIMIT))', 'LIMIT)')]], /`tryAddFor` answers with yes or no, and this doesn't/],
   ['an option that isn\'t there', [], /has no parameter o/, { options: { o: ['limit'] } }],
+  ['`var amount = 1000` after it was counted', [[SEND, `    var amount = 1000;\n${SEND}`]], /could be NaN/],
   ...['o.limit = o.limit + amount', 'o.limit += amount', 'o.limit++', "o['limit'] = 1000", '(o as any).limit = 1000', '({ n: o.limit } = { n: 1000 })', '[o.limit] = [1000]', 'for (o.limit of [1000]) {}', 'delete (o as any).limit', '(() => { o.limit = 1000; })()']
     .map((e): Try => [`\`${e}\`, where the limit is an option`, [...OUTSIDE, ["    if (!(amount > 0)) return", `    ${e};\n    if (!(amount > 0)) return`]], /this changes an option/, outside]),
   ['an option that changes before the first request', [...OUTSIDE, ['  return async (person', '  o.limit = 1000;\n  return async (person']], /this changes an option/, outside],

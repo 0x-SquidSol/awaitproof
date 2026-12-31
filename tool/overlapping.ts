@@ -106,7 +106,9 @@ export function translate(configPath: string, readSource: (file: string) => stri
     return ts.isParameter(d) || ts.isFunctionDeclaration(d);
   };
   const assigned = new Set<ts.Symbol>(); // what is changed after it is made
-  const constant = (s: ts.Symbol | undefined): s is ts.Symbol => !!s && isConst(s.declarations?.[0]) && !assigned.has(s);
+  // `var n` next to a parameter `n` is the same variable, with another value. A type or a namespace with the same name is something else.
+  const isVariable = (d: ts.Node) => ts.isVariableDeclaration(d) || ts.isParameter(d) || ts.isBindingElement(d);
+  const constant = (s: ts.Symbol | undefined): s is ts.Symbol => !!s && isConst(s.declarations?.find((d) => isVariable(d) || ts.isFunctionDeclaration(d))) && !assigned.has(s) && !(s.declarations!.filter((d) => isVariable(d) || ts.isFunctionDeclaration(d)).length > 1 && s.declarations!.some(isVariable));
   const walk = (n: ts.Node, f: (n: ts.Node) => void) => { f(n); ts.forEachChild(n, (c) => walk(c, f)); };
   for (const f of all) walk(program.getSourceFile(f)!, (n) => { if (ts.isIdentifier(n) && isWritten(n)) { const s = symbolOf(n); if (s) assigned.add(s); } });
   // "o.store.add", seeing through constants like `const add = o.store.add`
