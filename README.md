@@ -16,7 +16,7 @@ margin formula, not for whole apps.
 You need Node 24, git and [Lean](https://github.com/leanprover/elan#installation). Then, in your own TypeScript project:
 
 ```sh
-npm install --save-dev github:0x-SquidSol/awaitproof
+npm install --save-dev awaitproof
 npx awaitproof
 ```
 

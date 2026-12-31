@@ -10,7 +10,7 @@ You need [Node 24](https://nodejs.org) or newer, git, and [elan](https://github.
 Then, in your project:
 
 ```sh
-npm install --save-dev github:0x-SquidSol/awaitproof
+npm install --save-dev awaitproof
 ```
 
 ## 2. A function that looks right
