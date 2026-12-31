@@ -24,6 +24,7 @@ const G = '  const g = async (n: number) => { await o.store.add(n); };';
 const ONLY_FIRST = { effectArgs: { 'o.store.add': [0] } };
 const OPERATOR = (e: string) => `  const g = async (b: bigint, n: number, t: string, d: Date | null) => { try { ${e}; await o.store.add(2); } catch { await o.store.add(1); } };`;
 const READS = (e: string) => `  const get = { get a(): number { throw new Error(); } }, list = [1, 2];\n  const g = async (any: any, m: { a: number } | null) => { try { ${e}; await o.store.add(2); } catch { await o.store.add(1); } };`;
+const KNOWN = { known: { pick: { lean: 'add2', type: 'Rat', fields: {} } } };
 const RIGHT: [string, Program, RegExp[]][] = [
   ['a constant from another file', { top: PLUS + 'const MINE = 5;', call: 'await o.store.add(plus(MINE));', b: B }, [/def LIMIT : Rat := \(10 : Rat\)/, /def MINE : Rat := \(5 : Rat\)/, /add \(plus MINE\)/]],
   ['one constant, used twice', { top: 'const LIMIT = 5;', call: 'await o.store.add(LIMIT); await o.store.add(LIMIT);' }, [/^(?![^]*def LIMIT[^]*def LIMIT)[^]*def LIMIT/]],
@@ -58,6 +59,11 @@ const RIGHT: [string, Program, RegExp[]][] = [
   ['a parameter that is taken apart, and could be nothing', { inside: '  const g = async ({ n }: { n: number }) => { await o.store.add(2); };\n  const t = async (any: any) => { try { await g(any); } catch { await o.store.add(1); } };', call: 'await t(null);' }, [/catch_ \(\(?do\s+let _ ← Prog\.run Unit\s+let _ ← Prog\.join \(g o\)/]],
   ['an error that is taken apart, and could be nothing', { inside: '  const t = async () => { try { await o.store.add(2); } catch ({ a }: any) { await o.store.add(1); } };', call: 'await t();' }, [/fun _ => \(do\s+let _ ← Prog\.run Unit\s+let _ ← add \(1 : Rat\)/]],
   ['a field of an error, which could be nothing', { inside: '  const t = async () => { try { await o.store.add(2); } catch (e) { if ((e as { status?: number }).status === 1) return; await o.store.add(1); } };', call: 'await t();' }, [/fun e => \(do\s+let \S+ ← Prog\.run /]],
+  ['a known call with an argument that can throw', { top: 'declare function pick(s: unknown): number;', settings: KNOWN, inside: "  const t = async () => { try { const n = pick(JSON.parse('')); await o.store.add(n); } catch { await o.store.add(1); } };", call: 'await t();' }, [/catch_ \(\(?do\s+let _ ← Prog\.run Unit\s+let n ← add2/]],
+  ['a known call with an argument that waits', { top: 'declare function pick(s: unknown): number;', settings: KNOWN, inside: '  const t = async () => { const n = pick(await null); await o.store.add(n); };', call: 'await t();' }, [/let _ ← Prog\.awaitAny Unit\s+let n ← add2/]],
+  ['one argument too many, which can throw', { top: 'const more = (n: number) => n + 1;', inside: "  const t = async () => { try { await o.store.add((more as (...a: unknown[]) => number)(1, JSON.parse(''))); } catch { await o.store.add(1); } };", call: 'await t();' }, [/catch_ \(\(?do\s+let \S+ ← Prog\.run /]],
+  ['an argument for a function that is given', { inside: "  const twice = async (job: () => Promise<void>) => { try { await (job as any)(JSON.parse('')); } catch { await o.store.add(1); } };", call: 'await twice(() => o.store.add(2));' }, [/catch_ \(\(?do\s+let _ ← Prog\.run Unit\s+let _ ← Prog\.join \(?job/]],
+  ['`throw` that waits first', { inside: '  const t = async () => { try { await o.store.add(2); throw await null; } catch { await o.store.add(1); } };', call: 'await t();' }, [/let _ ← Prog\.awaitAny Unit\s+\(Prog\.anyOf Err\)\.bind \.throw/]],
 ];
 const NO_AWAIT = /needs an `await` right here/;
 const REFUSED: [string, Program, RegExp][] = [
@@ -98,7 +104,7 @@ let bad = 0; const say = (ok: boolean, what: string) => { if (!ok) bad++; consol
 try {
   const all: string[] = [];
   RIGHT.forEach(([name, p, has], i) => { try { const t = run(p), miss = has.find((h) => !h.test(t)); say(!miss, `right: ${name}${miss ? `: no ${miss} in\n${t}` : ''}`); all.push(t.replace(/^import .*$/gm, '').replace(/^(namespace|end) T$/gm, `$1 T${i}`)); } catch (e) { if (!(e instanceof Refused)) throw e; say(false, `right: ${name}: it was refused: ${e.message}`); } });
-  const at = path.join(dir, 'All.lean'); fs.writeFileSync(at, `import Awaitproof\nstructure Options where\ninductive Val where | undefined\nabbrev P (α : Type) := Awaitproof.Prog Unit Unit α\ndef add (_ : Rat) : P Unit := .ret ()\ndef now (_ : Rat) : P Unit := .ret ()\n${all.join('\n')}`);
+  const at = path.join(dir, 'All.lean'); fs.writeFileSync(at, `import Awaitproof\nstructure Options where\ninductive Val where | undefined\nabbrev P (α : Type) := Awaitproof.Prog Unit Unit α\ndef add (_ : Rat) : P Unit := .ret ()\ndef now (_ : Rat) : P Unit := .ret ()\ndef add2 : P Rat := .ret 2\nabbrev Err := Unit\n${all.join('\n')}`);
   try { execFileSync('lake', ['env', 'lean', at], { cwd: lean, encoding: 'utf8' }); say(true, `Lean accepts all ${all.length}`); } catch (e: any) { say(false, 'Lean accepts them: ' + String(e.stdout).slice(0, 900)); }
   for (const [name, p, why] of REFUSED) { try { say(false, `refused: ${name}: it was translated:\n${run(p)}`); } catch (e) { if (!(e instanceof Refused)) throw e; say(why.test(e.message), `refused: ${name}: ${e.message.split('\n')[0]}`); } }
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }

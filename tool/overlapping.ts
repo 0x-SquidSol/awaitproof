@@ -243,7 +243,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     }
     if (ts.isCallExpression(e)) {
       const p = pathOf(e.expression); if (p === 'Math.ceil' && e.arguments.length === 1) { const a = exact(e.arguments[0], env); return a.ty === 'Rat' ? T(`((${a.s}).ceil : Rat)`, 'Rat', a.vars) : no(); }
-      const f = pureFn(e.expression); if (!f) return no();
+      const f = pureFn(e.expression); if (!f || e.arguments.length > f.params.length) return no();
       const args = f.params.map((q) => { const a = e.arguments[q.index]; if (!a) return q.dflt ? T(q.dflt, q.ty) : no(); const t = exact(a, env, q.ty); return t.ty === q.ty ? t : no(); });
       return wrap(T(`(${[f.name, ...args.map((a) => a.s)].join(' ')})`, f.ret, args.flatMap((a) => a.vars)), want);
     }
@@ -303,7 +303,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const inner = strip(node); // a test that depends on something followed is taken apart, so the link isn't lost
       if (!asTest && typeAt(node) === 'Bool' && (ts.isBinaryExpression(inner) || ts.isPrefixUnaryExpression(inner)) && own(node, (x) => ts.isIdentifier(x) && env.tainted.has(symbolOf(x)!))) { const t = test(node, env); return { b: t.b, t: bool(t.t) }; }
       const ty = want ?? typeAt(node), x = temp(), known = ts.isCallExpression(node) ? config.known[pathOf(node.expression) ?? ''] : undefined;
-      if (known) return { b: [{ x, p: { k: 'call', s: known.lean, ty: known.type, vars: [], join: false } }], t: T(x, known.type, [x]) };
+      if (known) return { b: [...(node as ts.CallExpression).arguments.flatMap(aside), { x, p: { k: 'call', s: known.lean, ty: known.type, vars: [], join: false } }], t: T(x, known.type, [x]) };
       return { b: [{ x, p: other(node, ty) }], t: T(x, ty, [x]) };
     }
     const e = node;
@@ -371,15 +371,14 @@ export function translate(configPath: string, readSource: (file: string) => stri
       return done(first, [config.effects[p], ...args.map((a) => a.s)].join(' '), ({ Rat: 'Rat' } as Record<string, string>)[typeAt(e)] ?? 'Unit', args.flatMap((a) => a.vars), awaited && !promise); // what is waited for in it, the Lean side says
     }
     if (p in config.paid) {
-      now(true); seen.add(e); const first: Bind[] = [], vars: string[] = [], args = e.arguments.map((a) => { try { return exact(a, env); } catch { return undefined; } });
+      now(true); seen.add(e); const first = e.arguments.flatMap(aside), vars: string[] = [], args = e.arguments.map((a) => { try { return exact(a, env); } catch { return undefined; } });
       if (e.arguments.some(matters)) stop('an argument of a paid call touches guarded state', e);
       const lean = config.paid[p].lean.replace(/\$(\d+)/g, (_, i) => { const a = args[Number(i)] ?? stop(`argument ${Number(i) + 1} of this has to be a constant the tool can follow`, e); vars.push(...a.vars); return a.s; });
       const owner = config.owner.map((name) => { const s = checker.resolveName(name, e, ts.SymbolFlags.Variable, false), v = s && env.vars.get(s); if (!v || v.ty !== 'String') return stop(`a paid call has to be where \`${name}\` says whose it is`, e); vars.push(...v.vars); return v.s; });
-      if (e.arguments.some(canThrow)) first.push({ x: '_', p: { k: 'other', ty: 'Unit', throws: true, waits: false, note: '' } });
       return done(first, `${lean} ${owner.join(' ')}`, 'Paid', vars, awaited);
     }
     if (p in config.runsOnce) { now(true); const f = e.arguments[0] && strip(e.arguments[0]); if (e.arguments.length !== 1 || !f || !ts.isArrowFunction(f)) return stop(`\`${p}\` takes one function here`, e); const j = thunk(f, env); return done([], `${config.runsOnce[p]} ${j.s}`, j.ty, j.vars, awaited); }
-    if (s && env.vars.get(s)?.ty.startsWith('P ')) { now(true); return done([], env.vars.get(s)!.s, env.vars.get(s)!.ty.slice(2), env.vars.get(s)!.vars, awaited); }
+    if (s && env.vars.get(s)?.ty.startsWith('P ')) { now(true); return done(e.arguments.flatMap(aside), env.vars.get(s)!.s, env.vars.get(s)!.ty.slice(2), env.vars.get(s)!.vars, awaited); }
     if (s && relevant.has(s) && ts.isIdentifier(callee)) {
       seen.add(callee); const f = makeFn(s); now(f.async || maybePromise(e)); const vars: string[] = [], first = e.arguments.flatMap((a, i) => {
         const of = f.params.filter((q) => q.index === i), lit = strip(a); if (of.some((q) => !q.field)) return [];
@@ -462,7 +461,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       return { k: 'then', how: mode === 'flow' ? 'seq' : 'orElse', p: { k: 'other', ty: `(Flow ${env.ret})`, throws, waits: w, note: '' }, rest: after() };
     }
     if (ts.isReturnStatement(s)) return s.expression ? returned(s.expression, env, mode, s) : give(T(env.ret === 'Val' ? 'Val.undefined' : '()', env.ret), mode);
-    if (ts.isThrowStatement(s)) { if (matters(s.expression)) stop('this throw touches guarded state', s); try { const t = exact(s.expression, env); if (t.ty === 'Err') return { k: 'throw', t }; } catch (x) { if (!(x instanceof Inexact)) throw x; } return { k: 'other', ty: '!', throws: true, waits: false, note: 'throw' }; }
+    if (ts.isThrowStatement(s)) { if (matters(s.expression)) stop('this throw touches guarded state', s); try { const t = exact(s.expression, env); if (t.ty === 'Err') return { k: 'throw', t }; } catch (x) { if (!(x instanceof Inexact)) throw x; } return bindAll(waits(s.expression) ? aside(s.expression) : [], { k: 'other', ty: '!', throws: true, waits: false, note: 'throw' }); }
     if (ts.isExpressionStatement(s)) {
       const e = strip(s.expression) as ts.Expression, target = ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken ? e : undefined;
       if (target && (matters(target.left) || !ts.isIdentifier(target.left))) stop('this assignment is outside the subset', s);
