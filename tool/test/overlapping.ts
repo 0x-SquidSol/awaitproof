@@ -10,16 +10,18 @@ import { Refused, translate } from '../overlapping.ts';
 const lean = path.join(import.meta.dirname, '../../lean'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awaitproof-')), config = path.join(dir, 'c.json');
 execFileSync('lake', ['build'], { cwd: lean, stdio: 'ignore' }); // what the tests import
 fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ES2022', moduleResolution: 'bundler', strict: true, noEmit: true, types: [] } }));
-fs.writeFileSync(config, JSON.stringify({ root: '.', files: ['a.ts', 'b.ts'], wholeProgram: ['.'], entry: { file: 'a.ts', function: 'make' }, namespace: 'T', out: 'x.lean', import: 'Awaitproof', types: {}, options: { o: [] }, effects: { 'o.store.add': 'add', 'o.store.now': 'now' }, guarded: {}, owner: [], paid: {}, runsOnce: {}, known: {}, quiet: [] }));
+const SETTINGS = { root: '.', files: ['a.ts', 'b.ts'], wholeProgram: ['.'], entry: { file: 'a.ts', function: 'make' }, namespace: 'T', out: 'x.lean', import: 'Awaitproof', types: {}, options: { o: [] }, effects: { 'o.store.add': 'add', 'o.store.now': 'now' }, guarded: {}, owner: [], paid: {}, runsOnce: {}, known: {}, quiet: [] };
 // `top` stands at the top of a.ts, `inside` in `make`, `call` in what `make` gives back
-type Program = { top?: string; inside?: string; call: string; b?: string };
-const run = ({ top = '', inside = '', call, b = 'export {};' }: Program) => {
+type Program = { top?: string; inside?: string; call: string; b?: string; settings?: object };
+const run = ({ top = '', inside = '', call, b = 'export {};', settings = {} }: Program) => {
+  fs.writeFileSync(config, JSON.stringify({ ...SETTINGS, ...settings }));
   fs.writeFileSync(path.join(dir, 'b.ts'), b);
-  fs.writeFileSync(path.join(dir, 'a.ts'), `${top}\nexport interface Store { add(n: number): Promise<void>; now(n: number): void }\nexport function make(o: { store: Store }) {\n${inside}\n  return async (x: number) => { ${call} };\n}\n`);
+  fs.writeFileSync(path.join(dir, 'a.ts'), `${top}\nexport interface Store { add(n: number, note?: unknown): Promise<void>; now(n: number): void }\nexport function make(o: { store: Store }) {\n${inside}\n  return async (x: number) => { ${call} };\n}\n`);
   return translate(config).lean;
 };
 const PLUS = "import { plus } from './b';\n", B = 'const LIMIT = 10;\nexport const plus = (x: number) => x + LIMIT;';
 const G = '  const g = async (n: number) => { await o.store.add(n); };';
+const ONLY_FIRST = { effectArgs: { 'o.store.add': [0] } };
 const RIGHT: [string, Program, RegExp[]][] = [
   ['a constant from another file', { top: PLUS + 'const MINE = 5;', call: 'await o.store.add(plus(MINE));', b: B }, [/def LIMIT : Rat := \(10 : Rat\)/, /def MINE : Rat := \(5 : Rat\)/, /add \(plus MINE\)/]],
   ['one constant, used twice', { top: 'const LIMIT = 5;', call: 'await o.store.add(LIMIT); await o.store.add(LIMIT);' }, [/^(?![^]*def LIMIT[^]*def LIMIT)[^]*def LIMIT/]],
@@ -38,6 +40,9 @@ const RIGHT: [string, Program, RegExp[]][] = [
   ['an argument that is not used, and waits', { inside: '  const g = async (note: unknown) => { await o.store.add(2); };', call: 'await g(await null);' }, [/let _ ← Prog\.awaitAny Unit\s+let _ ← Prog\.join \(g o\)/]],
   ['a field that is not used, and can throw', { inside: '  const g = async ({ n }: { n: number; note: unknown }) => { await o.store.add(n); };', call: "await g({ n: 2, note: JSON.parse('') });" }, [/let _ ← Prog\.run Unit\s+let _ ← Prog\.join \(g o \(2 : Rat\)\)/]],
   ['an argument that is not used, and can\'t throw', { inside: '  const g = async (note: unknown) => { await o.store.add(2); };', call: "await g('text');" }, [/^(?![^]*← Prog\.(run|awaitAny))[^]*Prog\.join \(g o\)/]],
+  ['an argument that the settings leave out, and can throw', { settings: ONLY_FIRST, call: "try { await o.store.add(2, JSON.parse('')); } catch { await o.store.add(1); }" }, [/catch_ \(\(?do\s+let _ ← Prog\.run Unit\s+let _ ← add \(2 : Rat\)/]],
+  ['an argument that the settings leave out, and waits', { settings: ONLY_FIRST, call: 'await o.store.add(2, await null);' }, [/let _ ← Prog\.awaitAny Unit\s+let _ ← add \(2 : Rat\)/]],
+  ['an argument that the settings leave out, and can\'t throw', { settings: ONLY_FIRST, call: "await o.store.add(2, 'text');" }, [/^(?![^]*← Prog\.(run|awaitAny))[^]*← add \(2 : Rat\)/]],
 ];
 const NO_AWAIT = /needs an `await` right here/;
 const REFUSED: [string, Program, RegExp][] = [

@@ -328,9 +328,12 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const now = (promise: boolean): void => { if (promise && !awaited) stop('this call touches guarded state and gives back a promise, so it needs an `await` right here', e); };
     const p = pathOf(e.expression) ?? '', done = (b: Bind[], s: string, ty: string, vars: string[], join: boolean) => { const x = temp(); return { b: [...b, { x, p: { k: 'call' as const, s, ty, vars, join } }], t: T(x, ty, [x]) }; };
     if (p in config.effects) {
-      const promise = maybePromise(e); now(promise); seen.add(e); const keep = config.effectArgs?.[p], used = e.arguments.map((a, i) => ({ a, i })).filter(({ i }) => !keep || keep.includes(i)), args = used.map(({ a }) => value(a, env));
-      for (const { a, i } of e.arguments.map((a, i) => ({ a, i }))) if (keep && !keep.includes(i) && matters(a)) stop('an argument that is left out touches guarded state', a);
-      return done(args.flatMap((a) => a.b), [config.effects[p], ...args.map((a) => a.t.s)].join(' '), ({ Rat: 'Rat' } as Record<string, string>)[typeAt(e)] ?? 'Unit', args.flatMap((a) => a.t.vars), awaited && !promise); // what is waited for in it, the Lean side says
+      const promise = maybePromise(e); now(promise); seen.add(e); const keep = config.effectArgs?.[p], first: Bind[] = [], args: Term[] = [];
+      e.arguments.forEach((a, i) => { // in the order in which they are worked out
+        if (!keep || keep.includes(i)) { const v = value(a, env); first.push(...v.b); args.push(v.t); }
+        else if (matters(a)) stop('an argument that is left out touches guarded state', a); else first.push(...aside(a));
+      });
+      return done(first, [config.effects[p], ...args.map((a) => a.s)].join(' '), ({ Rat: 'Rat' } as Record<string, string>)[typeAt(e)] ?? 'Unit', args.flatMap((a) => a.vars), awaited && !promise); // what is waited for in it, the Lean side says
     }
     if (p in config.paid) {
       now(true); seen.add(e); const first: Bind[] = [], vars: string[] = [], args = e.arguments.map((a) => { try { return exact(a, env); } catch { return undefined; } });
