@@ -39,6 +39,11 @@ theorem marginNeeded_follows : inKeeper w (n + 100) Keeper.top.marginNeeded [leg
 theorem payable_follows (limit : w.value "./wire.js" "U64_MAX" = some (.big Keeper.U64_MAX)) :
     inKeeper w (n + 100) Keeper.top.payable [marketJs m, .big a] k = orThrow (Keeper.payable m a) fun r => k (.big r) := by
   agree [min_follows w, max_follows w] keeping [Keeper.min, Keeper.max, Keeper.U64_MAX]
+theorem spare_follows (p : ReadPortfolio) : inKeeper w (n + 100) Keeper.top.spare [portfolioJs p] k = k (.big (Keeper.spare p.seen)) := by
+  agree [max_follows w] keeping [Keeper.max]
+theorem affordable_follows :
+    inKeeper w (n + 100) Keeper.top.affordable [.big a, marketJs m] k = orThrow (Keeper.affordable a m) fun r => k (.big r) := by
+  agree [] keeping []
 theorem marketOf_follows (toBase58 : Pubkey → String) (markets : String → Option Rec.Market)
     (text : ∀ key, w.method key "toBase58" [] = some (some (.str (toBase58 key)))) :
     inKeeper w (n + 100) Keeper.top.marketOf [marketsJs markets, legJs l] k = orThrow (Keeper.marketOf toBase58 markets l.toLeg) fun m => k (marketJs m) := by

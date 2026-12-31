@@ -40,6 +40,7 @@ open PercolatorTs
 #check (source_takeable : SourceTakeable)
 #check (source_dead : SourceDead)
 #check (source_refresh : SourceRefresh)
+#check (source_taker : SourceTaker)
 #check (source_from_bytes : SourceFromBytes)
 #check (source_keeps_nothing : SourceKeepsNothing)
 #print axioms up_to_date_matches
@@ -75,5 +76,6 @@ open PercolatorTs
 #print axioms source_takeable
 #print axioms source_dead
 #print axioms source_refresh
+#print axioms source_taker
 #print axioms source_from_bytes
 #print axioms source_keeps_nothing

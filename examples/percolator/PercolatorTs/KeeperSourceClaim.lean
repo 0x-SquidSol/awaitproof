@@ -1,6 +1,7 @@
 import PercolatorTs.TakeoverClaim
 import PercolatorTs.RefreshClaim
 import PercolatorTs.ClearClaim
+import PercolatorTs.AffordClaim
 import PercolatorTs.KeeperJs
 
 /-!
@@ -18,7 +19,7 @@ percolator-cli builds them first. That leaves out the imports that are only type
 namespace PercolatorTs
 set_option autoImplicit false
 open Awaitproof Awaitproof.Source LeanSVM LeanSVM.Verify Percolator Percolator.Core.Audit Percolator.Core.Audit.Positions
-open Percolator.Core.Audit.TakeoverText (lacks)
+open Percolator.Core.Audit.TakeoverText (Call lacks)
 
 /-- `wire.ts` makes one key when it is loaded: that doesn't throw. -/
 def WireLoads (ofText : String → Option Pubkey) : Prop := (ofText "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA").isSome = true
@@ -37,6 +38,8 @@ def KeeperFollows : Prop :=
     (∀ (m : Rec.Market) (gain : Int), keeper ofText toBase58 "payable" [marketJs m, .big gain] = result (Keeper.payable m gain) .big) ∧
     (∀ (l : PlacedLeg) (m : Rec.Market),
       keeper ofText toBase58 "contractsOf" [legJs l, marketJs m] = result (Keeper.contractsOf l.toLeg m) .big) ∧
+    (∀ P : ReadPortfolio, keeper ofText toBase58 "spare" [portfolioJs P] = .ok (.big (Keeper.spare P.seen))) ∧
+    (∀ (money : Int) (m : Rec.Market), keeper ofText toBase58 "affordable" [.big money, marketJs m] = result (Keeper.affordable money m) .big) ∧
     ∀ markets : String → Option Rec.Market,
       (∀ (P : ReadPortfolio) (ours : Option (String → Bool)),
         keeper ofText toBase58 "isUpToDate" [portfolioJs P, marketsJs markets, oursJs ours] =
@@ -94,6 +97,18 @@ def SourceRefresh : Prop :=
       (∀ x ∈ portfolios, x.key ∈ answer.map (·.key) ↔ Behind toBase58 c ours x.key) ∧ (∀ x ∈ answer, x ∈ portfolios) ∧
       ((portfolios.map (·.key)).Nodup → (answer.map (·.key)).Nodup) ∧
       answer.Pairwise fun a b => results c a.key ≤ results c b.key + 8
+
+/-- **A taker who can pay for the whole position gets it, with the amount that `spare` and `affordable` in the file work out**: as in
+    `ReadyTakerSucceeds`. If the amount doesn't fit into 64 bits, no call can ask for it (`Fits`). -/
+def SourceTaker : Prop :=
+  ∀ (ofText : String → Option Pubkey) (toBase58 : Pubkey → String) (r : Call) (vault : Pubkey) (P : ReadPortfolio),
+    WireLoads ofText → Sane r.c r.pid r.dex.key → VaultCovers r.c r.pid r.dex.key vault → r.Distinct →
+    PortfolioOf r.c r.pid r.dex.key r.loser.key → UpToDate r.c r.loser.key →
+    (r.hit.qty = r.hit.needed → r.Allowed) → r.TakerIsReady → r.hit.m.activeLegs.toNat < 2 ^ 63 →
+    P.seen.toPortfolio = r.taker.before → HasRate r.hit.m → (r.hit.m.minMm.toNat : Int) < Keeper.spare P.seen →
+    ∃ (money : Int) (a : Nat), keeper ofText toBase58 "spare" [portfolioJs P] = .ok (.big money) ∧
+      keeper ofText toBase58 "affordable" [.big money, marketJs r.hit.m] = .ok (.big a) ∧
+      (r.hit.asks.toNat = a → r.ok ∧ r.hit.qty = r.hit.needed)
 
 /-- **From the bytes to the answer, with both files**: `readPortfolio` and `readMarket` in `records.ts` read the accounts, and what they
     give goes to the `isUpToDate` in `keeper.ts`. It says yes exactly when the portfolio is up to date. That the map has each
