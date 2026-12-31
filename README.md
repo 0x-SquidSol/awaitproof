@@ -1,5 +1,7 @@
 # awaitproof
 
+[![check](https://github.com/0x-SquidSol/awaitproof/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/0x-SquidSol/awaitproof/actions/workflows/check.yml)
+
 Proves things about the TypeScript you already have, and has [Lean](https://lean-lang.org) check the proof. It reads your
 `.ts` files, writes the same thing in Lean, and refuses what is outside the small part of TypeScript that it knows. It
 never skips it.
@@ -61,7 +63,10 @@ What the settings can say stands at the top of each file in [`tool`](tool), unde
 - **Most of TypeScript.** `tool/formulas.ts` takes functions that work something out from what they are given: `bigint`s, records, lists with `every`,
   `filter`, `find`, `flatMap`, `map`, `reduce` and `sort`, and lookups in a `Map` or a `Set`. The rest is refused, with its place in the file.
 - **Calculate with `number`.** It is only exact in Lean, so `tool/overlapping.ts` leaves out rounding, `NaN` and infinity. `tool/formulas.ts` lets a
-  `number` only be compared or turned into a `bigint`.
+  `number` only be compared or turned into a `bigint`, and refuses a function that is given one directly, because it could be `NaN` or `1.5`. If it is
+  always a whole number, you can say so with `"wholeNumbers": true` in the settings.
+- **Follow a promise that isn't awaited.** `tool/overlapping.ts` refuses a call that touches the shared state and gives back a promise, unless it is
+  awaited right there. That also catches an `await` that was forgotten.
 - **Say anything about what stands outside**: the network, a database, a library.
 
 ## Example: Percolator
@@ -106,10 +111,13 @@ For overlapping calls, nothing checks the translation like this yet.
 - **The translation**, but where it was proved, only what stands above. For `tool/formulas.ts` and `tool/records.ts`, the tests in `tool/test` and in the
   Percolator example compare it with Node. For `tool/overlapping.ts` there are only a few small tests.
   Reviews found mistakes: unlucky names, such as a variable called `v1` or two files that each have a `LIMIT`, objects that are
-  changed after they are made, and functions that go by another name outside their file. What was found is fixed and tested, and there can be more. It also trusts that nobody replaced
+  changed after they are made, functions that go by another name outside their file, and a forgotten `await` that was read as if it was there.
+  What was found is fixed and tested, and there can be more. It also trusts that your types are true (a function that gives back a promise doesn't
+  say `void`), that nobody replaced
   what JavaScript comes with, such as `Array.prototype.filter`, and that no other file changes a table that is
   exported (it has to be `as const`, and TypeScript stops most ways of changing that, but not all).
 - **The claim.** A proof is about what the claim says, and nothing else.
+- **`wholeNumbers`**, if your settings have it: that nobody calls these functions with `NaN` or a fraction.
 - **What stands outside the code**, such as "the database saves a change completely or not at all". For overlapping
   calls, this goes on a page of its own, as assumptions.
 - **The JavaScript engine's `sort`:** that it keeps what the standard promises, for a comparison that is consistent. That yours is, has to be proved.

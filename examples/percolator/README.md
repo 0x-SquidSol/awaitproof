@@ -33,6 +33,11 @@ that takeover isn't sent. It takes a very cheap coin and a rich taker: at 0.0000
 dollars. A market has at most 10 million coins, so such a market is worth 10 dollars, and this hardly matters today.
 Taking the smaller of the answer and `U64_MAX` would do. This one is tested in Node, and not proved here.
 
+**One that was known already, to see whether a proof would have caught it.** Until December 27, `takeable` also listed positions that are worth no contract,
+and the program refuses to take those over ([percolator-cli#160](https://github.com/aeyakovenko/percolator-cli/issues/160), fixed in `3a9749f`). With
+`takeable` as it was before, the proof fails, at just that case. The claim was written after the fix, so this is a look back and not a find. To try it:
+`node test/break.ts "worth no contract"`.
+
 And one that is no bug: without `Sane`, the two versions of `marginNeeded` can differ, when a side counts no units although somebody has a
 position on it. `Sane` rules that out.
 
@@ -103,6 +108,7 @@ node ../../tool/records.ts records.json
 node ../../tool/source.ts records.json             # the same files as they are, to check the translation with
 node ../../tool/source.ts keeper.json
 lake build                                         # checks the proof; the first time takes about 30 minutes
+node test/axioms.ts                                # no proof has a hole in it (`sorry`), or an axiom of its own
 node test/same.ts                                  # Node and Lean: the same answers to 28,000 made-up inputs
 node test/same-records.ts                          # and the same out of 4,000 made-up accounts
 node test/lean-errors.ts                           # what the next four count as a lost proof, and what not
@@ -116,6 +122,11 @@ The last four run Lean almost 300 times, three at once. Each takes up to 1.5 GB.
 how many run at once.
 
 On Windows, use a short folder: the dependencies have long paths.
+
+GitHub runs all of this on every change ([check](https://github.com/0x-SquidSol/awaitproof/actions/workflows/check.yml)). And every Monday it tries the
+proofs on the newest percolator-cli and percolator-lean ([latest](https://github.com/0x-SquidSol/awaitproof/actions/workflows/latest.yml)), once with only
+percolator-cli moved, and once with both. If that is red, something changed there that somebody has to look at. It doesn't have to be a mistake. The
+summary of the run says what doesn't hold any more. `node latest.ts both` moves this folder to the newest versions, to try it here.
 
 ## Checking the translation
 
