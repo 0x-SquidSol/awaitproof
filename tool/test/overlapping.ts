@@ -22,6 +22,7 @@ const run = ({ top = '', inside = '', call, b = 'export {};', settings = {} }: P
 const PLUS = "import { plus } from './b';\n", B = 'const LIMIT = 10;\nexport const plus = (x: number) => x + LIMIT;';
 const G = '  const g = async (n: number) => { await o.store.add(n); };';
 const ONLY_FIRST = { effectArgs: { 'o.store.add': [0] } };
+const OPERATOR = (e: string) => `  const g = async (b: bigint, n: number, t: string, d: Date | null) => { try { ${e}; await o.store.add(2); } catch { await o.store.add(1); } };`;
 const RIGHT: [string, Program, RegExp[]][] = [
   ['a constant from another file', { top: PLUS + 'const MINE = 5;', call: 'await o.store.add(plus(MINE));', b: B }, [/def LIMIT : Rat := \(10 : Rat\)/, /def MINE : Rat := \(5 : Rat\)/, /add \(plus MINE\)/]],
   ['one constant, used twice', { top: 'const LIMIT = 5;', call: 'await o.store.add(LIMIT); await o.store.add(LIMIT);' }, [/^(?![^]*def LIMIT[^]*def LIMIT)[^]*def LIMIT/]],
@@ -43,6 +44,11 @@ const RIGHT: [string, Program, RegExp[]][] = [
   ['an argument that the settings leave out, and can throw', { settings: ONLY_FIRST, call: "try { await o.store.add(2, JSON.parse('')); } catch { await o.store.add(1); }" }, [/catch_ \(\(?do\s+let _ ← Prog\.run Unit\s+let _ ← add \(2 : Rat\)/]],
   ['an argument that the settings leave out, and waits', { settings: ONLY_FIRST, call: 'await o.store.add(2, await null);' }, [/let _ ← Prog\.awaitAny Unit\s+let _ ← add \(2 : Rat\)/]],
   ['an argument that the settings leave out, and can\'t throw', { settings: ONLY_FIRST, call: "await o.store.add(2, 'text');" }, [/^(?![^]*← Prog\.(run|awaitAny))[^]*← add \(2 : Rat\)/]],
+  // `b` is a bigint, `n` a number, `t` a text, `d` a date or nothing: what can go wrong in an operator, and what can't
+  ...['1n / b', '1n % b', 'b / 0n', '2n ** b', '1n << b', '1n >> b', 'b /= b', '-(1n / b)', 'd! > d!', '`${d}` + d', 'd == n', 't in d!', 'd instanceof Date'].map((e): [string, Program, RegExp[]] =>
+    [`\`${e}\` can throw`, { inside: OPERATOR(e), call: 'await g(1n, 2, \'\', null);' }, [/catch_ \(\(?do\s+let _ ← Prog\.run Unit\s+let _ ← add \(2 : Rat\)/]]),
+  ...['b * 2n + 1n > b', 'b / 1_000n', 'b % 2n', '10n ** 18n', 'b << 3n', '-b', 'b > n', 't + b', 'n / 0', 'n % n', 'n ** -1', 'n >>> 1', 'd == null', 'd === d', 'd || t', '!d', 'b === 0n && t'].map((e): [string, Program, RegExp[]] =>
+    [`\`${e}\` can't throw`, { inside: OPERATOR(e), call: 'await g(1n, 2, \'\', null);' }, [/^(?![^]*← Prog\.(run|awaitAny))[^]*catch_ \(\(?do\s+let _ ← add \(2 : Rat\)/]]),
 ];
 const NO_AWAIT = /needs an `await` right here/;
 const REFUSED: [string, Program, RegExp][] = [

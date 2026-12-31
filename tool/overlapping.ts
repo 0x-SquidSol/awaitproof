@@ -126,13 +126,34 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const promiseMaker = (n: ts.Node): string | undefined => { const c = checker.getTypeAtLocation(n).getCallSignatures()[0], p = c && checker.getPromisedTypeOfPromise(c.getReturnType()); return p ? typeName(p) : undefined; };
 
   // ---- can it throw, or wait? ----
+  // Whether each kind of value that this can be is one of these.
+  const only = (n: ts.Node, flags: ts.TypeFlags): boolean => { const t = checker.getTypeAtLocation(n), b = checker.getBaseConstraintOfType(t) ?? t; return (b.isUnion() ? b.types : [b]).every((x) => (x.isIntersection() ? x.types : [x]).some((y) => y.flags & flags)); };
+  const NOTHING = ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void, BIG = ts.TypeFlags.BigIntLike, SIMPLE = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | NOTHING;
+  // On numbers and texts an operator can't throw. On an object it runs code of that object. On bigints, `/` and `%` throw for zero, and `**` and
+  // shifts if the result is too large or the power is negative.
+  function operatorThrows(op: ts.SyntaxKind, left: ts.Expression, right: ts.Expression): boolean {
+    const K = ts.SyntaxKind, both = (f: ts.TypeFlags) => only(left, f) && only(right, f), text = right.getText().replace(/_/g, '');
+    switch (op) {
+      case K.EqualsEqualsEqualsToken: case K.ExclamationEqualsEqualsToken: case K.CommaToken: case K.BarBarToken: case K.AmpersandAmpersandToken: case K.QuestionQuestionToken:
+      case K.BarBarEqualsToken: case K.AmpersandAmpersandEqualsToken: case K.QuestionQuestionEqualsToken: return false;
+      case K.EqualsToken: return !ts.isIdentifier(left) && !ts.isPropertyAccessExpression(left); // taking an object apart can throw
+      case K.EqualsEqualsToken: case K.ExclamationEqualsToken: return !both(SIMPLE | BIG) && !only(left, NOTHING) && !only(right, NOTHING);
+      case K.LessThanToken: case K.LessThanEqualsToken: case K.GreaterThanToken: case K.GreaterThanEqualsToken: return !both(SIMPLE | BIG);
+      case K.PlusToken: case K.PlusEqualsToken: return !both(SIMPLE) && !both(BIG) && !(both(SIMPLE | BIG) && (only(left, ts.TypeFlags.StringLike) || only(right, ts.TypeFlags.StringLike)));
+      case K.MinusToken: case K.MinusEqualsToken: case K.AsteriskToken: case K.AsteriskEqualsToken: case K.AmpersandToken: case K.AmpersandEqualsToken: case K.BarToken: case K.BarEqualsToken: case K.CaretToken: case K.CaretEqualsToken: return !both(SIMPLE) && !both(BIG);
+      case K.SlashToken: case K.SlashEqualsToken: case K.PercentToken: case K.PercentEqualsToken: return !both(SIMPLE) && !(both(BIG) && /^[1-9]\d*n$/.test(text));
+      case K.AsteriskAsteriskToken: case K.AsteriskAsteriskEqualsToken: case K.LessThanLessThanToken: case K.LessThanLessThanEqualsToken: case K.GreaterThanGreaterThanToken: case K.GreaterThanGreaterThanEqualsToken: return !both(SIMPLE) && !(both(BIG) && /^\d{1,3}n$/.test(text));
+      case K.GreaterThanGreaterThanGreaterThanToken: case K.GreaterThanGreaterThanGreaterThanEqualsToken: return !both(SIMPLE);
+      default: return true; // `in` and `instanceof`
+    }
+  }
   function canThrow(n: ts.Node): boolean {
     if (ts.isTypeNode(n) || ts.isFunctionLike(n)) return false;
     if (ts.isCallExpression(n)) return !config.quiet.includes(pathOf(n.expression) ?? '') || n.arguments.some(canThrow);
     if (ts.isPropertyAccessExpression(n)) { const t = checker.getTypeAtLocation(n.expression); if (!n.questionDotToken && (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) || checker.getNonNullableType(t) !== t)) return true; return canThrow(n.expression); }
     const fine = ts.isIdentifier(n) || ts.isLiteralExpression(n) || ts.isToken(n) || ts.isParenthesizedExpression(n) || ts.isObjectLiteralExpression(n) || ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n) || ts.isSpreadAssignment(n)
-      || ts.isConditionalExpression(n) || ts.isPrefixUnaryExpression(n) || ts.isExpressionStatement(n) || ts.isIfStatement(n) || ts.isBlock(n) || ts.isVariableStatement(n) || ts.isVariableDeclarationList(n) || ts.isVariableDeclaration(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n)
-      || (ts.isBinaryExpression(n) && n.operatorToken.kind !== ts.SyntaxKind.InKeyword && n.operatorToken.kind !== ts.SyntaxKind.InstanceOfKeyword);
+      || ts.isConditionalExpression(n) || (ts.isPrefixUnaryExpression(n) && (n.operator === ts.SyntaxKind.ExclamationToken || only(n.operand, SIMPLE) || (n.operator !== ts.SyntaxKind.PlusToken && only(n.operand, BIG)))) || ts.isExpressionStatement(n) || ts.isIfStatement(n) || ts.isBlock(n) || ts.isVariableStatement(n) || ts.isVariableDeclarationList(n) || ts.isVariableDeclaration(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n)
+      || (ts.isBinaryExpression(n) && !operatorThrows(n.operatorToken.kind, n.left, n.right));
     if (!fine) return true;
     let r = false; ts.forEachChild(n, (c) => { r ||= canThrow(c); }); return r;
   }
