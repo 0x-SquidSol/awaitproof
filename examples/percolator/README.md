@@ -20,6 +20,8 @@ asks for 9.8 coins and is refused. 9.5 would work.
 before), a margin has a small cushion on top, and `affordable` leaves it out. Mostly the fee
 that the taker gets pays for that, but when the lock of the position is empty there is no fee. An example: a position of 5 coins at 100 dollars,
 and a taker with 40 dollars where all of it needs 50. The keeper asks for 4 coins and is refused. 3.99 would work.
+[percolator-cli#158](https://github.com/aeyakovenko/percolator-cli/issues/158) already mentions in passing that this cushion is left out. It blamed the
+smallest margin and the trade fee for refused takeovers, and its author closed it, because neither of the two causes that.
 
 In both, the keeper asks for the same amount again as long as nothing changes, and the position stays where it is. No money is lost by that itself, and
 a taker with the money for the whole position isn't affected. How often it comes up in practice wasn't looked at. An empty lock on a cut side may well
@@ -126,8 +128,8 @@ On Windows, use a short folder: the dependencies have long paths.
 GitHub runs all of this on every change ([check](https://github.com/0x-SquidSol/awaitproof/actions/workflows/check.yml)). And every Monday it tries the
 proofs on the newest percolator-cli and percolator-lean ([latest](https://github.com/0x-SquidSol/awaitproof/actions/workflows/latest.yml)), once with only
 percolator-cli moved, and once with both. If that is red, something changed there that somebody has to look at. It doesn't have to be a mistake. The
-summary of the run says what doesn't hold any more. On December 31, 2026, everything holds with the newest percolator-cli. With the newest
-percolator-lean too it doesn't: some fields of a market have other names there, and there are new ones, while percolator-cli still reads the old layout.
+summary of the run says what doesn't hold any more. The proofs are about the fixed versions. On December 31, 2026, they also hold with the newest
+percolator-cli. With the newest percolator-lean too they don't build yet: some fields of a market have other names there, and there are new ones, while percolator-cli still reads the old layout.
 `node latest.ts both` moves this folder to the newest versions, to try it here.
 
 ## Checking the translation
