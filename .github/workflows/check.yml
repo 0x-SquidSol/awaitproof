@@ -21,6 +21,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+      - run: npm run types
       - run: node tool/test/formulas.ts
       - run: node tool/test/records.ts
       - run: node tool/test/overlapping.ts

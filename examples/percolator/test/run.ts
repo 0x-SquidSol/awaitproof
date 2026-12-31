@@ -1,5 +1,5 @@
 // Runs the functions of keeper.ts as they are, and makes inputs for them.
-import ts from '../../../tool/node_modules/typescript/lib/typescript.js';
+import ts from '../../../node_modules/typescript/lib/typescript.js';
 
 export type Input = { l: Record<string, any>; m: Record<string, any>; bps: bigint; gain: bigint };
 export type Case = { p: { capital: bigint; legs: Record<string, any>[] }; list: Record<string, any>[]; missing: number; ours: number };

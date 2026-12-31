@@ -56,7 +56,7 @@ export function fee(amount: bigint): bigint {
 4. Let Lean check it.
 
 ```sh
-cd tool && npm ci && cd ../examples/fee
+npm ci && cd examples/fee
 node ../../tool/formulas.ts fee.json     # TypeScript -> Lean
 lake build                               # checks the proof
 ```

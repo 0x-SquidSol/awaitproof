@@ -133,7 +133,7 @@ with any number of markets. The pages to read are
 ## How to run it
 
 ```sh
-cd ../../tool && npm ci && cd -                    # needs Node 24 and Lean (elan)
+cd ../.. && npm ci && cd -                         # needs Node 24 and Lean (elan)
 node get-source.ts                                 # keeper.ts and what it imports
 node ../../tool/formulas.ts keeper.json            # TypeScript -> Lean
 node ../../tool/records.ts records.json

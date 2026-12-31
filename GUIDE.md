@@ -9,7 +9,7 @@ You need [Node 24](https://nodejs.org) or newer, git, and [elan](https://github.
 
 ```sh
 git clone https://github.com/0x-SquidSol/awaitproof
-cd awaitproof/tool
+cd awaitproof
 npm ci
 ```
 

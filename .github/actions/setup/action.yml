@@ -17,4 +17,3 @@ runs:
         echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
     - run: npm ci
       shell: bash
-      working-directory: tool

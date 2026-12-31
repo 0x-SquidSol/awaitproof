@@ -1,5 +1,5 @@
 // Runs records.ts as it is, and makes accounts for it.
-import ts from '../../../tool/node_modules/typescript/lib/typescript.js';
+import ts from '../../../node_modules/typescript/lib/typescript.js';
 
 type Table = Record<string, readonly [string, number]>;
 export type Records = { MARKET: Table; PORTFOLIO: Table; LEG: Table; readMarket(d: Buffer): Record<string, any>; readPortfolio(d: Buffer): Record<string, any> };
