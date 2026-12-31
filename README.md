@@ -74,11 +74,15 @@ node ../../tool/source.ts keeper.json
 lake build                                         # checks the proof; the first time takes about 20 minutes
 node test/same.ts                                  # Node and Lean: the same answers to 16,000 made-up inputs
 node test/same-records.ts                          # and the same out of 4,000 made-up accounts
+node test/lean-errors.ts                           # what the next four count as a lost proof, and what not
 node test/break.ts                                 # 53 wrong versions lose the proof, 12 harmless ones keep it
 node test/break-records.ts                         # the same for records.ts: 29 wrong, 6 harmless
 node test/break-source.ts                          # what if the translation were wrong? takes about 10 minutes
 node test/break-keeper-source.ts                   # the same for the keeper, about 5 minutes
 ```
+
+The last four run Lean more than 200 times, three at once. Each takes up to 1.5 GB. `LEAN_JOBS=1` in front, or another number, changes
+how many run at once.
 
 On Windows, use a short folder: the dependencies have long paths.
 
