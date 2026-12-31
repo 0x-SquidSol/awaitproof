@@ -4,6 +4,7 @@ import PercolatorTs.ClearProof
 import PercolatorTs.AffordProof
 import PercolatorTs.TakerProof
 import PercolatorTs.SalesProof
+import PercolatorTs.RefusedProof
 import PercolatorTs.RefreshProof
 import PercolatorTs.ReadProof
 import PercolatorTs.SourceProof
@@ -33,6 +34,9 @@ open PercolatorTs
 #check (program_agrees_on_taker : ProgramAgreesOnTaker)
 #check (somebody_is_picked : SomebodyIsPicked)
 #check (picked_succeeds : PickedSucceeds)
+#check (wrong_size_fails : WrongSizeFails)
+#check (size_refused : SizeRefused)
+#check (cushion_refused : CushionRefused)
 #check (sales_match : SalesMatch)
 #check (sale_stands : SaleStands)
 #check (sale_kept : SaleKept)
@@ -82,6 +86,9 @@ open PercolatorTs
 #print axioms program_agrees_on_taker
 #print axioms somebody_is_picked
 #print axioms picked_succeeds
+#print axioms wrong_size_fails
+#print axioms size_refused
+#print axioms cushion_refused
 #print axioms sales_match
 #print axioms sale_stands
 #print axioms sale_kept
