@@ -117,12 +117,15 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (ts.isVariableDeclaration(d)) return ts.isCatchClause(d.parent) || !!(d.parent.flags & ts.NodeFlags.Const);
     return ts.isParameter(d) || ts.isFunctionDeclaration(d);
   };
-  const assigned = new Set<ts.Symbol>(); // what is changed after it is made
+  const assigned = new Set<ts.Symbol>(), setFields = new Set<ts.Symbol>(); // what is changed after it is made, and the fields that are
   // `var n` next to a parameter `n` is the same variable, with another value. A type or a namespace with the same name is something else.
   const isVariable = (d: ts.Node) => ts.isVariableDeclaration(d) || ts.isParameter(d) || ts.isBindingElement(d);
   const constant = (s: ts.Symbol | undefined): s is ts.Symbol => !!s && isConst(s.declarations?.find((d) => isVariable(d) || ts.isFunctionDeclaration(d))) && !assigned.has(s) && !(s.declarations!.filter((d) => isVariable(d) || ts.isFunctionDeclaration(d)).length > 1 && s.declarations!.some(isVariable));
   const walk = (n: ts.Node, f: (n: ts.Node) => void) => { f(n); ts.forEachChild(n, (c) => walk(c, f)); };
-  for (const f of all) walk(program.getSourceFile(f)!, (n) => { if (ts.isIdentifier(n) && isWritten(n)) { const s = symbolOf(n); if (s) assigned.add(s); } });
+  for (const f of all) walk(program.getSourceFile(f)!, (n) => {
+    if (ts.isIdentifier(n) && isWritten(n)) { const s = symbolOf(n); if (s) assigned.add(s); }
+    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && isWritten(n)) { const s = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(n) ? n.name : n.argumentExpression); if (s) setFields.add(s); }
+  });
   // "o.store.add", seeing through constants like `const add = o.store.add`
   function pathOf(n: ts.Node): string | undefined {
     const e = strip(n);
@@ -177,9 +180,18 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const of = d.parent, name = d.propertyName ?? d.name; if (d.initializer) return true; if (d.dotDotDotToken) return false;
     const key = ts.isArrayBindingPattern(of) ? String(of.elements.indexOf(d)) : ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : undefined; return key !== undefined && !!checker.getPropertyOfType(checker.getTypeAtLocation(of), key);
   };
+  // Whether this is a parameter of the entry, or a part of one: `limit`, `o.limits.day`, or `limits.day` if `o` was taken apart in the parameters. Not if
+  // the code gives it another value first, or a default that could be NaN.
+  const isPart = (e: ts.Node): boolean => {
+    const x = strip(e); if (ts.isPropertyAccessExpression(x)) { const f = checker.getSymbolAtLocation(x.name); return !(f && setFields.has(f)) && isPart(x.expression); }
+    const s = ts.isIdentifier(x) ? symbolOf(x) : undefined, first = s?.declarations?.find(isVariable); let d: ts.Node | undefined = first; if (!s || !d || !constant(s)) return false; const defaults: ts.Expression[] = [];
+    for (; ts.isBindingElement(d) || ts.isBindingName(d); d = d.parent) if (ts.isBindingElement(d) && d.initializer) defaults.push(d.initializer);
+    if (!ts.isParameter(d) || d.parent !== entryFn || (ts.isBindingElement(first!) && SIMPLE_TYPES.has(typeAt(x)) && !isNamedPart(first))) return false; if (d.initializer) defaults.push(d.initializer);
+    const known = (v: ts.Expression): boolean => { const o = strip(v); return ts.isObjectLiteralExpression(o) ? o.properties.every((q) => ts.isPropertyAssignment(q) && known(q.initializer)) : isGiven(v); }; return defaults.every(known);
+  };
   // Whether this is made only of what the entry was given and of what is known. Anything else, such as `Number(text)`, could be NaN.
   const isGiven = (n: ts.Node, orElse = false): boolean => { // `orElse`: something else is taken if it is missing
-    const e = strip(n), K = ts.SyntaxKind; if (!fits(n)) return false; if (fromEntry(e)) return isNamed(e) || orElse; try { exact(e, newEnv('', e)); return true; } catch (x) { if (!(x instanceof Inexact)) throw x; }
+    const e = strip(n), K = ts.SyntaxKind; if (!fits(n)) return false; if (isPart(e)) return isNamed(e) || orElse; try { exact(e, newEnv('', e)); return true; } catch (x) { if (!(x instanceof Inexact)) throw x; }
     return ts.isBinaryExpression(e) && [K.QuestionQuestionToken, K.BarBarToken, K.PlusToken, K.MinusToken, K.AsteriskToken].includes(e.operatorToken.kind) && isGiven(e.left, [K.QuestionQuestionToken, K.BarBarToken].includes(e.operatorToken.kind)) && isGiven(e.right);
   };
   const ownOption = (s: ts.Symbol): Term | undefined => {

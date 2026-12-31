@@ -112,10 +112,14 @@ const FROM: [want: RegExp, from: [what: string, given: string, first: string][]]
     ['a list', 'budget: Budget, bank: Bank, [limit]: number[]', ''], ['a list in an object', '{ budget, bank, all: [limit] }: { budget: Budget; bank: Bank; all: number[] }', ''], ['the rest of the parameters', 'budget: Budget, bank: Bank, ...[limit]: number[]', ''],
     ['a record in an object', '{ budget, bank, limits: { day: limit } }: { budget: Budget; bank: Bank; limits: Record<string, number> }', ''], ['a name that is worked out', "budget: Budget, bank: Bank, o: { a: number }, k: 'a'", '  const { [k]: limit } = o;'],
     ['a record, and that is the fallback', `${LIMITS}, a?: number`, '  const limit = a ?? limits.day;'],
+    ['a number with a default that is NaN', "budget: Budget, bank: Bank, a = Number('x')", '  const limit = a;'], ['an object with a default that has NaN', "budget: Budget, bank: Bank, o = { limit: Number('x') }", '  const limit = o.limit;'],
+    ['a number that is changed first', 'budget: Budget, bank: Bank, a: number', "  a = Number('x');\n  const limit = a;"], ['a list, and is taken once', 'budget: Budget, bank: Bank, [a]: number[]', '  const limit = a;'],
+    ...["o.limit = Number('x');", "o['limit'] = Number('x');", "({ a: o.limit } = { a: NaN });"].map((e): [string, string, string] => [`an object after \`${e}\``, 'budget: Budget, bank: Bank, o: { limit: number }', `  ${e}\n  const limit = o.limit;`]),
   ]],
   [/^translated$/, [
     ['a record with a fallback', LIMITS, '  const limit = limits.day ?? 100;'], ['a record with a default', LIMITS, '  const { day: limit = 100 } = limits;'], ['a pair', 'budget: Budget, bank: Bank, [limit]: [number, string]', ''],
     ['a record with known names', "budget: Budget, bank: Bank, limits: Record<'day', number>", '  const limit = limits.day;'],
+    ...['const limit = cfg.limit;', 'const { limit } = cfg;'].map((e): [string, string, string] => [`\`${e}\``, '{ budget, bank, cfg }: { budget: Budget; bank: Bank; cfg: { limit: number } }', `  ${e}`]), ['an object with a default', 'budget: Budget, bank: Bank, o: { limit?: number } = {}', '  const limit = o.limit ?? 100;'],
   ]],
 ];
 // What only an arrow function can have.
