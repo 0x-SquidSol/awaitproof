@@ -11,6 +11,9 @@ This isn't affiliated with Percolator or its author. Both sides come from the re
 
 ## What was found
 
+All three are fixed in the newer percolator-cli `6cd66cb`. The first two were reported in [percolator-cli#167](https://github.com/aeyakovenko/percolator-cli/issues/167),
+and confirmed there. What follows is about the version `5a4afcd`, and so are the proofs.
+
 **1. A takeover of the wrong size.** `takerFor` asks for as much as the free money of the keeper's best portfolio carries. But
 the program refuses a piece that is too small, and one that leaves too little (the last line of `Call.Allowed` in `Core/Audit/Takeover.lean`), and
 `affordable` doesn't look at that. An example: a position of 10 coins at 100 dollars, and a taker with 98 dollars where all of it needs 100. The keeper
@@ -25,17 +28,21 @@ and a taker with 40 dollars where all of it needs 50. The keeper asks for 4 coin
 smallest margin and the trade fee for refused takeovers, and its author closed it, because neither of the two causes that.
 In the newest percolator-lean (`3a2ea82`), anybody can close most positions with an empty lock (Op 12), so this case may matter less soon.
 
-In both, the keeper asks for the same amount again as long as nothing changes, and the position stays where it is. No money is lost by that itself, and
+In both, the keeper of `5a4afcd` asks for the same amount again as long as nothing changes, and the position stays where it is. No money is lost by that itself, and
 a taker with the money for the whole position isn't affected. How often it comes up in practice wasn't looked at. An empty lock on a cut side may well
 be rare.
 
 Both are proved in Lean, for a whole call on a chain with these numbers: what `keeper.ts` asks for is refused, and the same call for less succeeds.
 The page to read is [`RefusedClaim.lean`](PercolatorTs/RefusedClaim.lean).
 
+Since `6cd66cb`, the keeper asks again for another amount when it is refused (`portions` in `keeper.ts`): for all of it, for what the money carries, and for a little
+less. In the first example the program takes all of it, and also the third amount, 9.6 coins. In the second one it refuses the first two, and takes the
+third, 3.999999 coins. This was calculated in Lean with the program at `a6c7e9d`, for these two examples. That one of the amounts always works isn't proved.
+
 **3. An amount that doesn't fit.** The answer of `affordable` can need more than the 64 bits that a call has for it. Then `takeover` in `core.ts` throws, and
 that takeover isn't sent. It takes a very cheap coin and a rich taker: at 0.000001 dollars per coin and an initial margin of 5%, about 922,000
 dollars. A market has at most 10 million coins, so such a market is worth 10 dollars, and this hardly matters today.
-Taking the smaller of the answer and `U64_MAX` would do. This one is tested in Node, and not proved here.
+This one is tested in Node, and not proved here. Since `6cd66cb`, that amount is only sent if it is less than the whole position, so it fits.
 
 **One that was known already, to see whether a proof would have caught it.** Until December 27, `takeable` also listed positions that are worth no contract,
 and the program refuses to take those over ([percolator-cli#160](https://github.com/aeyakovenko/percolator-cli/issues/160), fixed in `3a9749f`). With

@@ -3,7 +3,7 @@ import PercolatorTs.TakerClaim
 /-!
 # Two takeovers that the keeper asks for and the program refuses
 
-When none of the keeper's portfolios can pay for a whole position, `takerFor` asks for as many contracts as the best one can carry
+When the free money of the keeper's best portfolio doesn't cover the margin of a whole position, `takerFor` asks for as many contracts as that money carries
 (`src/next/keeper.ts`). The program may refuse that although it would do the same call for fewer contracts:
 
 - **The size is wrong** (`SizeRefused`). Who asks for less than needed may not take too small a piece, and not leave too small a rest
@@ -12,7 +12,7 @@ When none of the keeper's portfolios can pay for a whole position, `takerFor` as
   (`HardlyTooMany`). The fee that the taker gets mostly pays for that, but an empty lock pays no fee.
 
 Both are shown on a chain with real numbers: the call is refused, and the same call for less works. While nothing changes on the chain, the
-keeper asks for the same amount again. How often that comes up isn't said here.
+keeper of this version (`5a4afcd`) asks for the same amount again. How often that comes up isn't said here. Since `6cd66cb` it asks for other amounts too.
 
 The other pages stay true. What they promise is about a taker who can pay for the whole position.
 -/
