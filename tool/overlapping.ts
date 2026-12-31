@@ -49,6 +49,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
   function where(n: ts.Node): string { const f = n.getSourceFile(), { line } = f.getLineAndCharacterOfPosition(n.getStart()); return `${path.relative(root, f.fileName).replace(/\\/g, '/')}:${line + 1}`; }
   function stop(why: string, n?: ts.Node): never { throw new Refused(n ? `${where(n)}: ${why}\n    ${n.getText().split('\n')[0].slice(0, 140)}` : why); }
 
+  if (!(tsconfig.options.strictNullChecks ?? tsconfig.options.strict)) stop('tsconfig.json needs "strict" or "strictNullChecks": without it the types don\'t say what can be missing');
+
   // ---- finding names ----
   const strip = (e: ts.Node): ts.Node => (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e) ? strip(e.expression) : e);
   const symbolOf = (n: ts.Node): ts.Symbol | undefined => {

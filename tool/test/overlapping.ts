@@ -9,11 +9,11 @@ import { Refused, translate } from '../overlapping.ts';
 
 const lean = path.join(import.meta.dirname, '../../lean'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awaitproof-')), config = path.join(dir, 'c.json');
 execFileSync('lake', ['build'], { cwd: lean, stdio: 'ignore' }); // what the tests import
-fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ES2022', moduleResolution: 'bundler', strict: true, noEmit: true, types: [] } }));
 const SETTINGS = { root: '.', files: ['a.ts', 'b.ts'], wholeProgram: ['.'], entry: { file: 'a.ts', function: 'make' }, namespace: 'T', out: 'x.lean', import: 'Awaitproof', types: {}, options: { o: [] }, effects: { 'o.store.add': 'add', 'o.store.now': 'now' }, guarded: {}, owner: [], paid: {}, runsOnce: {}, known: {}, quiet: [] };
 // `top` stands at the top of a.ts, `inside` in `make`, `call` in what `make` gives back
-type Program = { top?: string; inside?: string; call: string; b?: string; settings?: object };
-const run = ({ top = '', inside = '', call, b = 'export {};', settings = {} }: Program) => {
+type Program = { top?: string; inside?: string; call: string; b?: string; settings?: object; strict?: boolean };
+const run = ({ top = '', inside = '', call, b = 'export {};', settings = {}, strict = true }: Program) => {
+  fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ES2022', moduleResolution: 'bundler', strict, noEmit: true, types: [] } }));
   fs.writeFileSync(config, JSON.stringify({ ...SETTINGS, ...settings }));
   fs.writeFileSync(path.join(dir, 'b.ts'), b);
   fs.writeFileSync(path.join(dir, 'a.ts'), `${top}\nexport interface Store { add(n: number, note?: unknown): Promise<void>; now(n: number): void }\nexport function make(o: { store: Store }) {\n${inside}\n  return async (x: number) => { ${call} };\n}\n`);
@@ -81,6 +81,7 @@ const REFUSED: [string, Program, RegExp][] = [
   ['code in a text, as a function', { call: "new Function('return 1')(); await o.store.add(1);" }, /only a text/],
   ['spread arguments, before one that is used', { inside: '  const g = async (a: unknown, n: number, c?: unknown) => { await o.store.add(n); };\n  const two: [number, number] = [7, 8];', call: 'await g(...two, 5);' }, /spread arguments/],
   ['spread arguments for the store', { inside: '  const two: [number, number] = [7, 8];', call: 'await o.store.add(...two);' }, /spread arguments/],
+  ['a project where `null` is not in the types', { strict: false, call: 'await o.store.add(1);' }, /strictNullChecks/],
   ['two constants with one name', { top: PLUS + 'const LIMIT = 5;', call: 'await o.store.add(plus(LIMIT));', b: B }, /two things are called LIMIT/],
   ['two objects with one name', { top: PLUS + 'const R = { fee: 5 };', call: 'await o.store.add(plus(R.fee));', b: 'const R = { fee: 10 };\nexport const plus = (x: number) => x + R.fee;' }, /two things are called R\.fee/],
   ['two functions with one name', { top: PLUS + 'const more = (x: number) => x + 1;', call: 'await o.store.add(plus(more(1)));', b: 'const more = (x: number) => x + 2;\nexport const plus = (x: number) => more(x);' }, /two things are called more/],

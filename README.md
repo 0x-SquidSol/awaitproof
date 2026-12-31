@@ -100,6 +100,8 @@ node test.ts       # shows the 120 in Node, and that the first proof fails for t
   always a whole number, you can say so with `"wholeNumbers": true` in the settings.
 - **Follow a promise that isn't awaited.** `tool/overlapping.ts` refuses a call that touches the shared state and gives back a promise, unless it is
   awaited right there. That also catches an `await` that was forgotten.
+- **Work without strict types.** `tool/overlapping.ts` needs `strict` or `strictNullChecks` in `tsconfig.json`: without them the types don't say what
+  can be missing.
 - **Say anything about what stands outside**: the network, a database, a library.
 
 ## Example: Percolator
