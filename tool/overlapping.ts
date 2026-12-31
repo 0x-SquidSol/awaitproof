@@ -128,9 +128,10 @@ export function translate(configPath: string, readSource: (file: string) => stri
     return 'Val';
   }
   const typeAt = (n: ts.Node) => typeName(checker.getTypeAtLocation(n));
-  // An object that a known call gives has the type that the settings say, also where a function takes it or gives it back. Not if two calls disagree.
+  // An object that a known call gives has the type that the settings say, also where a function takes it or gives it back, and after a test
+  // whether it is there. Not if two calls disagree.
   const gives: [ts.Type, string][] = [];
-  for (const f of config.files) walk(source(f), (n) => { const k = ts.isCallExpression(n) ? config.known[pathOf(n.expression) ?? ''] : undefined, r = k && checker.getTypeAtLocation(n), t = r && (checker.getPromisedTypeOfPromise(r) ?? r); if (k && t && !(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && typeName(t) === 'Val') gives.push([t, k.type]); });
+  for (const f of config.files) walk(source(f), (n) => { const k = ts.isCallExpression(n) ? config.known[pathOf(n.expression) ?? ''] : undefined, r = k && checker.getTypeAtLocation(n), t = r && (checker.getPromisedTypeOfPromise(r) ?? r); if (k && t && !(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))) for (const u of new Set([t, checker.getNonNullableType(t)])) if (typeName(u) === 'Val') gives.push([u, k.type]); });
   for (const [t, type] of gives) if (gives.every(([u, other]) => u !== t || other === type)) described.set(t, type);
   const promiseMaker = (n: ts.Node): string | undefined => { const c = checker.getTypeAtLocation(n).getCallSignatures()[0], p = c && checker.getPromisedTypeOfPromise(c.getReturnType()); return p ? typeName(p) : undefined; };
 
@@ -230,7 +231,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       if (b.ty === 'Err' && e.name.text === 'status') return T(`${b.s}.status`, 'Option Rat', b.vars);
       if (b.ty === 'Paid' && e.name.text === receipt.field) return T(`${b.s}.${receipt.field}`, receipt.type, b.vars);
       if (receipt.type && b.ty === receipt.type) return T(`${b.s}.${e.name.text}`, typeAt(e), b.vars);
-      const k = Object.values(config.known).find((k) => k.type === b.ty); if (k && e.name.text in k.fields) return T(`${b.s}.${e.name.text}`, k.fields[e.name.text], b.vars);
+      const k = Object.values(config.known).find((k) => k.type === b.ty); if (k && e.name.text in k.fields) return fieldOf(b, e.name.text, k.fields[e.name.text], !!e.questionDotToken) ?? no();
       return no();
     }
     if (ts.isBinaryExpression(e)) {
@@ -260,7 +261,26 @@ export function translate(configPath: string, readSource: (file: string) => stri
   }
   const wrap = (t: Term, want?: string): Term => (want === 'Option Rat' && t.ty === 'Rat' ? T(`(some ${t.s})`, want, t.vars) : t);
   const bool = (t: Term): Term => T(/^\(([^\s()]+) = true\)$/.exec(t.s)?.[1] ?? `(decide ${t.s})`, 'Bool', t.vars);
-  const truthy = (t: Term): Term => T(t.ty === 'Bool' ? `(${t.s} = true)` : t.ty === 'String' ? `(${t.s} ≠ "")` : t.ty === 'Rat' ? `(${t.s} ≠ 0)` : t.ty === 'Val' ? `(${t.s}.truthy = true)` : (() => { throw new Inexact(t.s); })(), 'Prop', t.vars);
+  // `node` is what stands in TypeScript. In something that can be missing, an empty text, 0 and `false` count as false too, and an object never does.
+  const EMPTY: Record<string, string> = Object.assign(Object.create(null), { Rat: '0', String: '""', Bool: 'false' }), inOption = (ty: string) => (ty.startsWith('Option ') ? ty.slice(7) : undefined);
+  const truthy = (t: Term, node: ts.Node): Term => {
+    const part = inOption(t.ty), s = part && part in EMPTY ? `(${t.s}.getD ${EMPTY[part]} ≠ ${EMPTY[part]})` : part && only(node, ts.TypeFlags.Object | ts.TypeFlags.NonPrimitive | NOTHING) ? `(${t.s}.isSome = true)`
+      : ({ Bool: `(${t.s} = true)`, String: `(${t.s} ≠ "")`, Rat: `(${t.s} ≠ 0)`, Val: `(${t.s}.truthy = true)` } as Record<string, string>)[t.ty];
+    if (!s) throw new Inexact(t.s); return T(s, 'Prop', t.vars);
+  };
+  // A field of what a known call gives. If that can be missing, `x?.n` can be too. With `x.n` it is there, or the code throws, which stands before this.
+  const fieldOf = (t: Term, name: string, ty: string, maybe: boolean): Term | undefined => (!inOption(t.ty) ? T(`${t.s}.${name}`, ty, t.vars) : !(ty in EMPTY) ? undefined
+    : maybe ? T(`(${t.s}.map (·.${name}))`, `Option ${ty}`, t.vars) : T(`((${t.s}.map (·.${name})).getD ${EMPTY[ty]})`, ty, t.vars));
+  // `x === null`, `x != undefined` and so on: what is looked at, and whether it has to be missing. `none` in Lean is both null and undefined, so
+  // `===` has to name the one that `x` can be.
+  function missing(e: ts.BinaryExpression): { x: ts.Expression; yes: boolean } | undefined {
+    const K = ts.SyntaxKind, op = e.operatorToken.kind, strict = op === K.EqualsEqualsEqualsToken || op === K.ExclamationEqualsEqualsToken; if (!strict && op !== K.EqualsEqualsToken && op !== K.ExclamationEqualsToken) return undefined;
+    const kind = (n: ts.Node) => (n.kind === K.NullKeyword ? ts.TypeFlags.Null : ts.isIdentifier(n) && n.text === 'undefined' ? ts.TypeFlags.Undefined : 0), right = kind(strip(e.right)), which = right || kind(strip(e.left)), x = right ? e.left : e.right; if (!which) return undefined;
+    const t = checker.getTypeAtLocation(strip(x)), parts = t.isUnion() ? t.types : [t], can = (f: ts.TypeFlags) => parts.some((p) => p.flags & f);
+    if (strict && (!can(which) || can(NOTHING & ~which))) return undefined;
+    return { x, yes: op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken };
+  }
+  const isMissing = (t: Term, yes: boolean): Term | undefined => (inOption(t.ty) ? T(`(${t.s}.${yes ? 'isNone' : 'isSome'} = true)`, 'Prop', t.vars) : undefined);
   function exactTest(node: ts.Node, env: Env): Term {
     const e = strip(node);
     if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) { const t = exactTest(e.operand, env); return T(`(¬ ${t.s})`, 'Prop', t.vars); }
@@ -268,9 +288,10 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const op = e.operatorToken.kind, K = ts.SyntaxKind;
       if (op === K.BarBarToken || op === K.AmpersandAmpersandToken) { const a = exactTest(e.left, env), b = exactTest(e.right, env); return T(`(${a.s} ${op === K.BarBarToken ? '∨' : '∧'} ${b.s})`, 'Prop', [...a.vars, ...b.vars]); }
       const cmp = ({ [K.LessThanToken]: '<', [K.LessThanEqualsToken]: '≤', [K.GreaterThanToken]: '>', [K.GreaterThanEqualsToken]: '≥', [K.EqualsEqualsEqualsToken]: '=', [K.ExclamationEqualsEqualsToken]: '≠' } as Record<number, string>)[op];
+      const gone = missing(e), r = gone && isMissing(exact(gone.x, env), gone.yes); if (r) return r;
       if (cmp) { const a = exact(e.left, env), b = exact(e.right, env), order = !['=', '≠'].includes(cmp); if (a.ty !== b.ty || !(order ? ['Rat'] : ['Rat', 'String', 'Bool']).includes(a.ty)) throw new Inexact(e.getText()); return T(`(${a.s} ${cmp} ${b.s})`, 'Prop', [...a.vars, ...b.vars]); }
     }
-    return truthy(exact(e, env));
+    return truthy(exact(e, env), e);
   }
   // Each thing that is written out has a name of its own: two of them with the same name could be taken for each other.
   const written = new Map<string, ts.Node>(), claim = (name: string, n: ts.Node): string => { const had = written.get(name); if (had && had !== n) stop(`two things are called ${name}: here and at ${where(had)}`, n); written.set(name, n); return name; };
@@ -321,7 +342,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (!matters(node)) {
       try { return { b: [], t: exact(node, env, want) }; } catch (x) { if (!(x instanceof Inexact)) throw x; }
       const inner = strip(node); // a test that depends on something followed is taken apart, so the link isn't lost
-      if (!asTest && typeAt(node) === 'Bool' && (ts.isBinaryExpression(inner) || ts.isPrefixUnaryExpression(inner)) && own(node, (x) => ts.isIdentifier(x) && env.tainted.has(symbolOf(x)!))) { const t = test(node, env); return { b: t.b, t: bool(t.t) }; }
+      if (!asTest && typeAt(node) === 'Bool' && (ts.isBinaryExpression(inner) || ts.isPrefixUnaryExpression(inner)) && followed(node, env)) { const t = test(node, env); return { b: t.b, t: bool(t.t) }; }
       const known = knownCall(node, env); if (known) return known;
       const ty = want ?? typeAt(node), x = temp();
       return { b: [{ x, p: other(node, ty) }], t: T(x, ty, [x]) };
@@ -345,11 +366,14 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) { const t = test(e, env); return { b: t.b, t: bool(t.t) }; }
     return stop('this touches guarded state in a way that is outside the subset', e);
   }
+  // Whether something in it is followed: a value from guarded state or from a known call.
+  const hasKnown = (n: ts.Node) => own(n, (x) => ts.isCallExpression(x) && (pathOf(x.expression) ?? '') in config.known);
+  const followed = (n: ts.Node, env: Env) => hasKnown(n) || own(n, (x) => ts.isIdentifier(x) && env.tainted.has(symbolOf(x)!));
   function test(node: ts.Expression, env: Env): { b: Bind[]; t: Term } {
     const e = strip(node) as ts.Expression;
     if (!matters(e)) {
       try { return { b: [], t: exactTest(e, env) }; } catch (x) { if (!(x instanceof Inexact)) throw x; }
-      if (!own(e, (x) => ts.isIdentifier(x) && env.tainted.has(symbolOf(x)!))) { const x = temp(); return { b: [{ x, p: other(e, 'Bool') }], t: T(`(${x} = true)`, 'Prop', [x]) }; }
+      if (!followed(e, env)) { const x = temp(); return { b: [{ x, p: other(e, 'Bool') }], t: T(`(${x} = true)`, 'Prop', [x]) }; }
     }
     if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) { const t = test(e.operand, env); return { b: t.b, t: T(`(¬ ${t.t.s})`, 'Prop', t.t.vars) }; }
     if (ts.isBinaryExpression(e)) {
@@ -360,9 +384,11 @@ export function translate(configPath: string, readSource: (file: string) => stri
         return { b: [...a.b, { x, p: { k: 'if', c: a.t, a: or ? left : right, b: or ? right : left } }], t: T(`(${x} = true)`, 'Prop', [x]) };
       }
       const cmp = ({ [K.LessThanToken]: '<', [K.LessThanEqualsToken]: '≤', [K.GreaterThanToken]: '>', [K.GreaterThanEqualsToken]: '≥', [K.EqualsEqualsEqualsToken]: '=', [K.ExclamationEqualsEqualsToken]: '≠' } as Record<number, string>)[op];
+      const gone = missing(e), v = gone && value(gone.x, env), r = v && isMissing(v.t, gone.yes); if (r) return { b: v.b, t: r };
       if (cmp) { const a = value(e.left, env), b = value(e.right, env); if (a.t.ty === b.t.ty && ['Rat', 'String', 'Bool'].includes(a.t.ty)) return { b: [...a.b, ...b.b], t: T(`(${a.t.s} ${cmp} ${b.t.s})`, 'Prop', [...a.t.vars, ...b.t.vars]) }; }
     }
-    const v = value(e, env, undefined, true); try { return { b: v.b, t: truthy(v.t) }; } catch { return stop('this test is outside the subset', e); }
+    const v = value(e, env, undefined, true); try { return { b: v.b, t: truthy(v.t, e) }; } catch (x) { if (!(x instanceof Inexact)) throw x; if (matters(e)) return stop('this test is outside the subset', e); }
+    const x = temp(); return { b: [...v.b, { x, p: { k: 'other', ty: 'Bool', throws: false, waits: false, note: '' } }], t: T(`(${x} = true)`, 'Prop', [x]) };
   }
   // Promise.all(list.map(async (x) => ...))
   function fanOut(e: ts.Expression, env: Env): Bind[] | undefined {
@@ -412,7 +438,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
         if (q.field) { const lit = strip(a), prop = ts.isObjectLiteralExpression(lit) && !lit.properties.some(ts.isSpreadAssignment) ? lit.properties.find((x) => x.name?.getText() === q.field) : undefined; a = prop && ts.isPropertyAssignment(prop) ? prop.initializer : prop && ts.isShorthandPropertyAssignment(prop) ? prop.name : undefined; }
         if (!a) { const x = temp(); first.push({ x, p: { k: 'other', ty: q.ty, throws: false, waits: false, note: '' } }); vars.push(x); return x; }
         if (q.ty.startsWith('P ')) { const g = strip(a); if (!ts.isArrowFunction(g)) return stop('this has to be written as `() => ...` where it is passed', a); const j = thunk(g, env); vars.push(...j.vars); return j.s; }
-        const v = value(a, env, q.ty); first.push(...v.b); vars.push(...v.t.vars); if (v.t.ty !== q.ty) stop(`expected ${q.ty}, got ${v.t.ty}`, a); return v.t.s;
+        const v = value(a, env, q.ty); first.push(...v.b); if (v.t.ty !== q.ty && q.ty === 'Val') { const x = temp(); first.push({ x, p: { k: 'other', ty: 'Val', throws: false, waits: false, note: '' } }); vars.push(x); return x; }
+        vars.push(...v.t.vars); if (v.t.ty !== q.ty) stop(`expected ${q.ty}, got ${v.t.ty}`, a); return v.t.s;
       });
       return done(first, [f.name, 'o', ...args].join(' '), f.ret, vars, awaited);
     }
@@ -453,13 +480,13 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (!s) return mode === 'flow' ? { k: 'end', s: '.next' } : { k: 'end', s: mode === 'unit' || env.ret === 'Unit' ? '()' : env.ret === 'Val' ? 'Val.undefined' : stop('this function can end without giving anything back', env.at) };
     if (ts.isFunctionDeclaration(s) || ts.isEmptyStatement(s)) return after();
     if (ts.isBlock(s)) return block([...s.statements, ...rest], env, mode);
-    const tainted = (n: ts.Node) => own(n, (x) => ts.isIdentifier(x) && env.tainted.has(symbolOf(x)!));
+    const tainted = (n: ts.Node) => followed(n, env);
     if (ts.isVariableStatement(s)) {
       const binds: Bind[] = [];
       for (const d of s.declarationList.declarations) {
         const init = d.initializer, isLet = !isConst(d); if (!init) continue;
         const sym = ts.isIdentifier(d.name) ? symbolOf(d.name) : undefined; if (sym && fns.has(sym)) continue;
-        const taint = matters(init) || tainted(init);
+        const taint = matters(init) || tainted(init) || hasKnown(init);
         if (ts.isIdentifier(d.name)) {
           const pth = pathOf(init); if (pth && isGuardedPath(pth) && !ts.isCallExpression(strip(init))) { if (pth in config.paid && !isLet) continue; stop('guarded state can\'t be given another name', d); }
           const v = value(init, env); binds.push(...v.b); if (isLet) continue;
@@ -470,7 +497,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
           const v = value(init, env), record = Object.values(config.known).find((k) => k.type === v.t.ty); binds.push(...v.b); if (apartThrows(d.name, init)) binds.push(FAILS);
           const each = (p: ts.BindingName) => { if (ts.isIdentifier(p)) return; for (const el of p.elements) { if (ts.isOmittedExpression(el)) continue; if (!ts.isIdentifier(el.name)) { each(el.name); continue; }
             const x = nameFor(el.name.text, env), ty = typeAt(el.name), key = (el.propertyName ?? el.name).getText(), y = symbolOf(el.name)!, plain = p === d.name && ts.isObjectBindingPattern(p) && !el.initializer && !el.dotDotDotToken;
-            if (plain && record && key in record.fields) { binds.push({ x, t: T(`${v.t.s}.${key}`, record.fields[key], v.t.vars) }); env.vars.set(y, T(x, record.fields[key], [x])); }
+            const part = plain && record && key in record.fields ? fieldOf(v.t, key, record.fields[key], false) : undefined; if (part) env.tainted.add(y);
+            if (part) { binds.push({ x, t: part }); env.vars.set(y, T(x, part.ty, [x])); }
             else if (plain && v.t.ty === 'Paid' && key === receipt.field) { binds.push({ x, t: T(`${v.t.s}.${key}`, receipt.type, v.t.vars) }); env.vars.set(y, T(x, receipt.type, [x])); }
             else { binds.push({ x, p: { k: 'other', ty, throws: false, waits: false, note: '' } }); env.vars.set(y, T(x, ty, [x])); } } };
           each(d.name);
@@ -543,7 +571,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const f = fns.get(s)!, env: Env = { vars: new Map(), tainted: new Set(), ret: typeName(checker.getSignatureFromDeclaration(f)!.getReturnType()), at: f }, params: Param[] = [];
     f.parameters.forEach((p, index) => {
       if (p.dotDotDotToken) stop('rest parameters are outside the subset', p);
-      if (ts.isIdentifier(p.name)) { const job = promiseMaker(p), ty = job ? `P ${job}` : typeAt(p), x = nameFor(p.name.text, env); env.vars.set(symbolOf(p.name)!, T(x, ty, [x])); if (job) relevant.add(symbolOf(p.name)!); params.push({ x, ty, index, dflt: p.initializer && exact(p.initializer, env).s }); }
+      if (ts.isIdentifier(p.name)) { const job = promiseMaker(p), ty = job ? `P ${job}` : typeAt(p), x = nameFor(p.name.text, env); env.vars.set(symbolOf(p.name)!, T(x, ty, [x])); if (job) relevant.add(symbolOf(p.name)!); if (described.has(checker.getTypeAtLocation(p))) env.tainted.add(symbolOf(p.name)!); params.push({ x, ty, index, dflt: p.initializer && exact(p.initializer, env).s }); }
       else if (ts.isObjectBindingPattern(p.name)) for (const el of p.name.elements) { if (!ts.isIdentifier(el.name) || el.initializer || el.dotDotDotToken) stop('this parameter is outside the subset', el); const x = nameFor((el.name as ts.Identifier).text, env), ty = typeAt(el.name); env.vars.set(symbolOf(el.name)!, T(x, ty, [x])); params.push({ x, ty, index, field: (el.propertyName ?? el.name).getText() }); }
       else stop('this parameter is outside the subset', p);
     });
