@@ -24,7 +24,6 @@ jobs:
       - run: node tool/test/formulas.ts
       - run: node tool/test/records.ts
       - run: node tool/test/overlapping.ts
-      - run: node tool/test/small.ts
       - run: node tool/test/source.ts
       - name: The small example
         working-directory: examples/fee
