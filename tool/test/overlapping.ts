@@ -32,6 +32,7 @@ const RIGHT: [string, Program, RegExp[]][] = [
   ['a variable called v1', { inside: '  const g = async (v1: number) => { await o.store.add(v1); };', call: 'await g(3);' }, [/\(v1 : Rat\)[^]*add v1/]],
   ['a variable called decide', { inside: '  const g = async (decide: boolean, k: number) => { if (!decide) await o.store.add(k); };', call: 'await g(true, 3);' }, [/\(decide_ : Bool\)/]],
   ['a variable with the name of a constant', { top: "import { k as big } from './b';", inside: '  const g = async (k: number) => { await o.store.add(k * 100 + big); };', call: 'await g(3);', b: 'export const k = 7;' }, [/def big : Rat := \(7 : Rat\)/, /add \(\(k2 \* \(100 : Rat\)\) \+ big\)/]],
+  ['a constant in the handler itself', { call: 'const n = 3; await o.store.add(n); const x2 = x; await o.store.add(x2);' }, [/let n := \(3 : Rat\)\s+let _ ← add n\s+let x2 ← Prog\.anyOf Rat\s+let _ ← add x2/]],
   ['a call that is awaited', { inside: G, call: 'await g(3);' }, [/Prog\.join \(g o \(3 : Rat\)\)/]],
   ['a promise that is given back in `try`, with `await`', { inside: G + '\n  const t = async (n: number) => { try { return await g(n); } catch { await o.store.add(1); } };', call: 'await t(3);' }, [/Prog\.catch_ \(Prog\.join \(g o n\)\)/]],
   ['a promise that is given back, outside of `try`', { inside: G + '\n  const t = (n: number) => g(n + 1);', call: 'await t(3);' }, [/Prog\.join \(t o/]],

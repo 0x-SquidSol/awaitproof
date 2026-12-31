@@ -535,7 +535,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   for (const s of [...relevant]) fns.get(s)!.parameters.forEach((p) => { if (ts.isIdentifier(p.name) && promiseMaker(p)) relevant.add(symbolOf(p.name)!); });
   const answer = entryFn.body!.statements.find(ts.isReturnStatement)?.expression, handler = answer && strip(answer); if (!handler || !ts.isArrowFunction(handler)) return stop('the entry has to end with `return (…) => …`', entryFn);
   const env: Env = { vars: new Map(), tainted: new Set(), ret: 'Val', at: handler };
-  const ir = tidy(functionBody(handler, env)); if (free(ir).size) for (const x of free(ir)) if (![...env.vars.values()].every((v) => v.s !== x)) stop(`the entry's own parameter ${x} is needed`, handler);
+  const ir = tidy(functionBody(handler, env)); // its own parameters come from outside, so they aren't in `env`: they can be anything
   for (const f of [...made.keys(), ...pures.keys()]) if (f.declarations?.length !== 1) stop(`${f.name} is declared more than once, which is outside the subset`, f.declarations?.[0]);
   changed(ownFiles, checker, new Set([...made.keys(), ...pures.keys()]), (n) => stop('this is changed after it is made', n));
   for (const s of [...made.keys(), ...pures.keys()]) { const p = s.declarations?.[0]?.parent; if (p) read(p); }
