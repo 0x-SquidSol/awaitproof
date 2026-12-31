@@ -101,7 +101,15 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
     return s;
   };
-  const entryFile = source(config.entry.file), entryFn = entryFile.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === config.entry.function) ?? stop(`no function ${config.entry.function}`);
+  // The entry: `function make(…) { … }`, or an arrow function in a `const`, as in `const make = (…) => …`. Anything else in that `const`, such as
+  // `wrap((…) => …)`, could be another function.
+  const entryFile = source(config.entry.file), entryDecl = entryFile.statements.flatMap((s): (ts.FunctionDeclaration | ts.VariableDeclaration)[] => (ts.isFunctionDeclaration(s) ? [s] : ts.isVariableStatement(s) ? [...s.declarationList.declarations] : []))
+    .find((d) => d.name && ts.isIdentifier(d.name) && d.name.text === config.entry.function) ?? stop(`no function ${config.entry.function}`), entryName = entryDecl.name as ts.Identifier;
+  const entryOf = (d: ts.FunctionDeclaration | ts.VariableDeclaration): ts.FunctionDeclaration | ts.ArrowFunction => {
+    if (ts.isFunctionDeclaration(d)) return d; const f = d.initializer && strip(d.initializer); if (!f || !ts.isArrowFunction(f)) return stop(`${config.entry.function} has to be a function: \`function ${config.entry.function}(…) { … }\` or \`const ${config.entry.function} = (…) => …\``, d);
+    return d.parent.flags & ts.NodeFlags.Const ? f : stop(`${config.entry.function} has to be a \`const\`: it could become another function`, d);
+  };
+  const entryFn = entryOf(entryDecl);
   const inside = (n: ts.Node, of: ts.Node): boolean => { for (let x: ts.Node | undefined = n; x; x = x.parent) if (x === of) return true; return false; };
   const isConst = (d: ts.Declaration | undefined): boolean => {
     if (!d) return false;
@@ -139,7 +147,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // ---- which functions matter ----
   const fns = new Map<ts.Symbol, ts.FunctionLikeDeclaration>(), relevant = new Set<ts.Symbol>();
   const noteFn = (name: ts.Node | undefined, f: ts.Node | undefined) => { const s = name && symbolOf(name), g = f && strip(f); if (s && g && (ts.isFunctionDeclaration(g) || ts.isArrowFunction(g) || ts.isFunctionExpression(g))) fns.set(s, g); };
-  for (const f of config.files) walk(source(f), (n) => { if (ts.isFunctionDeclaration(n) && n !== entryFn) noteFn(n.name, n); if (ts.isVariableDeclaration(n) && isConst(n)) noteFn(n.name, n.initializer); });
+  for (const f of config.files) walk(source(f), (n) => { if (ts.isFunctionDeclaration(n) && n !== entryFn) noteFn(n.name, n); if (ts.isVariableDeclaration(n) && n !== entryDecl && isConst(n)) noteFn(n.name, n.initializer); });
   // the calls that matter in a piece of code
   function effectsIn(n: ts.Node): ts.Node[] {
     const r: ts.Node[] = [];
@@ -770,7 +778,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // ---- the whole program ----
   // params that are jobs count as something that matters, so find them first
   for (const s of [...relevant]) fns.get(s)!.parameters.forEach((p) => { if (ts.isIdentifier(p.name) && promiseMaker(p)) relevant.add(symbolOf(p.name)!); });
-  const answer = entryFn.body!.statements.find(ts.isReturnStatement)?.expression, handler = answer && strip(answer); if (!handler || !ts.isArrowFunction(handler)) return stop('the entry has to end with `return (…) => …`', entryFn);
+  const body = entryFn.body!, answer = ts.isBlock(body) ? body.statements.find(ts.isReturnStatement)?.expression : body, handler = answer && strip(answer); if (!handler || !ts.isArrowFunction(handler)) return stop(`${config.entry.function} has to give back the function that handles one request, as in \`return (…) => …\``, entryFn);
   const env = newEnv('Val', handler);
   // Its own parameters come from outside: any value, but the same one each time, unless the code changes it. Not so for objects, whose fields can change.
   const asked: Bind[] = [], ask = (p: ts.BindingName): void => {
@@ -794,7 +802,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   for (const f of [...made.keys(), ...pures.keys()]) if (f.declarations?.length !== 1) stop(`${f.name} is declared more than once, which is outside the subset`, f.declarations?.[0]);
   changed(ownFiles, checker, new Set([...made.keys(), ...pures.keys()]), (n) => stop('this is changed after it is made', n));
   for (const s of [...made.keys(), ...pures.keys()]) { const p = s.declarations?.[0]?.parent; if (p) read(p); }
-  if (exportedElse(entryFile, checker, config.entry.function, symbolOf(entryFn.name!)!)) stop(`other files get something else as ${config.entry.function}`, entryFn);
+  if (exportedElse(entryFile, checker, config.entry.function, symbolOf(entryName)!)) stop(`other files get something else as ${config.entry.function}`, entryFn);
   for (const f of config.files) walk(source(f), (n) => { if (ts.isParameter(n) && n.name.getText() === 'this') stop('a `this` parameter is outside the subset', n); });
   onlyRead(ownFiles, checker, new Set(objects.keys()), (n) => stop('this object could be changed here', n));
   defs.push(`/-- ${where(handler)}: one request, of any kind, from anyone -/\ndef request (o : Options) : P Unit := do\n  let _ ← (do\n      ${show(ir, 3)} : P Val)\n  .ret ()`);
@@ -802,7 +810,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // Given to the entry itself: `makeFaucet({ store })`, `makeFaucet({ store: app.store })` or `makeFaucet(store)`
   const handedOver = (n: ts.Node): boolean => {
     const it = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, p = it.parent, call = ts.isShorthandPropertyAssignment(p) || (ts.isPropertyAssignment(p) && p.initializer === it) ? p.parent.parent : p;
-    return ts.isCallExpression(call) && call.expression !== it && symbolOf(call.expression) === symbolOf(entryFn.name!);
+    return ts.isCallExpression(call) && call.expression !== it && symbolOf(call.expression) === symbolOf(entryName);
   };
   // only says that there is something with this name: in a type, a class, or an import or export that doesn't rename it
   const namesOnly = (n: ts.Node): boolean => ts.isTypeElement(n.parent) || ts.isPropertyDeclaration(n.parent) || ts.isImportClause(n.parent) || ((ts.isImportSpecifier(n.parent) || ts.isExportSpecifier(n.parent)) && !n.parent.propertyName);

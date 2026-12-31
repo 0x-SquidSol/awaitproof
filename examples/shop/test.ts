@@ -100,9 +100,30 @@ const HIDE = 'budget: Budget; bank: Bank }) {\n', REFUSED: Try[] = [
   ['no entry', [], /"entry" has to say/, { entry: {} }],
   ['neither claim nor import', [], /"claim" or "import"/, { claim: undefined }],
 ];
-function lean(name: Name, change: [string, string][], settings: object = {}, namespace = 'T', other = 'export {};'): string {
+// The same program with an arrow function: `export const makeGifts = (…) => { return …; };`, and `… => async (…) => …` if there is nothing before the `return`.
+// Each line stays where it is, so also what is said about it has to be the same.
+const arrow = (t: string) => t.replace(/^export function (\w+)\((.*)\) \{$([^]*?)^\}$/m, 'export const $1 = ($2) => {$3};');
+const short = (t: string) => arrow(t).replace(/^(export const \w+ = \(.*\) =>) \{\n  return ([^]*?^  \});\n\};$/m, '$1\n  $2\n;');
+// What only an arrow function can have.
+const put = (t: string, from: string, to: string) => { if (t.split(from).length !== 2) throw new Error(`"${from}" isn't there once`); return t.replace(from, () => to); };
+const ARROWS: [what: string, write: (t: string) => string, want: RegExp][] = [
+  ['with a type of its own', (t) => put(arrow(t), 'makeGifts = ({ budget, bank }: { budget: Budget; bank: Bank })', 'makeGifts: (o: { budget: Budget; bank: Bank }) => (person: string, amount: number) => Promise<string> = ({ budget, bank })'), /^translated$/],
+  ['in brackets', (t) => put(put(short(t), '= (', '= (('), '\n;', '\n);'), /^translated$/],
+  ['exported below', (t) => `${put(arrow(t), 'export const makeGifts', 'const makeGifts')}export { makeGifts };`, /^translated$/],
+  ['in a `let`', (t) => put(arrow(t), 'export const makeGifts', 'export let makeGifts'), /makeGifts has to be a `const`/],
+  ['in a `var`', (t) => put(arrow(t), 'export const makeGifts', 'export var makeGifts'), /makeGifts has to be a `const`/],
+  ['given to another function', (t) => `${put(put(short(t), '= (', '= wrap(('), '\n;', '\n);')}declare function wrap<F>(f: F): F;`, /makeGifts has to be a function/],
+  ['one of two', (t) => put(short(t), '= (', '= Math.random() > 0.5 ? () => async () => {} : ('), /makeGifts has to be a function/],
+  ['that is only declared', (t) => `${t.slice(0, t.indexOf('export function'))}export declare const makeGifts: () => () => Promise<string>;`, /makeGifts has to be a function/],
+  ['that gives a function to another one', (t) => `${put(put(short(t), 'async (', 'wrap(async ('), '\n;', '\n);')}declare function wrap<F>(f: F): F;`, /makeGifts has to give back the function/],
+  ['that gives back a function that gives back the function', (t) => put(short(t), 'async (', '(n: number) => async ('), /this touches guarded state/],
+  ['with another `return` before', (t) => put(arrow(t), '  return async (', '  if (Math.random() > 0.5) return async () => { await bank.send(\'me\', 1000); };\n  return async ('), /was not translated/],
+  ['with a default that sends', (t) => put(arrow(t), 'bank: Bank }) =>', "bank: Bank }, sent = bank.send('me', 1000)) =>"), /was not translated/],
+  ['when other files get something else', (t) => `${put(arrow(t), 'export const makeGifts', 'const makeGifts')}const other = () => 1;\nexport { other as makeGifts };`, /other files get something else as makeGifts/],
+];
+function lean(name: Name, change: [string, string][], settings: object = {}, namespace = 'T', other = 'export {};', write = (t: string) => t): string {
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true }); fs.copyFileSync(path.join(here, 'tsconfig.json'), path.join(dir, 'tsconfig.json'));
-  fs.writeFileSync(path.join(dir, `src/${name}.ts`), changed(name, change)); fs.writeFileSync(path.join(dir, 'src/other.ts'), other);
+  fs.writeFileSync(path.join(dir, `src/${name}.ts`), write(changed(name, change))); fs.writeFileSync(path.join(dir, 'src/other.ts'), other);
   fs.writeFileSync(path.join(dir, 'src/stores.ts'), "import type { Bank, Budget } from './gifts.ts';\nexport declare const bank: Bank, budget: Budget;");
   fs.writeFileSync(path.join(dir, 's.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(here, `${name}.json`), 'utf8')), namespace, ...settings }));
   try { return translate(path.join(dir, 's.json')).lean; } catch (e) { if (!(e instanceof Refused)) throw e; return 'refused: ' + e.message.replace(/^\S+: /, ''); }
@@ -149,6 +170,15 @@ try {
   const USE = "import { makeGifts, type Budget, type Bank } from './gifts.ts';\ndeclare const budget: Budget, bank: Bank;\n";
   for (const [what, other, want] of [['handing the store over', USE + 'export const gifts = makeGifts({ budget, bank });', /^translated$/], ['another file that uses it', USE + "export const more = () => bank.send('me', 1000);", /`bank` could be the one that makeGifts uses/], ['another file with another bank', 'declare const bank: { close(): void };\nbank.close();', /^translated$/]] as [string, string, RegExp][]) {
     const t = lean('gifts', [], {}, 'T', other), r = t.startsWith('refused') ? t : 'translated'; say(want.test(r), `${what}: ${r.split('\n')[0]}`);
+  }
+  for (const [what, write, want] of ARROWS) { const t = lean('gifts', [], {}, 'T', undefined, write), r = t.startsWith('refused') ? t : 'translated'; say(want.test(r), `an arrow function ${what}: ${r.split('\n')[0]}`); }
+  for (const [how, write, least] of [['an arrow function', arrow, 69], ['an arrow function without a `return`', short, 62]] as const) {
+    let same = 0; const all = [...(['gifts', 'refunds', 'wallet'] as const).flatMap((n) => TRIES[n].map(([what, change, , settings]) => [n, `${n}, ${what}`, change, settings] as const)), ...REFUSED.map(([what, change, , settings]) => ['gifts', what, change, settings] as const)];
+    for (const [name, what, change, settings] of all) { // of a refusal, only what it says: under it stands the code itself
+      const before = changed(name, change); if (write(before) === before || (write === short && short(before) === arrow(before))) continue; // something stands before the `return`
+      const [a, b] = [lean(name, change, settings), lean(name, change, settings, 'T', undefined, write)].map((t) => (t.startsWith('refused') ? t.split('\n')[0] : t)); if (a === b) same++; else say(false, `${what}, as ${how}: ${b.split('\n')[0]}`);
+    }
+    say(same >= least, `${same} programs as ${how}: the same as before`);
   }
   await Promise.all([damage(), ...(['gifts', 'refunds', 'wallet'] as const).map(proved)]);
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }
