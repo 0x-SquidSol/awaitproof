@@ -1,0 +1,20 @@
+name: Setup
+description: Node, Lean, and what the tool needs
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+    - name: Install elan, which gets the Lean that each folder asks for
+      shell: bash
+      run: |
+        cd "$RUNNER_TEMP"
+        curl -sSfLO https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz
+        echo "797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4  elan-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c
+        tar xf elan-x86_64-unknown-linux-gnu.tar.gz
+        ./elan-init -y --default-toolchain none
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+    - run: npm ci
+      shell: bash
+      working-directory: tool

@@ -1,0 +1,74 @@
+# Checks what is in this repository: the tests, and all proofs, against the fixed versions of percolator-cli and percolator-lean.
+name: check
+on:
+  push:
+    paths-ignore: ['**.md']
+  pull_request:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tool:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: node tool/test/formulas.ts
+      - run: node tool/test/records.ts
+      - run: node tool/test/overlapping.ts
+      - run: node tool/test/small.ts
+      - run: node tool/test/source.ts
+      - name: The small example
+        working-directory: examples/fee
+        run: |
+          node ../../tool/formulas.ts fee.json
+          git diff --exit-code
+          lake build --wfail
+
+  percolator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+        working-directory: examples/percolator
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: examples/percolator/.lake/packages
+          key: percolator-${{ hashFiles('examples/percolator/lake-manifest.json', 'examples/percolator/lean-toolchain') }}
+      - run: node get-source.ts
+      - name: Translate again, which must change nothing
+        run: |
+          node ../../tool/formulas.ts keeper.json
+          node ../../tool/records.ts records.json
+          node ../../tool/source.ts records.json
+          node ../../tool/source.ts keeper.json
+          git diff --exit-code
+      - run: lake build
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: examples/percolator/.lake/packages
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - run: node test/axioms.ts
+      - run: node test/same.ts
+      - run: node test/same-records.ts
+      - run: node test/lean-errors.ts
+      - run: node test/break.ts
+      - run: node test/break-records.ts
+      - run: node test/break-source.ts
+      - run: node test/break-keeper-source.ts

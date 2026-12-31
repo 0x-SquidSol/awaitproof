@@ -1,0 +1,59 @@
+# Tries the proofs on the newest percolator-cli and percolator-lean. Red doesn't have to mean a mistake: something changed there,
+# and somebody has to look at what it is. The summary of a run says which versions it took and what doesn't hold any more.
+name: latest
+on:
+  schedule:
+    - cron: '17 5 * * 1' # every Monday
+  push:
+    paths: ['.github/workflows/latest.yml', 'examples/percolator/latest.ts']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  latest:
+    name: ${{ matrix.move == 'both' && 'newest percolator-cli and percolator-lean' || 'newest percolator-cli' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        move: [cli, both]
+    defaults:
+      run:
+        shell: bash
+        working-directory: examples/percolator
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: examples/percolator/.lake/packages
+          key: ${{ matrix.move == 'both' && 'latest-' || 'percolator-' }}${{ hashFiles('examples/percolator/lake-manifest.json', 'examples/percolator/lean-toolchain') }}
+          restore-keys: |
+            ${{ matrix.move == 'both' && 'latest-' || 'percolator-' }}
+            percolator-
+      - run: node latest.ts ${{ matrix.move }} | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: node get-source.ts
+      - name: Translate
+        run: |
+          node ../../tool/formulas.ts keeper.json
+          node ../../tool/records.ts records.json
+          node ../../tool/source.ts records.json
+          node ../../tool/source.ts keeper.json
+      - name: Check the proofs
+        run: |
+          if lake build > build.log 2>&1; then echo "All proofs hold." | tee -a "$GITHUB_STEP_SUMMARY"; exit; fi
+          cat build.log
+          { echo "What doesn't hold any more:"; echo '```'; grep '^error: ' build.log | cut -c1-200 | head -40; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && matrix.move == 'both' }}
+        with:
+          path: examples/percolator/.lake/packages
+          key: latest-${{ hashFiles('examples/percolator/lake-manifest.json', 'examples/percolator/lean-toolchain') }}
+      - run: node test/axioms.ts
+      - run: node test/same.ts
+      - run: node test/same-records.ts
