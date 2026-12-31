@@ -22,7 +22,7 @@ other call can go on. The number of calls has no limit.
 
 [percolator-cli](https://github.com/aeyakovenko/percolator-cli) is a TypeScript client of an on-chain program that is
 proved in [percolator-lean](https://github.com/aeyakovenko/percolator-lean). Its keeper refreshes portfolios, takes
-over positions that are at risk, and clears positions that are worth nothing any more. `src/next/records.ts` reads the
+over positions that are at risk, sells them again, and clears positions that are worth nothing any more. `src/next/records.ts` reads the
 accounts, and `src/next/keeper.ts` decides who and what. The comments there name the Lean definitions that the code
 follows.
 [`examples/percolator`](examples/percolator) proves that it does:
@@ -52,6 +52,12 @@ follows.
   money for the whole position, one is picked, and asked for all of it. The program then does the takeover, if the one
   that was picked has nothing in this market yet, the side wasn't cut, the rate divides evenly (as 5% does), and
   everything else is as the program wants it.
+- **`sales` makes one order for each position that can be closed now**: in an active market with a young price, and worth a contract. The order
+  is on the other side, for all of the position, and its limit is at most `worstBps` away from the mark (but never below 1).
+  This one goes to the program too: when it accepts a call with such an order, or with a part of it, the position gets smaller by what was
+  traded, it never turns around, and the price was within the limit. For a position that is worth a contract and has no order, the
+  maker's program would be told that the price is old. `smaller` gives the sizes to try: all of it first, then less, and
+  never nothing. That `saleSteps` puts the order into the call as it is, isn't covered.
 - **`readMarket` and `readPortfolio` read what the program reads.** Out of any bytes, every field is the one that
   percolator-lean's `Records.lean` says it is. They throw exactly when the size or the first four letters are wrong. The
   same page puts this together with `isUpToDate`: from the raw bytes of a portfolio and its markets to the right answer.
@@ -68,7 +74,8 @@ with any number of markets. Both sides come from the real files, at fixed commit
 [`RefreshClaim.lean`](examples/percolator/PercolatorTs/RefreshClaim.lean),
 [`ClearClaim.lean`](examples/percolator/PercolatorTs/ClearClaim.lean),
 [`AffordClaim.lean`](examples/percolator/PercolatorTs/AffordClaim.lean),
-[`TakerClaim.lean`](examples/percolator/PercolatorTs/TakerClaim.lean) and
+[`TakerClaim.lean`](examples/percolator/PercolatorTs/TakerClaim.lean),
+[`SalesClaim.lean`](examples/percolator/PercolatorTs/SalesClaim.lean) and
 [`ReadClaim.lean`](examples/percolator/PercolatorTs/ReadClaim.lean), and
 [`SourceClaim.lean`](examples/percolator/PercolatorTs/SourceClaim.lean) and
 [`KeeperSourceClaim.lean`](examples/percolator/PercolatorTs/KeeperSourceClaim.lean) for the TypeScript itself.
@@ -92,16 +99,16 @@ node ../../tool/records.ts records.json
 node ../../tool/source.ts records.json             # the same files as they are, to check the translation with
 node ../../tool/source.ts keeper.json
 lake build                                         # checks the proof; the first time takes about 30 minutes
-node test/same.ts                                  # Node and Lean: the same answers to 20,000 made-up inputs
+node test/same.ts                                  # Node and Lean: the same answers to 28,000 made-up inputs
 node test/same-records.ts                          # and the same out of 4,000 made-up accounts
 node test/lean-errors.ts                           # what the next four count as a lost proof, and what not
-node test/break.ts                                 # 70 wrong versions lose the proof, 19 harmless ones keep it
+node test/break.ts                                 # 82 wrong versions lose the proof, 22 harmless ones keep it
 node test/break-records.ts                         # the same for records.ts: 29 wrong, 6 harmless
 node test/break-source.ts                          # what if the translation were wrong? takes about 3 minutes
-node test/break-keeper-source.ts                   # the same for the keeper, about 7 minutes
+node test/break-keeper-source.ts                   # the same for the keeper, about 9 minutes
 ```
 
-The last four run Lean more than 200 times, three at once. Each takes up to 1.5 GB. `LEAN_JOBS=1` in front, or another number, changes
+The last four run Lean almost 300 times, three at once. Each takes up to 1.5 GB. `LEAN_JOBS=1` in front, or another number, changes
 how many run at once.
 
 On Windows, use a short folder: the dependencies have long paths.
@@ -111,7 +118,7 @@ On Windows, use a short folder: the dependencies have long paths.
 For the functions in the example, Lean also checks that the translation is right, for all bytes, and for every portfolio and market
 that `records.ts` can make of them:
 `readMarket` and `readPortfolio` in `records.ts`, and `isUpToDate`, `takeable`, `toRefresh`, `deadLegs`, `marginNeeded`, `payable`,
-`contractsOf`, `spare`, `affordable` and `takerFor` in `keeper.ts`.
+`contractsOf`, `spare`, `affordable`, `takerFor`, `sales` and `smaller` in `keeper.ts`.
 
 1. `tool/source.ts` writes the whole file down in Lean: its syntax, after Node took the types out, and nothing about
    what it means. If TypeScript's own compiler makes something else of the file than Node, it is refused. Only an import
@@ -121,7 +128,7 @@ that `records.ts` can make of them:
 2. [`Source.lean`](lean/Awaitproof/Source.lean) says what running such a file does. Those are the rules for this small part of
    TypeScript, and what they don't know is `stuck`, which is never the same as an answer.
 3. Lean runs the file by these rules, with bytes, portfolios and markets that it doesn't know, and compares that with the
-   translation. For lists it does so for one element, and general theorems about `every`, `filter`, `find`, `map`, `reduce` and `sort`
+   translation. For lists it does so for one element, and general theorems about `every`, `filter`, `find`, `flatMap`, `map`, `reduce` and `sort`
    ([`Loops.lean`](lean/Awaitproof/Loops.lean)) make that a proof for lists of any length.
 
 So a mistake in `tool/records.ts` or `tool/formulas.ts` can't make a wrong promise come true there. `test/break-source.ts` and
@@ -157,7 +164,7 @@ For overlapping calls, nothing checks the translation like this yet.
   calls, this goes on a page of its own, as assumptions.
 - **For Percolator:** `Sane`, that the portfolio is one of the program's own (`PortfolioOf`), and that the keeper was
   given the right bytes: a portfolio and its markets as they were at the same moment, each market under its own key
-  (`HasRead`; `src/next/chain.ts` does that, and isn't covered). For `takeable`, also that the slot it is given is the
+  (`HasRead`; `src/next/chain.ts` does that, and isn't covered). For `takeable` and `sales`, also that the slot it is given is the
   one of that moment. The comments there say that with more than 100 accounts a portfolio can be newer than its
   market, and then this proof says nothing about the answer. That a `PublicKey` made from 32 bytes keeps them, and
   leaves the account as it is, is assumed about `@solana/web3.js`. What the keeper does with the answers isn't
