@@ -113,7 +113,7 @@ export async function source(text: string, name: string): Promise<string> {
 export async function sourceForBoth(text: string, name: string): Promise<string> {
   const options = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }, node = await source(text, name);
   const known = (t: string) => t.replace(/\.other "(\\.|[^"\\])*"/g, '.other'); // what isn't covered may be spaced differently
-  const apart = (t: string) => { const all = known(t).split('\n'), at = all.findIndex((l) => l.startsWith('  imports := ')); return { imports: all[at].match(/⟨[^⟩]*⟩/g) ?? [], rest: all.toSpliced(at, 1) }; };
+  const apart = (t: string) => { const all = known(t).split('\n'), at = all.findIndex((l) => l.startsWith('  imports := ')); return { imports: (all[at].match(/⟨[^⟩]*⟩/g) ?? []) as string[], rest: all.toSpliced(at, 1) }; };
   const a = apart(node);
   for (const verbatimModuleSyntax of [true, false]) {
     const b = apart(await source(ts.transpile(text, { ...options, verbatimModuleSyntax }), name)), at = a.rest.findIndex((l, i) => l !== b.rest[i]);

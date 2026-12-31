@@ -9,10 +9,11 @@ import path from 'node:path';
 import ts from 'typescript';
 import { changed, exportedElse, isWritten, onlyRead, small, topNames, WORDS } from './names.ts';
 
-type Config = {
+export type Config = {
   // Only `entry`, `effects` and either `claim` or `import` have to be there. `settings` below says what stands for the others.
   root: string; files: string[]; wholeProgram: string[]; entry: { file: string; function: string }; namespace: string; out: string; import: string;
   claim?: string; // one of the ready-made claims in `lean/Awaitproof/Claims.lean`: limit, once or balance. `effects` then says which of its calls each one is.
+  limit?: string | number; // for the claim `limit`: a `const` at the top, such as LIMIT, an option, such as o.limit, or a number. Only for `theorem`, below.
   byType?: boolean; // the names in `guarded` were made from `effects`, so another thing with that name only counts if it could be the same by its type
   harmless?: string[]; // what else can be called on something that holds guarded state, and doesn't change what the claim is about
   types: Record<string, string>; options: Record<string, string[]>; effects: Record<string, string>; effectArgs?: Record<string, number[]>; guarded: Record<string, string>;
@@ -28,7 +29,7 @@ type Config = {
 type Call = { takes: string[]; gives: string };
 const call = (takes: string, gives = 'Unit'): Call => ({ takes: takes ? takes.split(' ') : [], gives });
 const LIMIT = { count: call('', 'Rat'), add: call('Rat'), tryAdd: call('Rat Rat', 'Bool'), send: call('Rat') };
-const CLAIMS: Record<string, { lean: string; calls: Record<string, Call> }> = {
+export const CLAIMS: Record<string, { lean: string; calls: Record<string, Call> }> = {
   limit: { lean: 'Limit', calls: { ...LIMIT, ...Object.fromEntries(Object.entries(LIMIT).map(([name, c]) => [name + 'For', { ...c, takes: ['String', ...c.takes] }])) } },
   once: { lean: 'Once', calls: { has: call('String', 'Bool'), mark: call('String'), take: call('String', 'Bool'), release: call('String'), pay: call('String') } },
   balance: { lean: 'Balance', calls: { balance: call('String', 'Rat'), putIn: call('String Rat'), takeOut: call('String Rat'), tryTakeOut: call('String Rat', 'Bool') } },
@@ -52,25 +53,29 @@ type Mode = 'tail' | 'flow' | 'unit';
 type Param = { x: string; ty: string; index: number; field?: string; dflt?: string; real?: boolean }; // `real`: it was translated as a number that can't be NaN
 type Fn = { name: string; node: ts.FunctionLikeDeclaration; params: Param[]; ret: string; async: boolean; nan: boolean };
 
+/** JSON in which nothing is there that isn't written there: `effects.toString` is undefined. */
+export const parse = (text: string): unknown => JSON.parse(text, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.assign(Object.create(null), v) : v));
 // The settings, with what stands for those that were left out.
-function settings(configPath: string): Config {
-  const bare = (_: string, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.assign(Object.create(null), v) : v), none = () => Object.create(null);
-  const c = JSON.parse(fs.readFileSync(configPath, 'utf8'), bare) as Partial<Config>, bad = (what: string): never => { throw new Refused(`${path.basename(configPath)}: ${what}`); };
+function settings(configPath: string, given?: Partial<Config>): Config {
+  const none = () => Object.create(null), c = given ?? parse(fs.readFileSync(configPath, 'utf8')) as Partial<Config>, bad = (what: string): never => { throw new Refused(`${path.basename(configPath)}: ${what}`); };
   if (!c.entry?.file || !c.entry.function) return bad('"entry" has to say the file and the function, such as {"file": "src/faucet.ts", "function": "makeFaucet"}');
   if (!c.effects || !Object.keys(c.effects).length) return bad('"effects" has to say which calls matter, such as {"o.store.add": "add"}');
   if (c.claim !== undefined && !Object.hasOwn(CLAIMS, c.claim)) return bad(`there is no claim "${c.claim}", only ${Object.keys(CLAIMS).join(', ')}`);
   if (c.claim === undefined && !c.import) return bad('"claim" or "import" has to be there');
   const known = c.claim ? CLAIMS[c.claim].calls : undefined;
   if (known) for (const [p, name] of Object.entries(c.effects)) if (!Object.hasOwn(known, name)) return bad(`"${p}" can't be "${name}": the claim "${c.claim}" knows ${Object.keys(known).join(', ')}`);
-  const first = c.entry.file.split('/');
+  if (c.limit !== undefined && !(typeof c.limit === 'number' ? /^\d+(\.\d+)?$/ : /^[\w$]+(\.[\w$]+)?$/).test(String(c.limit))) return bad('"limit" has to be a number, a constant such as "LIMIT", or an option such as "o.limit"');
+  const first = c.entry.file.split('/'), [on, field] = String(typeof c.limit === 'string' ? c.limit : '').split('.');
+  if (field) c.options = Object.assign(none(), c.options, { [on]: [...new Set([...(c.options?.[on] ?? []), field])] });
   return {
     root: '.', files: [c.entry.file], wholeProgram: [first.length > 1 ? first[0] : '.'], namespace: 'Code', out: 'Code.lean', import: 'Awaitproof.ProveClaim', types: none(), options: none(), owner: [], paid: none(), runsOnce: none(), known: none(), quiet: [],
     guarded: Object.assign(none(), Object.fromEntries(Object.keys(c.effects).map((p) => p.split('.')).filter((p) => p.length > 1).map((p) => [p[p.length - 2], c.entry!.file]))), ...c, byType: !c.guarded,
   } as Config;
 }
 
-export function translate(configPath: string, readSource: (file: string) => string | undefined = () => undefined): { lean: string; report: string[] } {
-  const config = settings(configPath), ready = config.claim ? CLAIMS[config.claim] : undefined, root = path.resolve(path.dirname(configPath), config.root), abs = (f: string) => path.resolve(root, f).replace(/\\/g, '/');
+/** `given`: the settings, if they don't stand in a file of their own. `theorem`: for a ready-made claim, what has to be proved. `places`: where each call that matters stands. */
+export function translate(configPath: string, readSource: (file: string) => string | undefined = () => undefined, given?: Partial<Config>): { lean: string; report: string[]; theorem?: string; places: { call: string; at: string }[] } {
+  const config = settings(configPath, given), ready = config.claim ? CLAIMS[config.claim] : undefined, root = path.resolve(path.dirname(configPath), config.root), abs = (f: string) => path.resolve(root, f).replace(/\\/g, '/');
   const tsconfig = ts.parseJsonConfigFileContent(ts.readConfigFile(abs('tsconfig.json'), ts.sys.readFile).config, ts.sys, root);
   const all = config.wholeProgram.flatMap((d) => ts.sys.readDirectory(abs(d), ['.ts'])).map((f) => f.replace(/\\/g, '/'));
   const host = ts.createCompilerHost(tsconfig.options), real = host.getSourceFile.bind(host);
@@ -84,6 +89,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
 
   if (!(tsconfig.options.strictNullChecks ?? tsconfig.options.strict)) stop('tsconfig.json needs "strict" or "strictNullChecks": without it the types don\'t say what can be missing');
 
+  const settled = (t: ts.Type) => (checker as unknown as { getPromisedTypeOfPromise(t: ts.Type): ts.Type | undefined }).getPromisedTypeOfPromise(t); // TypeScript has it, and doesn't say so
   // ---- finding names ----
   const strip = (e: ts.Node): ts.Node => (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e) ? strip(e.expression) : e);
   const symbolOf = (n: ts.Node): ts.Symbol | undefined => {
@@ -144,8 +150,14 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // With a ready-made claim, the options are what the settings name of the entry's own parameter. It never goes anywhere whole.
   if (ready) for (const p of entryFn.parameters) if (ts.isIdentifier(p.name)) config.options[p.name.text] ??= [];
   if (ready && Object.values(config.options).filter((l) => l.length).length > 1) stop('only one parameter can have options');
-  const optionFields = (): string => Object.entries(config.options).flatMap(([name, fields]) => { const p = entryFn.parameters.find((p) => p.name.getText() === name) ?? stop(`${config.entry.function} has no parameter ${name}`, entryFn);
-    return fields.map((x) => { const s = checker.getPropertyOfType(checker.getTypeAtLocation(p), x), ty = s && typeName(checker.getTypeOfSymbol(s)); if (!ty || !SIMPLE_TYPES.has(ty)) return stop(`\`${name}.${x}\` isn't a number, a text, or yes or no`, p); return `\n  ${x} : ${ty}`; }); }).join('');
+  // `limit` in `make({ store, limit }: …)` is one too, if nothing changes it: a variable of its own, which stays the same for all requests.
+  const ownOptions = new Map<string, string>(), ownOption = (s: ts.Symbol): Term | undefined => {
+    let d: ts.Node | undefined = s.declarations?.[0]; while (d && (ts.isBindingElement(d) || ts.isBindingName(d))) d = d.parent;
+    const ty = typeName(checker.getTypeOfSymbol(s)), name = leanName(s.name); if (!ready || !d || !ts.isParameter(d) || d.parent !== entryFn || !constant(s) || !SIMPLE_TYPES.has(ty)) return undefined;
+    ownOptions.set(name, ty); return T(`o.${name}`, ty, ['o']);
+  };
+  const optionFields = (): string => [...[...ownOptions].map(([x, ty]) => { if (Object.values(config.options).some((l) => l.includes(x))) stop(`two options are called \`${x}\``, entryFn); return `\n  ${x} : ${ty}`; }), ...Object.entries(config.options).flatMap(([name, fields]) => { const p = entryFn.parameters.find((p) => p.name.getText() === name) ?? stop(`${config.entry.function} has no parameter ${name}`, entryFn);
+    return fields.map((x) => { const s = checker.getPropertyOfType(checker.getTypeAtLocation(p), x), ty = s && typeName(checker.getTypeOfSymbol(s)); if (!ty || !SIMPLE_TYPES.has(ty)) return stop(`\`${name}.${x}\` isn't a number, a text, or yes or no`, p); return `\n  ${x} : ${ty}`; }); })].join('');
   // Lean has one value for an option, so nothing may change it: here, or through another name for the same object.
   const optionField = new Set(Object.entries(config.options).flatMap(([name, fields]) => { const p = entryFn.parameters.find((p) => p.name.getText() === name); return p ? fields.flatMap((x) => checker.getPropertyOfType(checker.getTypeAtLocation(p), x)?.declarations ?? []) : []; }));
   const isOption = (n: ts.Node): boolean => {
@@ -156,7 +168,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // ---- types ----
   const described = new Map<ts.Type, string>(); // the TypeScript types of what known calls give, filled below
   function typeName(t: ts.Type): string {
-    const promised = checker.getPromisedTypeOfPromise(t); if (promised) return typeName(promised);
+    const promised = settled(t); if (promised) return typeName(promised);
     if (t.aliasSymbol && t.aliasSymbol.name in config.types) return config.types[t.aliasSymbol.name];
     const known = described.get(t); if (known) return known;
     const f = t.flags;
@@ -175,9 +187,9 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // An object that a known call gives has the type that the settings say, also where a function takes it or gives it back, and after a test
   // whether it is there. Not if two calls disagree.
   const gives: [ts.Type, string][] = [];
-  for (const f of config.files) walk(source(f), (n) => { const k = ts.isCallExpression(n) ? config.known[pathOf(n.expression) ?? ''] : undefined, r = k && checker.getTypeAtLocation(n), t = r && (checker.getPromisedTypeOfPromise(r) ?? r); if (k && t && !(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))) for (const u of new Set([t, checker.getNonNullableType(t)])) if (typeName(u) === 'Val') gives.push([u, k.type]); });
+  for (const f of config.files) walk(source(f), (n) => { const k = ts.isCallExpression(n) ? config.known[pathOf(n.expression) ?? ''] : undefined, r = k && checker.getTypeAtLocation(n), t = r && (settled(r) ?? r); if (k && t && !(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))) for (const u of new Set([t, checker.getNonNullableType(t)])) if (typeName(u) === 'Val') gives.push([u, k.type]); });
   for (const [t, type] of gives) if (gives.every(([u, other]) => u !== t || other === type)) described.set(t, type);
-  const promiseMaker = (n: ts.Node): string | undefined => { const c = checker.getTypeAtLocation(n).getCallSignatures()[0], p = c && checker.getPromisedTypeOfPromise(c.getReturnType()); return p ? typeName(p) : undefined; };
+  const promiseMaker = (n: ts.Node): string | undefined => { const c = checker.getTypeAtLocation(n).getCallSignatures()[0], p = c && settled(c.getReturnType()); return p ? typeName(p) : undefined; };
 
   // ---- can it throw, or wait? ----
   // Whether each kind of value that this can be is one of these.
@@ -233,7 +245,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
 
   // ---- writing Lean ----
   let fresh = 0; const defs: string[] = [], made = new Map<ts.Symbol, Fn>(), pures = new Map<ts.Symbol, Pure>(), consts = new Map<string, Term>(), busy = new Set<ts.Symbol>();
-  type Pure = { name: string; params: Param[]; ret: string; tests: boolean };
+  type Pure = { name: string; params: Param[]; ret: string; tests: boolean; o: boolean }; // `o`: it uses an option
   // `real`: the numbers that can't be NaN here. `gives.nan`: this function could give back NaN.
   type Env = { vars: Map<ts.Symbol, Term>; tainted: Set<ts.Symbol>; real: Set<string>; gives: { nan: boolean }; ret: string; at: ts.Node };
   const newEnv = (ret: string, at: ts.Node): Env => ({ vars: new Map(), tainted: new Set(), real: new Set(), gives: { nan: false }, ret, at });
@@ -311,7 +323,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (ts.isIdentifier(e)) {
       if (e.text === 'undefined') return T(want?.startsWith('Option') ? 'none' : 'Val.undefined', want ?? 'Val');
       const s = symbolOf(e); if (!s || !constant(s)) return no();
-      const v = env.vars.get(s); if (v) return wrap(v, want);
+      const v = env.vars.get(s) ?? ownOption(s); if (v) return wrap(v, want);
       const d = s.declarations![0];
       if (ts.isVariableDeclaration(d) && ts.isSourceFile(d.parent.parent.parent) && d.initializer && !fns.has(s) && !ts.isObjectLiteralExpression(d.initializer)) return wrap(moduleConst(e.text, d.initializer), want);
       return no();
@@ -355,9 +367,9 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (ts.isCallExpression(e)) {
       const p = pathOf(e.expression); if (p === 'Math.ceil' && e.arguments.length === 1) { const a = exact(e.arguments[0], env); return a.ty === 'Rat' ? T(`((${a.s}).ceil : Rat)`, 'Rat', a.vars) : no(); }
       const f = pureFn(e.expression); if (!f || e.arguments.length > f.params.length) return no();
-      const args = f.params.map((q) => { const a = e.arguments[q.index]; if (!a) return q.dflt ? T(q.dflt, q.ty) : no(); const t = exact(a, env, q.ty); return t.ty === q.ty ? t : no(); });
+      const args = f.params.map((q) => { const a = e.arguments[q.index]; if (!a) return q.dflt ? T(q.dflt, q.ty, /\bo\./.test(q.dflt) ? ['o'] : []) : no(); const t = exact(a, env, q.ty); return t.ty === q.ty ? t : no(); });
       if (f.tests && args.some((a) => couldBeNaN(a, env))) throw new Unsure(e.getText());
-      return wrap(T(`(${[f.name, ...args.map((a) => a.s)].join(' ')})`, f.ret, args.flatMap((a) => a.vars)), want);
+      return wrap(T(`(${[f.name, ...(f.o ? ['o'] : []), ...args.map((a) => a.s)].join(' ')})`, f.ret, [...(f.o ? ['o'] : []), ...args.flatMap((a) => a.vars)]), want);
     }
     return no();
   }
@@ -417,14 +429,14 @@ export function translate(configPath: string, readSource: (file: string) => stri
     try {
       const env = newEnv('', f); // a call with something that could be NaN is only followed if there is no test in it
       const params = f.parameters.map((p, index): Param => { if (!ts.isIdentifier(p.name) || p.dotDotDotToken) throw new Inexact('parameter'); const x = nameFor(p.name.text, env), ty = p.initializer ? 'Rat' : typeAt(p); env.real.add(x); env.vars.set(symbolOf(p.name)!, T(x, ty, [x])); return { x, ty, index, dflt: p.initializer && exact(p.initializer, env).s }; });
-      let body: string, ret: string;
+      let body: string, ret: string, o = false;
       if (ts.isBlock(f.body)) {
         const lines: string[] = [], last = f.body.statements.at(-1);
-        for (const st of f.body.statements.slice(0, -1)) { if (!ts.isVariableStatement(st)) throw new Inexact('statement'); for (const d of st.declarationList.declarations) { if (!ts.isIdentifier(d.name) || !d.initializer || !isConst(d)) throw new Inexact('declaration'); const t = exact(d.initializer, env), x = nameFor(d.name.text, env); env.real.add(x); env.vars.set(symbolOf(d.name)!, T(x, t.ty, [x])); lines.push(`let ${x} := ${t.s}`); } }
+        for (const st of f.body.statements.slice(0, -1)) { if (!ts.isVariableStatement(st)) throw new Inexact('statement'); for (const d of st.declarationList.declarations) { if (!ts.isIdentifier(d.name) || !d.initializer || !isConst(d)) throw new Inexact('declaration'); const t = exact(d.initializer, env), x = nameFor(d.name.text, env); o ||= t.vars.includes('o'); env.real.add(x); env.vars.set(symbolOf(d.name)!, T(x, t.ty, [x])); lines.push(`let ${x} := ${t.s}`); } }
         if (!last || !ts.isReturnStatement(last) || !last.expression) throw new Inexact('no return');
-        const t = exact(last.expression, env); lines.push(t.s); body = lines.join('\n  '); ret = t.ty;
-      } else { const t = exact(f.body, env); body = t.s; ret = t.ty; }
-      const r = { name: claim(leanName(name), f), params, ret, tests: own(f.body, (x) => ts.isConditionalExpression(x) || ts.isCallExpression(x) || (ts.isPrefixUnaryExpression(x) && x.operator === ts.SyntaxKind.ExclamationToken) || (ts.isBinaryExpression(x) && LOGIC.has(x.operatorToken.kind))) }; defs.push(`/-- ${where(f)} -/\ndef ${r.name} ${params.map((p) => `(${p.x} : ${p.ty})`).join(' ')} : ${ret} :=\n  ${body}`); pures.set(s, r); return r;
+        const t = exact(last.expression, env); lines.push(t.s); body = lines.join('\n  '); ret = t.ty; o ||= t.vars.includes('o');
+      } else { const t = exact(f.body, env); body = t.s; ret = t.ty; o = t.vars.includes('o'); }
+      const r = { name: claim(leanName(name), f), params, ret, o, tests: own(f.body, (x) => ts.isConditionalExpression(x) || ts.isCallExpression(x) || (ts.isPrefixUnaryExpression(x) && x.operator === ts.SyntaxKind.ExclamationToken) || (ts.isBinaryExpression(x) && LOGIC.has(x.operatorToken.kind))) }; defs.push(`/-- ${where(f)} -/\ndef ${r.name} ${[...(o ? ['(o : Options)'] : []), ...params.map((p) => `(${p.x} : ${p.ty})`)].join(' ')} : ${ret} :=\n  ${body}`); pures.set(s, r); return r;
     } finally { busy.delete(s); }
   }
 
@@ -579,7 +591,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     return block([...f.body.statements], env, 'tail');
   }
   const inTry = (n: ts.Node): boolean => { for (let x = n; x.parent && !ts.isFunctionLike(x); x = x.parent) if (ts.isTryStatement(x.parent) && x.parent.tryBlock === x) return true; return false; };
-  const promised = (n: ts.Node) => !!checker.getPromisedTypeOfPromise(checker.getTypeAtLocation(n));
+  const promised = (n: ts.Node) => !!settled(checker.getTypeAtLocation(n));
   const give = (t: Term, mode: Mode): IR => ({ k: 'ret', t: mode === 'flow' ? T(`(.done ${t.s})`, '', t.vars) : t });
   function returned(e: ts.Expression, env: Env, mode: Mode, at: ts.Node): IR {
     if (mode === 'unit') return stop('a return here is outside the subset', at);
@@ -727,7 +739,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       else if (ts.isObjectBindingPattern(p.name)) for (const el of p.name.elements) { if (!ts.isIdentifier(el.name) || el.initializer || el.dotDotDotToken) stop('this parameter is outside the subset', el); const x = nameFor((el.name as ts.Identifier).text, env), ty = typeAt(el.name); env.vars.set(symbolOf(el.name)!, T(x, ty, [x])); const field = (el.propertyName ?? el.name).getText(), real = !!ready && numeric(ty) && isRealAt(index, field); if (real) env.real.add(x); params.push({ x, ty, index, field, real }); }
       else stop('this parameter is outside the subset', p);
     });
-    const ir = tidy(functionBody(f, env)), used = free(ir), kept = params.filter((p) => used.has(p.x)), isAsync = !!checker.getPromisedTypeOfPromise(checker.getSignatureFromDeclaration(f)!.getReturnType());
+    const ir = tidy(functionBody(f, env)), used = free(ir), kept = params.filter((p) => used.has(p.x)), isAsync = !!settled(checker.getSignatureFromDeclaration(f)!.getReturnType());
     const r: Fn = { name: claim(leanName(s.name), f), node: f, params: kept, ret: env.ret, async: isAsync, nan: env.gives.nan };
     defs.push(`/-- ${where(f)} -/\ndef ${r.name} (o : Options)${kept.map((p) => ` (${p.x} : ${p.ty})`).join('')} : P ${env.ret} := do\n  ${show(ir, 1)}`); busy.delete(s); made.set(s, r); return r;
   }
@@ -743,6 +755,18 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const s = symbolOf(p), ty = typeAt(p); if (s) env.tainted.add(s); if (!constant(s) || !SIMPLE_TYPES.has(ty)) return;
     const x = nameFor(p.text, env); env.vars.set(s, T(x, ty, [x])); asked.push({ x, p: { k: 'other', ty, throws: false, waits: false, note: '' } });
   };
+  // the limit that the claim is about
+  function limit(l: string | number): string {
+    if (typeof l === 'number') return `(${l} : Rat)`;
+    const [name, field] = l.split('.'); if (field) return optionFields().includes(`\n  ${field} : Rat`) ? `o.${field}` : stop(`\`${l}\` isn't a number, so it can't be the limit`, entryFn);
+    let s = checker.resolveName(name, entryFn, ts.SymbolFlags.Variable, false); if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
+    const own = s && ownOption(s); if (own) return own.ty === 'Rat' ? own.s : stop(`\`${name}\` isn't a number, so it can't be the limit`, entryFn);
+    const d = s?.declarations?.[0]; if (!d) return stop(`there is no \`${name}\` in ${config.entry.file}, which the settings name as the limit`);
+    if (!constant(s) || !ts.isVariableDeclaration(d) || !ts.isSourceFile(d.parent.parent.parent) || !d.initializer) return stop('the limit has to be a `const` at the top of a file, or an option, such as `o.limit` or `{ limit }`, that nothing changes', d);
+    try { const t = moduleConst(s.name, d.initializer); return t.ty === 'Rat' ? `${config.namespace}.${t.s}` : stop('the limit has to be a number', d); }
+    catch (e) { if (!(e instanceof Inexact)) throw e; return stop(`the tool can't work out what \`${name}\` is. If it isn't known before the program runs, take it as an option, such as \`o.limit\` or \`{ limit }\``, d); }
+  }
+  const about = `(${config.namespace}.request o)`, theorem = config.claim === 'once' ? `Once.NeverTwice ${about}` : config.claim === 'balance' ? `Balance.NeverBelowZero ${about}` : config.claim === 'limit' && config.limit !== undefined ? `Limit.NeverMoreThan ${limit(config.limit)} ${about}` : undefined;
   handler.parameters.forEach((p) => ask(p.name));
   const ir = tidy(bindAll(asked, functionBody(handler, env)));
   for (const f of [...made.keys(), ...pures.keys()]) if (f.declarations?.length !== 1) stop(`${f.name} is declared more than once, which is outside the subset`, f.declarations?.[0]);
@@ -801,7 +825,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
   if (ready) for (const p of Object.keys(config.effects)) if (![...seen].some((n) => ts.isCallExpression(n) && pathOf(n.expression) === p)) stop(`nothing in ${config.entry.function} calls \`${p}\`, which the settings name`, entryFn);
   report.push(`${count} places touch guarded state, and all are translated`, ...(unsaid.size ? [`not in "effects" or "harmless", so taken as changing nothing: ${[...unsaid].join(', ')}`] : []), `functions: ${[...[...made.values()].map((f) => f.name), 'the request handler'].join(', ')}`, `worked out exactly: ${[...pures.values()].map((f) => f.name).concat([...consts.keys()]).join(', ')}`);
   const lean = `/-\nMade by awaitproof from ${config.files.join(' and ')}. Don't change it by hand.\n\`Prog.run\`, \`Prog.awaitAny\` and \`Prog.anyOf\` stand for code that doesn't touch guarded state: they can give back anything.\n-/\nimport ${config.import}\nset_option autoImplicit false\nset_option linter.unusedVariables false\nnamespace ${config.namespace}\nopen Awaitproof${ready ? ` Awaitproof.Claims Awaitproof.Claims.${ready.lean}\n\n/-- What is set once, and stays the same. -/\nstructure Options where${optionFields()}` : ''}\n\n${defs.join('\n\n')}\n\nend ${config.namespace}\n`;
-  return { lean, report };
+  const places = [...seen].flatMap((n) => { const call = ts.isCallExpression(n) ? pathOf(n.expression) : undefined; return call !== undefined && call in config.effects ? [{ call, at: where(n) }] : []; });
+  return { lean, report, places, theorem: theorem && `open Awaitproof.Claims in\ntheorem holds (o : ${config.namespace}.Options) : ${theorem} := by prove_claim` };
 }
 
 if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {
