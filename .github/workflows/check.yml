@@ -27,6 +27,8 @@ jobs:
       - run: node tool/test/overlapping.ts
       - run: node tool/test/nan.ts
       - run: node tool/test/source.ts
+      - run: node tool/test/cli.ts
+      - run: node tool/test/cli.ts packed
       - run: node tool/test/guide.ts
       - name: The small example
         working-directory: examples/fee

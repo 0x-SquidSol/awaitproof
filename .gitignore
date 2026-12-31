@@ -2,3 +2,4 @@ node_modules/
 .lake/
 examples/*/source/
 .break-*/
+dist/

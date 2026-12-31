@@ -1,0 +1,98 @@
+// Runs the proofs that `awaitproof.json` names, and says what came out. All the Lean files are made here, so nobody has to write one.
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { CLAIMS, type Config, parse, Refused, translate } from './overlapping.ts';
+
+export const FILE = 'awaitproof.json';
+/** One proof in `awaitproof.json`. */
+export type Proof = Pick<Config, 'entry' | 'effects'> & Partial<Pick<Config, 'claim' | 'limit' | 'effectArgs' | 'harmless' | 'options' | 'files' | 'wholeProgram'>>;
+const KNOWN = ['claim', 'limit', 'entry', 'effects', 'effectArgs', 'harmless', 'options', 'files', 'wholeProgram'];
+/** `proved`: Lean checked the proof. `open`: there is none, and `after` are the calls after which it was lost, or none if that was at the start. `refused`: the tool can't read the
+ *  code or the settings. `failed`: something else went wrong, so nothing is known. */
+export type Result = { name: string; proof: Proof } & ({ is: 'proved' } | { is: 'open'; after: { call: string; at: string }[] } | { is: 'refused'; why: string } | { is: 'failed'; why: string });
+/** Something that the person has to do before anything can be checked. */
+export class NotReady extends Error {}
+
+/** The proofs that stand in the settings of this project. */
+export function read(project: string): Map<string, Proof> {
+  let all: any; const file = path.join(project, FILE), bad = (what: string): never => { throw new NotReady(`${FILE}: ${what}`); };
+  try { all = parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return bad((e as Error).message); }
+  if (!all?.proofs || typeof all.proofs !== 'object' || Array.isArray(all.proofs) || !Object.keys(all.proofs).length) return bad('"proofs" has to name at least one proof');
+  for (const k of Object.keys(all)) if (k !== 'proofs') bad(`there is no setting "${k}", only "proofs"`);
+  return new Map(Object.entries(all.proofs));
+}
+
+/** What is wrong with the settings of one proof. The translator looks at the rest. */
+function wrong(p: any): string | undefined {
+  const texts = (x: unknown) => Array.isArray(x) && x.every((t) => typeof t === 'string'), record = (x: unknown, ok: (v: unknown) => boolean) => !!x && typeof x === 'object' && !Array.isArray(x) && Object.values(x).every(ok);
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return 'this has to be {"claim": …, "entry": …, "effects": …}';
+  for (const k of Object.keys(p)) if (!KNOWN.includes(k)) return `there is no setting "${k}", only ${KNOWN.join(', ')}`;
+  if (typeof p.claim !== 'string') return `"claim" has to be one of ${Object.keys(CLAIMS).join(', ')}`;
+  if (!record(p.entry, (x) => typeof x === 'string')) return '"entry" has to say the file and the function, such as {"file": "src/refunds.ts", "function": "makeRefunds"}';
+  if (!record(p.effects, (x) => typeof x === 'string')) return '"effects" has to say which calls matter, such as {"bank.refund": "pay"}';
+  if (p.effectArgs !== undefined && !record(p.effectArgs, (x) => Array.isArray(x) && x.every((n) => Number.isInteger(n) && n >= 0))) return '"effectArgs" has to say which arguments count, from 0, such as {"bank.refund": [1]}';
+  if (p.options !== undefined && !record(p.options, texts)) return '"options" has to be like {"o": ["limit"]}';
+  for (const k of ['harmless', 'files', 'wholeProgram']) if (p[k] !== undefined && !texts(p[k])) return `"${k}" has to be a list of texts`;
+  if (p.claim === 'limit' && p.limit === undefined) return '"limit" has to say what the limit is: a constant such as "LIMIT", an option such as "o.limit", or a number';
+  if (p.claim !== 'limit' && p.limit !== undefined) return `"limit" is only for the claim "limit", and this is "${p.claim}"`;
+  return undefined;
+}
+
+type Ran = { code: number | null; out: string };
+/** Runs a program without a shell. `undefined`: there is no such program. */
+const run = (cmd: string, args: string[], cwd: string): Promise<Ran | undefined> => new Promise((done, fail) => {
+  const p = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); let out = ''; p.stdout.setEncoding('utf8').on('data', (t) => { out += t; }); p.stderr.setEncoding('utf8').on('data', (t) => { out += t; });
+  p.on('error', (e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? done(undefined) : fail(e))); p.on('close', (code) => done({ code, out }));
+});
+
+const INSTALL = process.platform === 'win32'
+  ? '    curl.exe -O --location https://elan.lean-lang.org/elan-init.ps1\n    powershell -ExecutionPolicy Bypass -f elan-init.ps1\n    del elan-init.ps1'
+  : '    curl https://elan.lean-lang.org/elan-init.sh -sSf | sh';
+/** `lake`, which comes with Lean. Right after it was installed, a terminal doesn't know it yet. */
+async function findLake(at: string): Promise<string> {
+  const own = path.join(process.env.ELAN_HOME ?? path.join(os.homedir(), '.elan'), 'bin', process.platform === 'win32' ? 'lake.exe' : 'lake');
+  for (const lake of ['lake', own]) { const r = await run(lake, ['--version'], at); if (r?.code === 0) return lake; if (r) throw new NotReady(`Lean doesn't start:\n${r.out.trim()}`); }
+  throw new NotReady(`awaitproof needs Lean, which checks the proofs. It is free, and this gets it:\n\n${INSTALL}\n\nThen run this again. More about it: https://github.com/leanprover/elan`);
+}
+
+/** Where the Lean side of awaitproof is kept, ready to use. Each version of it is built once, for all projects of this person. */
+export async function prepare(say: (text: string) => void): Promise<{ lake: string; lean: string }> {
+  const from = path.join(import.meta.dirname, '../lean'), files = ['lakefile.toml', 'lake-manifest.json', 'lean-toolchain', 'Awaitproof.lean', ...fs.readdirSync(path.join(from, 'Awaitproof')).sort().map((f) => `Awaitproof/${f}`)];
+  const hash = createHash('sha256'); for (const f of files) hash.update(`${f}\0${fs.readFileSync(path.join(from, f), 'utf8').replace(/\r\n/g, '\n')}\0`);
+  const base = process.env.AWAITPROOF_CACHE ?? (process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData/Local'), 'awaitproof') : path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), '.cache'), 'awaitproof'));
+  const lean = path.join(base, hash.digest('hex').slice(0, 16)); if (fs.existsSync(lean)) return { lake: await findLake(lean), lean };
+  // Made under another name first, so that a half-made one is never used, also if two of these run at the same time.
+  fs.mkdirSync(base, { recursive: true }); const made = fs.mkdtempSync(path.join(base, 'new-'));
+  try {
+    for (const f of files) { fs.mkdirSync(path.dirname(path.join(made, f)), { recursive: true }); fs.copyFileSync(path.join(from, f), path.join(made, f)); }
+    say('Getting Lean ready. This happens once, and can take a few minutes.');
+    const lake = await findLake(made), r = await run(lake, ['build', 'Awaitproof.ProveClaim'], made); if (r?.code !== 0) throw new NotReady(`Lean couldn't build its side of awaitproof:\n${r?.out.trim()}`);
+    for (let i = 0; ; i++) try { fs.renameSync(made, lean); break; } catch (e) { if (fs.existsSync(lean)) break; if (i === 20) throw e; await new Promise((r) => setTimeout(r, 250)); } // on Windows, a virus scanner can still hold a new file
+    return { lake, lean };
+  } finally { fs.rmSync(made, { recursive: true, force: true }); }
+}
+
+/** Checks one proof. `keep`: a folder that gets the Lean file, for whoever wants to read it. */
+async function one(project: string, name: string, proof: Proof, tools: () => Promise<{ lake: string; lean: string }>, dir: string, keep?: string): Promise<Result> {
+  const no = wrong(proof); if (no) return { name, proof, is: 'refused', why: `${FILE}, "${name}": ${no}` };
+  let text: string, places: { call: string; at: string }[]; try { const t = translate(path.join(project, FILE), undefined, proof); places = t.places; text = `${t.lean}\n${t.theorem}\n\n#print axioms holds\n`; } catch (e) { if (!(e instanceof Refused)) throw e; return { name, proof, is: 'refused', why: e.message.replace(`${FILE}: `, `${FILE}, "${name}": `) }; }
+  const file = path.join(dir, `${createHash('sha256').update(name).digest('hex').slice(0, 16)}.lean`); fs.writeFileSync(file, text);
+  if (keep) { fs.mkdirSync(keep, { recursive: true }); fs.writeFileSync(path.join(keep, `${name.replace(/[^\w-]+/g, '-')}.lean`), text); }
+  const { lake, lean } = await tools(), r = await run(lake, ['env', 'lean', file], lean), out = r?.out ?? '';
+  const lost = /This claim isn't proved\. (?:After `(\w+)`|At the start), it may not hold/.exec(out); if (lost && r?.code === 1) return { name, proof, is: 'open', after: places.filter((x) => proof.effects[x.call] === lost[1]) };
+  // Only if Lean says that there is a proof, and that nothing was taken for granted in it but the three axioms that all of Lean has.
+  const used = /^'holds' depends on axioms: \[([^\]]*)\]/m.exec(out)?.[1]?.split(',').map((a) => a.trim());
+  if (r?.code === 0 && used?.every((a) => ['propext', 'Classical.choice', 'Quot.sound'].includes(a))) return { name, proof, is: 'proved' };
+  return { name, proof, is: 'failed', why: out.replaceAll(file, `${name}.lean`).trim() || `Lean stopped with ${r?.code}` };
+}
+
+/** Checks all of these, a few at the same time, and tells `done` about each one as soon as it is known. */
+export async function check(project: string, proofs: ReadonlyMap<string, Proof>, say: (text: string) => void, done: (r: Result) => void, keep?: string): Promise<Result[]> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awaitproof-')), all: Result[] = [], left = [...proofs]; let ready: Promise<{ lake: string; lean: string }> | undefined;
+  const work = async () => { for (let next; (next = left.shift());) { const r = await one(project, ...next, () => (ready ??= prepare(say)), dir, keep); all.push(r); done(r); } };
+  try { await Promise.all(Array.from({ length: Math.max(1, Math.min(3, Math.floor(os.availableParallelism() / 4))) }, work)); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  return all;
+}

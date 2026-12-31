@@ -9,10 +9,23 @@
     "url": "git+https://github.com/0x-SquidSol/awaitproof.git"
   },
   "type": "module",
+  "bin": {
+    "awaitproof": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "lean/Awaitproof",
+    "lean/Awaitproof.lean",
+    "lean/lakefile.toml",
+    "lean/lake-manifest.json",
+    "lean/lean-toolchain",
+    "GUIDE.md"
+  ],
   "engines": {
     "node": ">=24"
   },
   "scripts": {
+    "prepare": "node tool/build.ts",
     "types": "tsc -p ."
   },
   "dependencies": {
