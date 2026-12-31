@@ -1,0 +1,9 @@
+name = "fee"
+defaultTargets = ["Fee"]
+
+[[require]]
+name = "awaitproof"
+path = "../../lean"
+
+[[lean_lib]]
+name = "Fee"

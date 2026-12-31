@@ -1,0 +1,10 @@
+{
+  "root": ".",
+  "file": "src/fee.ts",
+  "functions": ["fee"],
+  "namespace": "Fee",
+  "out": "Fee/Generated.lean",
+  "imports": [],
+  "records": {},
+  "from": "examples/fee"
+}
