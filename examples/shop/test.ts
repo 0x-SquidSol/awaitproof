@@ -156,8 +156,9 @@ async function proved(name: Name): Promise<void> {
     const limit = CLAIM[name](`V${i}`).replace(`V${i}.LIMIT`, t.includes('def LIMIT') ? `V${i}.LIMIT` : 'o.limit');
     lines.push(...t.replace(/^import .*$/gm, '').split('\n'), `theorem t${i} (o : V${i}.Options) : ${limit} (V${i}.request o) := by prove_claim`); at[i] = lines.length;
   });
-  const file = path.join(dir, `${name}.lean`); fs.writeFileSync(file, lines.join('\n'));
+  const file = path.join(dir, `${name}.lean`); fs.writeFileSync(file, [...lines, '#eval "the end"'].join('\n'));
   let out = ''; try { out = (await run('lake', ['env', 'lean', file], { cwd: here, encoding: 'utf8' })).stdout; } catch (e: any) { out = e.stdout; }
+  if (!out.includes('"the end"')) return say(false, `${name}: Lean didn't come to the end`); // no error would look like a proof
   const errors = [...out.matchAll(/\.lean:(\d+):\d+: error: ?(.*)/g)].map((m) => ({ line: Number(m[1]), what: m[2] }));
   for (const e of errors) if (!at.includes(e.line)) say(false, `${name}: line ${e.line} of ${lines.length}: ${e.what}`);
   TRIES[name].forEach(([what, , want], i) => { const e = errors.find((x) => x.line === at[i]), r = got[i] ?? (e ? e.what.replace("This claim isn't proved.", 'not proved:') : 'proved'); say(want.test(r), `${name}, ${what}: ${r.split('\n')[0]}`); });
