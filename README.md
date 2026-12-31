@@ -56,6 +56,39 @@ When the TypeScript changes, do 2 and 4 again. Put `1999n` where `999n` is, and 
 
 What the settings can say stands at the top of each file in [`tool`](tool), under `Config`.
 
+## Example: calls that overlap
+
+[`examples/faucet`](examples/faucet) is a faucet that gives 60 to everyone who asks, until it reaches its limit of 100. This version looks right, and
+it is, as long as people ask one after the other:
+
+```ts
+if (o.store.given() + DROP > LIMIT) throw new Error('the faucet is empty');
+await o.bank.send(to, DROP);
+o.store.add(DROP);
+```
+
+While one call waits for the bank, another one still sees the old number. So two at once get 120. The version in
+[`src/faucet.ts`](examples/faucet/src/faucet.ts) counts first, then sends. Lean checks a proof about each of them, in
+[`Faucet.lean`](examples/faucet/Faucet.lean):
+
+```lean
+/-- `src/faucet.ts` never gives away more than `LIMIT`: with any number of calls at once, in any order, also if some of them fail or get lost. -/
+theorem never_too_much (h : Reach (Right.request o) start w) : w.state.sent ≤ Right.LIMIT
+
+/-- `wrong/faucet.ts` can give away more than `LIMIT`. Two calls at once are enough. -/
+theorem too_much : ∃ w, Reach (Wrong.request o) start w ∧ w.state.sent > Wrong.LIMIT
+```
+
+What the store and the bank do is an assumption, and stands on a page of its own: [`World.lean`](examples/faucet/Faucet/World.lean).
+
+```sh
+cd examples/faucet
+node ../../tool/overlapping.ts faucet.json
+node ../../tool/overlapping.ts wrong.json
+lake build         # checks both proofs
+node test.ts       # shows the 120 in Node, and that the first proof fails for the wrong version
+```
+
 ## What it can't do
 
 - **Write the claim or the proof.** That is work for somebody who knows Lean, or for an AI. Lean checks the proof either way, but it can't
@@ -113,8 +146,7 @@ For overlapping calls, nothing checks the translation like this yet.
   Reviews found mistakes: unlucky names, such as a variable called `v1` or two files that each have a `LIMIT`, objects that are
   changed after they are made, functions that go by another name outside their file, and a forgotten `await` that was read as if it was there.
   What was found is fixed and tested, and there can be more. It also trusts that your types are true (a function that gives back a promise doesn't
-  say `void`), that nobody replaced
-  what JavaScript comes with, such as `Array.prototype.filter`, and that no other file changes a table that is
+  say `void`), that nobody replaced what JavaScript comes with, such as `Array.prototype.filter`, and that no other file changes a table that is
   exported (it has to be `as const`, and TypeScript stops most ways of changing that, but not all).
 - **The claim.** A proof is about what the claim says, and nothing else.
 - **`wholeNumbers`**, if your settings have it: that nobody calls these functions with `NaN` or a fraction.
@@ -122,7 +154,7 @@ For overlapping calls, nothing checks the translation like this yet.
   calls, this goes on a page of its own, as assumptions.
 - **The JavaScript engine's `sort`:** that it keeps what the standard promises, for a comparison that is consistent. That yours is, has to be proved.
 
-The program that `tool/overlapping.ts` was made for is private, so this repository has **no example of that part yet**.
+The program that `tool/overlapping.ts` was made for is private. The faucet is the only public example of that part, and it is a small one.
 
 ## Others
 

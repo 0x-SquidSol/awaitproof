@@ -32,6 +32,14 @@ jobs:
           node ../../tool/formulas.ts fee.json
           git diff --exit-code
           lake build --wfail
+      - name: The example with overlapping calls
+        working-directory: examples/faucet
+        run: |
+          node ../../tool/overlapping.ts faucet.json
+          node ../../tool/overlapping.ts wrong.json
+          git diff --exit-code
+          lake build --wfail
+          node test.ts
 
   percolator:
     runs-on: ubuntu-latest

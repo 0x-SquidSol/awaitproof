@@ -1,0 +1,9 @@
+name = "faucet"
+defaultTargets = ["Faucet"]
+
+[[require]]
+name = "awaitproof"
+path = "../../lean"
+
+[[lean_lib]]
+name = "Faucet"

@@ -1,0 +1,19 @@
+{
+  "root": ".",
+  "files": ["wrong/faucet.ts"],
+  "wholeProgram": ["wrong"],
+  "entry": {"file": "wrong/faucet.ts", "function": "makeFaucet"},
+  "namespace": "Wrong",
+  "out": "Faucet/Wrong.lean",
+  "import": "Faucet.World",
+  "types": {},
+  "options": {"o": []},
+  "effects": {"o.store.given": "given", "o.store.add": "add", "o.bank.send": "send"},
+  "effectArgs": {"o.bank.send": [1]},
+  "guarded": {"store": "wrong/faucet.ts", "bank": "wrong/faucet.ts"},
+  "owner": [],
+  "paid": {},
+  "runsOnce": {},
+  "known": {},
+  "quiet": []
+}
