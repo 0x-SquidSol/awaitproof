@@ -151,6 +151,10 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const fns = new Map<ts.Symbol, ts.FunctionLikeDeclaration>(), relevant = new Set<ts.Symbol>();
   const noteFn = (name: ts.Node | undefined, f: ts.Node | undefined) => { const s = name && symbolOf(name), g = f && strip(f); if (s && g && (ts.isFunctionDeclaration(g) || ts.isArrowFunction(g) || ts.isFunctionExpression(g))) fns.set(s, g); };
   for (const f of config.files) walk(source(f), (n) => { if (ts.isFunctionDeclaration(n) && n !== entryFn) noteFn(n.name, n); if (ts.isVariableDeclaration(n) && n !== entryDecl && isConst(n)) noteFn(n.name, n.initializer); });
+  for (const f of config.files) walk(source(f), (n) => { // JavaScript takes the function then, and TypeScript only says so in an error that nobody may have looked at
+    if (!ts.isFunctionLike(n) || !('body' in n) || !n.body || !ts.isBlock(n.body as ts.Node)) return; const given = (b: ts.BindingName): string[] => (ts.isIdentifier(b) ? [b.text] : b.elements.flatMap((x) => (ts.isOmittedExpression(x) ? [] : given(x.name)))), names = n.parameters.flatMap((p) => given(p.name));
+    for (const s of (n.body as ts.Block).statements) if (ts.isFunctionDeclaration(s) && s.name && names.includes(s.name.text)) stop(`\`${s.name.text}\` is a parameter and a function here`, s);
+  });
   // the calls that matter in a piece of code
   function effectsIn(n: ts.Node): ts.Node[] {
     const r: ts.Node[] = [];

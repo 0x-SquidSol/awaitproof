@@ -96,6 +96,8 @@ const HIDE = 'budget: Budget; bank: Bank }) {\n', REFUSED: Try[] = [
     ['the bank from another file, given to the entry', "import { bank, budget } from './stores.ts';\nexport const gifts = makeGifts({ budget, bank });", /^translated$/],
     ['the bank out of an object, given to the entry', "import * as stores from './stores.ts';\nexport const gifts = makeGifts({ budget: stores.budget, bank: stores.bank });", /^translated$/],
   ] as [string, string, RegExp][]).map(([what, more, want]): Try => [`${what}, in the same file`, [['const LIMIT = 100;', `${more}\nconst LIMIT = 100;`]], want]),
+  ['a function with the name of a parameter', [[SEND, `${SEND}    function amount() {}\n`]], /`amount` is a parameter and a function here/],
+  ['a function with the name of a parameter of the entry', [['  return async (person', '  function bank() {}\n  return async (person']], /`bank` is a parameter and a function here/],
   ['no effects', [], /"effects" has to say/, { effects: {} }],
   ['no entry', [], /"entry" has to say/, { entry: {} }],
   ['neither claim nor import', [], /"claim" or "import"/, { claim: undefined }],
