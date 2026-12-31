@@ -31,7 +31,7 @@ type IR =
   | { k: 'call'; s: string; ty: string; vars: string[]; join: boolean }
   | { k: 'bind'; x: string; p: IR; rest: IR } | { k: 'let'; x: string; t: Term; rest: IR }
   | { k: 'if'; c: Term; a: IR; b: IR } | { k: 'catch'; p: IR; e: string; h: IR } | { k: 'then'; how: 'seq' | 'orElse' | 'bind'; p: IR; rest: IR }
-  | { k: 'fork'; child: IR };
+  | { k: 'fork'; child: IR } | { k: 'loop'; ty: string; p: IR }; // `ty` is what a `return` in the loop gives
 type Bind = { x: string; p: IR } | { x: string; t: Term };
 type Mode = 'tail' | 'flow' | 'unit';
 type Param = { x: string; ty: string; index: number; field?: string; dflt?: string };
@@ -172,7 +172,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (ts.isCallExpression(n)) return !config.quiet.includes(pathOf(n.expression) ?? '') || n.arguments.some(canThrow);
     if (ts.isPropertyAccessExpression(n)) return (!n.questionDotToken && maybeNothing(n.expression)) || getter(checker.getTypeAtLocation(n.expression), n.name.text) || canThrow(n.expression);
     const fine = ts.isIdentifier(n) || ts.isLiteralExpression(n) || ts.isToken(n) || ts.isParenthesizedExpression(n) || ts.isObjectLiteralExpression(n) || ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n) || ts.isSpreadAssignment(n)
-      || ts.isConditionalExpression(n) || (ts.isPrefixUnaryExpression(n) && (n.operator === ts.SyntaxKind.ExclamationToken || only(n.operand, SIMPLE) || (n.operator !== ts.SyntaxKind.PlusToken && only(n.operand, BIG)))) || ts.isExpressionStatement(n) || ts.isIfStatement(n) || ts.isBlock(n) || ts.isVariableStatement(n) || ts.isVariableDeclarationList(n) || ts.isVariableDeclaration(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n)
+      || ts.isConditionalExpression(n) || ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.ExclamationToken || only(n.operand, SIMPLE) || (n.operator !== ts.SyntaxKind.PlusToken && only(n.operand, BIG)))) || ts.isExpressionStatement(n) || ts.isIfStatement(n) || ts.isBlock(n) || ts.isVariableStatement(n) || ts.isVariableDeclarationList(n) || ts.isVariableDeclaration(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n)
       || (ts.isBinaryExpression(n) && !operatorThrows(n.operatorToken.kind, n.left, n.right));
     if (!fine) return true;
     let r = false; ts.forEachChild(n, (c) => { r ||= canThrow(c); }); return r;
@@ -180,13 +180,18 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const own = (n: ts.Node, f: (n: ts.Node) => boolean): boolean => { if (f(n)) return true; let r = false; ts.forEachChild(n, (c) => { if (!ts.isFunctionLike(c)) r ||= own(c, f); }); return r; };
   const waits = (n: ts.Node) => own(n, (x) => ts.isAwaitExpression(x) || (ts.isForOfStatement(x) && !!x.awaitModifier));
   const returns = (n: ts.Node) => own(n, ts.isReturnStatement);
-  const leaves = (s: ts.Statement | undefined): boolean => !!s && (ts.isReturnStatement(s) || ts.isThrowStatement(s) || (ts.isBlock(s) && s.statements.some(leaves)) || (ts.isIfStatement(s) && leaves(s.thenStatement) && leaves(s.elseStatement)));
+  // Whether a `break` or `continue` in it goes on somewhere outside of it. With a label it could always.
+  const jumps = (n: ts.Node, only = ts.isBreakOrContinueStatement, loop = false, choice = false): boolean => {
+    if (ts.isBreakOrContinueStatement(n)) return only(n) && (!!n.label || !(loop || (choice && ts.isBreakStatement(n))));
+    return !ts.isFunctionLike(n) && !!ts.forEachChild(n, (c) => jumps(c, only, loop || ts.isIterationStatement(n, false), choice || ts.isSwitchStatement(n)));
+  };
+  const leaves = (s: ts.Statement | undefined): boolean => !!s && (ts.isReturnStatement(s) || ts.isThrowStatement(s) || ts.isBreakOrContinueStatement(s) || (ts.isBlock(s) && s.statements.some(leaves)) || (ts.isIfStatement(s) && leaves(s.thenStatement) && leaves(s.elseStatement)));
 
   // ---- writing Lean ----
   let fresh = 0; const defs: string[] = [], made = new Map<ts.Symbol, Fn>(), pures = new Map<ts.Symbol, { name: string; params: Param[]; ret: string }>(), consts = new Map<string, Term>(), busy = new Set<ts.Symbol>();
   type Env = { vars: Map<ts.Symbol, Term>; tainted: Set<ts.Symbol>; ret: string; at: ts.Node };
   // the last ones are what `show` writes, with the names of `Core.lean`
-  const RESERVED = new Set([...WORDS, 'all', 'o', 'P', 'Val', 'Err', 'Paid', 'Options', 'request', 'Prog', 'Res', 'Flow', 'bind', 'catch_', 'tick', 'join', 'awaitAny', 'anyOf', 'run', 'forkN', 'seq', 'orElse']);
+  const RESERVED = new Set([...WORDS, 'all', 'o', 'P', 'Val', 'Err', 'Paid', 'Options', 'request', 'Prog', 'Res', 'Flow', 'bind', 'catch_', 'tick', 'join', 'awaitAny', 'anyOf', 'run', 'forkN', 'seq', 'orElse', 'times', 'loop']);
   const ownFiles = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f)), leanName = (n: string) => (RESERVED.has(n) || /[^A-Za-z0-9_.]/.test(n) ? n.replace(/[^A-Za-z0-9_.]/g, '_') + '_' : n), above = new Set(topNames(ownFiles).map(leanName));
   const nameFor = (text: string, env: Env): string => { const t = config.reserved?.includes(text) ? text + '_' : leanName(text), used = new Set([...env.vars.values()].map((v) => v.s)); let r = t; for (let i = 2; used.has(r) || above.has(r); i++) r = `${t}${i}`; return r; };
   const temp = () => `v${small(++fresh)}`, T = (s: string, ty: string, vars: string[] = []): Term => ({ s, ty, vars });
@@ -450,7 +455,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const inner = copy(env); inner.ret = promiseMaker(f) ?? stop('a function passed here has to give back a promise', f); const ir = functionBody(f, inner), vars = [...free(ir)];
     const body = show(tidy(ir), 4); return T(body.includes('\n') ? `(do\n        ${body})` : `(${body})`, inner.ret, vars);
   }
-  const free = (ir: IR): Set<string> => { const r = new Set<string>(), add = (l: string[]) => l.forEach((x) => r.add(x)), go = (i: IR): void => { switch (i.k) { case 'ret': case 'throw': add(i.t.vars); break; case 'call': add(i.vars); break; case 'bind': go(i.p); go(i.rest); break; case 'let': add(i.t.vars); go(i.rest); break; case 'if': add(i.c.vars); go(i.a); go(i.b); break; case 'catch': go(i.p); go(i.h); break; case 'then': go(i.p); go(i.rest); break; case 'fork': go(i.child); } }; go(ir); return r; };
+  const free = (ir: IR): Set<string> => { const r = new Set<string>(), add = (l: string[]) => l.forEach((x) => r.add(x)), go = (i: IR): void => { switch (i.k) { case 'ret': case 'throw': add(i.t.vars); break; case 'call': add(i.vars); break; case 'bind': go(i.p); go(i.rest); break; case 'let': add(i.t.vars); go(i.rest); break; case 'if': add(i.c.vars); go(i.a); go(i.b); break; case 'catch': go(i.p); go(i.h); break; case 'then': go(i.p); go(i.rest); break; case 'loop': go(i.p); break; case 'fork': go(i.child); } }; go(ir); return r; };
 
   // ---- statements ----
   function functionBody(f: ts.FunctionLikeDeclaration, env: Env): IR {
@@ -506,12 +511,14 @@ export function translate(configPath: string, readSource: (file: string) => stri
       }
       return bindAll(binds, after());
     }
-    if (!matters(s) && !(ts.isIfStatement(s) && (returns(s) || own(s, ts.isThrowStatement)) && tainted(s.expression)) && !ts.isReturnStatement(s) && !ts.isThrowStatement(s)) {
-      const throws = canThrow(s), w = waits(s); if (own(s, (x) => ts.isBreakOrContinueStatement(x)) && !ts.isIterationStatement(s, false)) stop('break and continue are outside the subset', s);
+    if (!matters(s) && !(ts.isIfStatement(s) && (returns(s) || own(s, ts.isThrowStatement)) && tainted(s.expression)) && !ts.isReturnStatement(s) && !ts.isThrowStatement(s) && !jumps(s)) {
+      const throws = canThrow(s), w = waits(s);
       if (!returns(s)) return !throws && !w ? after() : { k: 'then', how: 'bind', p: { k: 'other', ty: 'Unit', throws, waits: w, note: '' }, rest: after() };
       if (mode === 'unit') stop('a return here is outside the subset', s);
       return { k: 'then', how: mode === 'flow' ? 'seq' : 'orElse', p: { k: 'other', ty: `(Flow ${env.ret})`, throws, waits: w, note: '' }, rest: after() };
     }
+    // Both end this round. That no other follows a `break` isn't said: any number of rounds can follow, so also none.
+    if (ts.isBreakOrContinueStatement(s)) return s.label ? stop('a label is outside the subset', s) : { k: 'end', s: '.next' };
     if (ts.isReturnStatement(s)) return s.expression ? returned(s.expression, env, mode, s) : give(T(env.ret === 'Val' ? 'Val.undefined' : '()', env.ret), mode);
     if (ts.isThrowStatement(s)) { if (matters(s.expression)) stop('this throw touches guarded state', s); try { const t = exact(s.expression, env); if (t.ty === 'Err') return { k: 'throw', t }; } catch (x) { if (!(x instanceof Inexact)) throw x; } return bindAll(waits(s.expression) ? aside(s.expression) : [], { k: 'other', ty: '!', throws: true, waits: false, note: 'throw' }); }
     if (ts.isExpressionStatement(s)) {
@@ -523,17 +530,43 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const c = test(s.expression, env), A = [s.thenStatement], B = s.elseStatement ? [s.elseStatement] : [];
       if (!rest.length) return bindAll(c.b, { k: 'if', c: c.t, a: block(A, copy(env), mode), b: block(B, copy(env), mode) });
       if (leaves(s.thenStatement)) return bindAll(c.b, { k: 'if', c: c.t, a: block(A, copy(env), mode), b: block([...B, ...rest], copy(env), mode) });
+      if (jumps(s)) return bindAll(c.b, { k: 'if', c: c.t, a: block([...A, ...rest], copy(env), mode), b: block([...B, ...rest], copy(env), mode) }); // what comes after is written twice
       const m: Mode = returns(s) ? 'flow' : 'unit'; if (m === 'flow' && mode === 'unit') stop('a return here is outside the subset', s);
       return bindAll(c.b, { k: 'then', how: m === 'unit' ? 'bind' : mode === 'flow' ? 'seq' : 'orElse', p: { k: 'if', c: c.t, a: block(A, copy(env), m), b: block(B, copy(env), m) }, rest: after() });
     }
     if (ts.isTryStatement(s)) {
-      if (s.finallyBlock) stop('`finally` around guarded state is outside the subset', s);
+      if (s.finallyBlock) stop('`finally` around guarded state is outside the subset', s); if (rest.length && jumps(s)) stop('`break` or `continue` in a `try` that something follows is outside the subset', s);
       const m: Mode = !rest.length ? mode : returns(s) ? 'flow' : 'unit', body = block([...s.tryBlock.statements], copy(env), m), inner = copy(env), v = s.catchClause!.variableDeclaration, x = v && ts.isIdentifier(v.name) ? nameFor(v.name.text, inner) : '_';
       if (v && ts.isIdentifier(v.name)) { inner.vars.set(symbolOf(v.name)!, T(x, 'Err', [x])); if (matters(s.tryBlock)) inner.tainted.add(symbolOf(v.name)!); }
       const p: IR = { k: 'catch', p: body, e: x, h: bindAll(v && !ts.isIdentifier(v.name) ? [FAILS] : [], block([...s.catchClause!.block.statements], inner, m)) };
       return !rest.length ? p : { k: 'then', how: m === 'unit' ? 'bind' : mode === 'flow' ? 'seq' : 'orElse', p, rest: after() };
     }
+    if (ts.isForStatement(s) || ts.isWhileStatement(s) || ts.isDoStatement(s) || (ts.isForOfStatement(s) && !s.awaitModifier)) {
+      if (returns(s) && mode === 'unit') stop('a return here is outside the subset', s);
+      const [first, p] = round(s, env), test = ts.isForStatement(s) ? s.condition : s.expression, endless = !test || test.kind === ts.SyntaxKind.TrueKeyword;
+      // An endless loop never gets to its end, and a function may stop with one without giving anything back.
+      const never = !rest.length && mode === 'tail' && !['Unit', 'Val'].includes(env.ret) && endless && !jumps(s.statement, ts.isBreakStatement as typeof ts.isBreakOrContinueStatement);
+      return bindAll(first, { k: 'then', how: !returns(s) ? 'bind' : mode === 'flow' ? 'seq' : 'orElse', p: { k: 'loop', ty: returns(s) ? env.ret : 'Unit', p }, rest: never ? { k: 'other', ty: env.ret, throws: false, waits: false, note: '' } : after() });
+    }
     return stop(`${ts.SyntaxKind[s.kind]} around guarded state is outside the subset`, s);
+  }
+  // One round of a loop, and what comes before the first. How often it runs isn't followed: `Prog.loop` says any number of times. So a round
+  // can start with what the loop does between two rounds, such as `i++`: the first one then does a bit too much that doesn't matter.
+  function round(s: ts.ForStatement | ts.WhileStatement | ts.DoStatement | ts.ForOfStatement, outer: Env): [Bind[], IR] {
+    const apart = (n: ts.Node | undefined): Bind[] => (!n ? [] : matters(n) ? stop('this part of a loop touches guarded state, which is outside the subset', n) : aside(n)), env = copy(outer), body = () => block([s.statement], env, 'flow'), end: IR = { k: 'end', s: '.next' };
+    if (ts.isForStatement(s) || ts.isWhileStatement(s)) {
+      const cond = ts.isForStatement(s) ? s.condition : s.expression, c = cond?.kind === ts.SyntaxKind.TrueKeyword ? undefined : cond, between = ts.isForStatement(s) ? apart(s.incrementor) : [], t = c && test(c, env);
+      return [ts.isForStatement(s) ? apart(s.initializer) : [], bindAll(between, t ? bindAll(t.b, { k: 'if', c: t.t, a: body(), b: end }) : body())];
+    }
+    if (ts.isDoStatement(s)) { const x = temp(); return [[], bindAll([...apart(s.expression), { x, p: { k: 'other', ty: 'Bool', throws: false, waits: false, note: '' } }], { k: 'if', c: T(`(${x} = true)`, 'Prop', [x]), a: body(), b: end })]; }
+    const list = checker.getTypeAtLocation(s.expression), plain = !maybeNothing(s.expression) && (checker.isArrayType(list) || checker.isTupleType(list) || only(s.expression, ts.TypeFlags.StringLike)), each: Bind[] = plain ? [] : [FAILS], start = [...apart(s.expression), ...each];
+    if (!ts.isVariableDeclarationList(s.initializer)) { if (!ts.isIdentifier(s.initializer)) stop('this loop is outside the subset', s.initializer); return [start, bindAll(each, body())]; }
+    const names = (p: ts.BindingName): void => {
+      if (!ts.isIdentifier(p)) { each.push(FAILS); for (const x of p.elements) if (!ts.isOmittedExpression(x)) { if (matters(x) || waits(x)) stop('this loop is outside the subset', x); names(x.name); } return; }
+      const x = nameFor(p.text, env), ty = typeAt(p), v = symbolOf(p)!; if (!constant(v)) return;
+      env.vars.set(v, T(x, ty, [x])); each.push({ x, p: { k: 'other', ty, throws: false, waits: false, note: '' } }); if (followed(s.expression, outer)) env.tainted.add(v);
+    };
+    names(s.initializer.declarations[0].name); return [start, bindAll(each, body())];
   }
 
   // drop what isn't used, and put neighbours that aren't looked into together
@@ -549,6 +582,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       case 'if': return { ...i, a: tidy(i.a), b: tidy(i.b) };
       case 'catch': return { ...i, p: tidy(i.p), h: tidy(i.h) };
       case 'fork': return { ...i, child: tidy(i.child) };
+      case 'loop': return { ...i, p: tidy(i.p) };
       default: return i;
     }
   }
@@ -563,6 +597,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       case 'then': return i.how === 'bind' ? `let _ ← ${one(i.p)}${nl}${show(i.rest, d)}` : `Prog.${i.how} (${one(i.p)}) (do${nl}${show(i.rest, d)})`;
       case 'if': { const a = one(i.a), b = one(i.b); return `if ${i.c.s} then ${a}${nl}else ${b}`; }
       case 'catch': return `Prog.catch_ (${one(i.p)}) fun ${i.e} => ${one(i.h)}`;
+      case 'loop': return `Prog.loop (α := ${i.ty}) (${one(i.p)})`;
       case 'fork': return `(Prog.anyOf Nat).bind (Prog.forkN ((${one(i.child, d + 2)}).bind fun _ => .ret ()))`;
     }
   }

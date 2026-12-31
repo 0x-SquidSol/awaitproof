@@ -82,6 +82,14 @@ def orElse (p : Prog S ε (Flow α)) (q : Prog S ε α) : Prog S ε α :=
   p.bind fun | .done a => ret a | .next => q
 /-- any value at all, from code that can't throw -/
 def anyOf (β : Type) : Prog S ε β := any β (fun _ => True) ret
+
+/-- a loop whose body runs `n` times, one after the other, and stops earlier if it returned a value -/
+def times (p : Prog S ε (Flow α)) : Nat → Prog S ε (Flow α)
+  | 0 => ret .next
+  | n + 1 => p.seq (times p n)
+/-- a loop around `p`. How often it runs isn't followed: any number of times, also never. An endless loop is in that too, as everything it does,
+    it has done after some number of rounds. -/
+def loop (p : Prog S ε (Flow α)) : Prog S ε (Flow α) := (anyOf Nat).bind p.times
 end Prog
 
 instance : Monad (Prog S ε) where
@@ -182,6 +190,22 @@ theorem wp_catch {p : Prog S ε α} {f : ε → Prog S ε α} {Q : Res ε α →
     intro s r h b s' hb
     obtain ⟨h', hn, hg, hk⟩ := h b s' hb
     exact ⟨h', hn, hg, fun s₂ r₂ g => ih b (hk s₂ r₂ g)⟩
+
+/-- **A loop.** What holds before each round (`I`) holds after any number of them. A round that returns or throws has to give `Q`. -/
+theorem wp_loop {p : Prog S ε (Flow α)} {Q : Res ε (Flow α) → S → Hold K → Prop} (I : S → Hold K → Prop)
+    (round : ∀ s r, I s r → wp G p (fun x s r => match x with | .ok .next => I s r | x => Q x s r) s r) (after : ∀ s r, I s r → Q (.ok .next) s r) :
+    ∀ {s r}, I s r → wp G p.loop Q s r := by
+  intro s r i n _
+  show wp G (p.times n) Q s r
+  induction n generalizing s r with
+  | zero => exact after s r i
+  | succ n ih =>
+    refine wp_bind G (wp_mono G ?_ (round s r i))
+    intro x s r h
+    match x with
+    | .ok .next => exact ih h
+    | .ok (.done a) => exact h
+    | .err e => exact h
 
 /-! ### The rule is right -/
 
