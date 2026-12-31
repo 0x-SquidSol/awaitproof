@@ -11,10 +11,11 @@ This isn't affiliated with Percolator or its author. Both sides come from the re
 
 ## What was found
 
-**1. A takeover of the wrong size.** When no portfolio of the keeper can pay for a whole position, `takerFor` asks for as much as the best one can carry. But
+**1. A takeover of the wrong size.** `takerFor` asks for as much as the free money of the keeper's best portfolio carries. But
 the program refuses a piece that is too small, and one that leaves too little (the last line of `Call.Allowed` in `Core/Audit/Takeover.lean`), and
 `affordable` doesn't look at that. An example: a position of 10 coins at 100 dollars, and a taker with 98 dollars where all of it needs 100. The keeper
-asks for 9.8 coins and is refused. 9.5 would work.
+asks for 9.8 coins and is refused. 9.5 would work, and so would all 10: the taker also gets a fee of 10 dollars, which `affordable` doesn't
+count. (All 10 was calculated with the program's own `takeOver`. It isn't part of the proof below.)
 
 **2. A takeover that the taker can't pay for.** On a side that was cut (its units are worth fewer contracts than
 before), a margin has a small cushion on top, and `affordable` leaves it out. Mostly the fee
