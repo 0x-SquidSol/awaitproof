@@ -1,6 +1,6 @@
 {
   "name": "awaitproof",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Proves things about the TypeScript you already have. Lean checks the proof.",
   "license": "Apache-2.0",
   "repository": {

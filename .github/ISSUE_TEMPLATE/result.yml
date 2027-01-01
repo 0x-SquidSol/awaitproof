@@ -50,6 +50,6 @@ body:
     attributes:
       label: Versions
       description: "`npm ls awaitproof`, `node --version`, and your system."
-      placeholder: awaitproof 0.0.2, Node 24.19, Windows 11
+      placeholder: awaitproof 0.0.3, Node 24.19, Windows 11
     validations:
       required: true
