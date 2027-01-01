@@ -69,6 +69,7 @@ function settings(configPath: string, given?: Given): Config {
   if (e.function && e.route) return bad('"entry" has a function and a route, and it can only be one of them'); if (e.route && !c.claim) return bad('"route" is only for a ready-made claim');
   if (!c.effects || !Object.keys(c.effects).length) return bad('"effects" has to say which calls matter, such as {"o.store.add": "add"}');
   if (c.claim !== undefined && !Object.hasOwn(CLAIMS, c.claim)) return bad(`there is no claim "${c.claim}", only ${Object.keys(CLAIMS).join(', ')}`);
+  for (const h of c.harmless ?? []) if (h in c.effects) return bad(`"${h}" is in "effects" and in "harmless", and it can only be one of them`);
   if (c.claim === undefined && !c.import) return bad('"claim" or "import" has to be there');
   const known = c.claim ? CLAIMS[c.claim].calls : undefined;
   if (known) for (const [p, name] of Object.entries(c.effects)) if (!Object.hasOwn(known, name)) return bad(`"${p}" can't be "${name}": the claim "${c.claim}" knows ${Object.keys(known).join(', ')}`);
@@ -896,7 +897,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const d = s?.declarations?.[0]; if (!d) return stop(`there is no \`${l}\` in ${config.entry.file}, which the settings name as the limit`);
     if (!constant(s) || !ts.isVariableDeclaration(d) || !ts.isSourceFile(d.parent.parent.parent) || !d.initializer) return stop(plain ? 'the limit has to have one value: a `const` at the top of a file' : 'the limit has to have one value, and not NaN: a `const` at the top of a file, a parameter that nothing changes, or a `const` at the start of the function that takes it from a parameter', d);
     try { const t = moduleConst(s.name, d.initializer); return t.ty === 'Rat' ? `${config.namespace}.${t.s}` : stop('the limit has to be a number', d); }
-    catch (e) { if (!(e instanceof Inexact)) throw e; return stop(`the tool can't work out what \`${l}\` is. ${plain ? 'Write it as a number, such as `const LIMIT = 100`' : `If it isn't known before the program runs, give it to ${config.entry.function} as a parameter`}`, d); }
+    catch (e) { if (!(e instanceof Inexact)) throw e; return stop(`the tool can't work out what \`${l}\` is. ${plain ? `Write it as a number, such as \`const LIMIT = 100\`. If it isn't known before the program runs, such as one from \`process.env\`, use a function that is given the limit, and gives back the one that handles a request: \`function make({ limit }: { limit: number }) { return async (…) => … }\`` : `If it isn't known before the program runs, give it to ${config.entry.function} as a parameter`}`, d); }
   }
   const about = `(${config.namespace}.request o)`, theorem = config.claim === 'once' ? `Once.NeverTwice ${about}` : config.claim === 'balance' ? `Balance.NeverBelowZero ${about}` : config.claim === 'limit' && config.limit !== undefined ? `Limit.NeverMoreThan ${limit(config.limit)} ${about}` : undefined;
   handler.parameters.forEach((p) => ask(p.name));
@@ -929,7 +930,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // Where something shared is used: in what was read, by the name that the settings have. Anywhere else, only to call what the settings say is harmless.
   const isType = (n: ts.Node): boolean => ts.isPartOfTypeNode(n) || ts.isTypeQueryNode(n.parent) || ts.isTypeElement(n.parent), up = (n: ts.Node): ts.Node => (ts.isParenthesizedExpression(n.parent) || ts.isNonNullExpression(n.parent) || ts.isAsExpression(n.parent) || ts.isSatisfiesExpression(n.parent) ? up(n.parent) : n);
   const onlyNames = (n: ts.Node): boolean => ts.isImportSpecifier(n.parent) || ts.isImportClause(n.parent) || ts.isNamespaceImport(n.parent) || ts.isNamespaceExport(n.parent) || ts.isExportSpecifier(n.parent) || ts.isExportAssignment(n.parent) || ((ts.isVariableDeclaration(n.parent) || ts.isFunctionDeclaration(n.parent) || ts.isClassDeclaration(n.parent) || (ts.isBindingElement(n.parent) && n.parent.propertyName !== n)) && n.parent.name === n);
-  const holdsShared = (s: ts.Symbol) => isFile(s) && checker.getExportsOfModule(s).some((x) => shared.has(target(x)));
+  const holdsShared = (s: ts.Symbol, seen = new Set<ts.Symbol>()): boolean => isFile(s) && !seen.has(s) && !!seen.add(s) && checker.getExportsOfModule(s).some((x) => shared.has(target(x)) || holdsShared(target(x), seen)); // also in a file that it passes on
   const elsewhere = new Map<string, ts.Node>(), followShared = (n: ts.Node): void => {
     if (ts.isStringLiteralLike(n) && ts.isCallExpression(n.parent) && n.parent.arguments[0] === n) { const s = checker.getSymbolAtLocation(n); if (s && holdsShared(target(s))) stop(`this file has something that ${config.entry.function} uses, and is loaded while the program runs`, n.parent); }
     if (!ts.isIdentifier(n) || isType(n) || onlyNames(n) || madeIn.some((m) => inside(n, m))) return; const s = symbolOf(n); if (!s) return;
