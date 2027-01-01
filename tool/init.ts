@@ -113,7 +113,7 @@ export async function init(project: string, only: string | undefined, say: (text
     return [...[...f.statements.flatMap(functions), ...f.statements.flatMap(given)].map((x): Found => ({ file, ...x, plain: !isMaker(x.fn) })).filter((x) => !x.plain || (isOpen(x.fn) && !addsRoutes(x.fn) && !!callsOf(x).length)),
       ...routes.get(f)!.flatMap((r): Found[] => { const fn = r.fn ?? nextTo(r.handler); return fn ? [{ file, name: r.name, fn, plain: true, route: true, around: aroundOf(r.handler) }] : []; }).filter((x) => !!callsOf(x).length)];
   });
-  if (!found.length) throw new NotReady(`There is no function here that awaitproof can look at${only ? `, in ${only}` : ''}.\n\n${SHAPE}\n\nOften it is enough to move the part that matters into a function like that.`);
+  if (!found.length) throw new NotReady(`There is no function here that awaitproof can look at${only ? `, in ${only}` : ''}.\n\n${SHAPE}\n\nOften it is enough to move the part that matters into a function like that.${files.some((f) => f.statements.some(ts.isClassDeclaration)) ? ' The methods of a class can\'t be read yet.' : ''}`);
 
   const { ask, pick, close } = terminal(say);
   try {

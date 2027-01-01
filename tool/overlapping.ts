@@ -112,9 +112,13 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const entryFile = source(config.entry.file), returnOf = (b: ts.ConciseBody) => (ts.isBlock(b) ? b.statements.find(ts.isReturnStatement)?.expression : b);
   // The entry: `function make(…) { … }`, or an arrow function in a `const`, as in `const make = (…) => …`. In `const refund = onRequest(async (…) => …)`
   // it is the function that is given there, like the one of a route below. But of `wrap((…) => async (…) => …)`, nobody knows what is given to it.
+  const notThere = (): never => {
+    const [name, method] = (config.entry.function ?? '').split('.'), c = entryFile.statements.find((s): s is ts.ClassDeclaration => ts.isClassDeclaration(s) && s.name?.text === name);
+    return c ? stop(`${name} is a class, and the tool can't read methods yet. Move what ${method ? `\`${method}\`` : 'the method'} does into a function at the top of the file, with a store that is imported, and let the method call that`, c) : stop(`there is no function ${config.entry.function} at the top of ${config.entry.file}`);
+  };
   const named = (): { fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression; decl: ts.FunctionDeclaration | ts.VariableDeclaration } => {
     const d = entryFile.statements.flatMap((s): (ts.FunctionDeclaration | ts.VariableDeclaration)[] => (ts.isFunctionDeclaration(s) ? [s] : ts.isVariableStatement(s) ? [...s.declarationList.declarations] : []))
-      .find((d) => d.name && ts.isIdentifier(d.name) && d.name.text === config.entry.function && !(ts.isFunctionDeclaration(d) && !d.body)) ?? stop(`no function ${config.entry.function}`);
+      .find((d) => d.name && ts.isIdentifier(d.name) && d.name.text === config.entry.function && !(ts.isFunctionDeclaration(d) && !d.body)) ?? notThere();
     if (ts.isFunctionDeclaration(d)) return { fn: d, decl: d }; const i = d.initializer && strip(d.initializer); let f = i && ts.isArrowFunction(i) ? i : undefined as ts.ArrowFunction | ts.FunctionExpression | undefined;
     if (ready && i && ts.isCallExpression(i)) { const g = functionIn(i), r = g && returnOf(g.body); if (!r || !ts.isArrowFunction(strip(r))) f = g; }
     if (!f) return stop(`${config.entry.function} has to be a function: \`function ${config.entry.function}(…) { … }\` or \`const ${config.entry.function} = (…) => …\``, d);
@@ -1358,7 +1362,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const s = symbolOf(n); if (s && relevant.has(s) && fns.has(s)) { count++; if (!seen.has(n)) stop(`\`${n.text}\` is used here and was not translated`, n); }
       if (n.text in config.guarded && !isType(n) && !(shared.size && (onlyNames(n) || (s && (shared.has(s) || siblings.has(s) || isFile(s))))) && !(ts.isPropertyAccessExpression(n.parent) && covered(n) && pathOf(n.parent) !== undefined && Object.keys(config.effects).some((x) => x === pathOf(n.parent) || x.startsWith(pathOf(n.parent) + '.'))) && (config.byType ? (plain || !covered(n)) && !namesOnly(n) : abs(config.guarded[n.text]) !== file) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !handedOver(n) && couldBe(n)) stop(config.byType ? `\`${n.text}\` could be the one that ${config.entry.function} uses, and what is done with it here isn't in the claim` : `\`${n.text}\` is used in a place that isn't covered`, n);
     }
-    if (ts.isIdentifier(n) && (n.text === 'eval' || n.text === 'Function') && !ts.isTypeReferenceNode(n.parent) && (symbolOf(n)?.declarations ?? []).every((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()))) stop('this can run code that is only a text here', n);
+    if (ts.isIdentifier(n) && (n.text === 'eval' || n.text === 'Function') && !ts.isTypeReferenceNode(n.parent) && (symbolOf(n)?.declarations ?? []).every((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()))) stop(`this can run code that is only a text here. If it never runs together with the program, such as a test, name its file or folder in the settings: "ignoreFiles": ${JSON.stringify([...(config.ignoreFiles ?? []), path.relative(root, n.getSourceFile().fileName).replace(/\\/g, '/')])}`, n);
     if (ts.isStringLiteral(n) && n.text in config.guarded && ts.isElementAccessExpression(n.parent)) stop('guarded state is reached by a computed name', n);
     if (ts.isElementAccessExpression(n) && !ts.isNumericLiteral(n.argumentExpression) && holders.test(checker.typeToString(checker.getTypeAtLocation(n.expression)))) stop('a computed name on something that holds guarded state', n);
     if (ts.isPropertyAccessExpression(n) || (ts.isIdentifier(n) && !isDeclName(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n))) {

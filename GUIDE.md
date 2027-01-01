@@ -282,6 +282,10 @@ names a function, as in `app.post('/refund', refund)`, they have that function.
 
 The tool doesn't know something in your code, or in the settings, and says where. It never guesses. Often it helps to move the part that matters into a smaller function.
 
+In a large project, the place can be in a file that has nothing to do with yours, such as a test that uses `Function`. If that file never runs together with the program, name it or its folder: `"ignoreFiles": ["src/__tests__"]`.
+
+The methods of a class can't be read yet. That comes next. Until then, put what it does into a function at the top of the file, with a store that is imported, and let the method call that.
+
 ### If it says that the claim isn't proved
 
 First look for a real mistake. These are the usual ones:
