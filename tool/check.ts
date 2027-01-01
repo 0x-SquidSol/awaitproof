@@ -12,7 +12,7 @@ export type Proof = Required<Pick<Given, 'entry' | 'effects'>> & Partial<Pick<Co
 const KNOWN = ['claim', 'limit', 'entry', 'effects', 'effectArgs', 'harmless', 'ignoreFiles', 'files', 'wholeProgram'];
 /** `proved`: Lean checked the proof. `open`: there is none, and `after` are the calls after which it was lost, or none if that was at the start. `refused`: the tool can't read the
  *  code or the settings. `failed`: something else went wrong, so nothing is known. */
-export type Result = { name: string; proof: Proof } & ({ is: 'proved' } | { is: 'open'; after: { call: string; at: string }[] } | { is: 'refused'; why: string } | { is: 'failed'; why: string });
+export type Result = { name: string; proof: Proof } & ({ is: 'proved'; inMemory: string[] } | { is: 'open'; after: { call: string; at: string }[] } | { is: 'refused'; why: string } | { is: 'failed'; why: string });
 /** Something that the person has to do before anything can be checked. */
 export class NotReady extends Error {}
 
@@ -80,14 +80,14 @@ export async function prepare(say: (text: string) => void): Promise<{ lake: stri
 /** Checks one proof. `keep`: a folder that gets the Lean file, for whoever wants to read it. */
 async function one(project: string, name: string, proof: Proof, tools: () => Promise<{ lake: string; lean: string }>, dir: string, keep?: string): Promise<Result> {
   const no = wrong(proof); if (no) return { name, proof, is: 'refused', why: `${FILE}, "${name}": ${no}` };
-  let text: string, places: { call: string; at: string }[]; try { const t = translate(path.join(project, FILE), undefined, proof); places = t.places; text = `${t.lean}\n${t.theorem}\n\n#print axioms holds\n`; } catch (e) { if (!(e instanceof Refused)) throw e; return { name, proof, is: 'refused', why: e.message.replace(`${FILE}: `, `${FILE}, "${name}": `) }; }
+  let text: string, places: { call: string; at: string }[], inMemory: string[]; try { const t = translate(path.join(project, FILE), undefined, proof); places = t.places; inMemory = t.inMemory; text = `${t.lean}\n${t.theorem}\n\n#print axioms holds\n`; } catch (e) { if (!(e instanceof Refused)) throw e; return { name, proof, is: 'refused', why: e.message.replace(`${FILE}: `, `${FILE}, "${name}": `) }; }
   const file = path.join(dir, `${createHash('sha256').update(name).digest('hex').slice(0, 16)}.lean`); fs.writeFileSync(file, text);
   if (keep) { fs.mkdirSync(keep, { recursive: true }); fs.writeFileSync(path.join(keep, `${name.replace(/[^\w-]+/g, '-')}.lean`), text); }
   const { lake, lean } = await tools(), r = await run(lake, ['env', 'lean', file], lean), out = r?.out ?? '';
   const lost = /This claim isn't proved\. (?:After `(\w+)`|At the start), it may not hold/.exec(out); if (lost && r?.code === 1) return { name, proof, is: 'open', after: places.filter((x) => proof.effects[x.call] === lost[1]) };
   // Only if Lean says that there is a proof, and that nothing was taken for granted in it but the three axioms that all of Lean has.
   const used = /^'holds' depends on axioms: \[([^\]]*)\]/m.exec(out)?.[1]?.split(',').map((a) => a.trim());
-  if (r?.code === 0 && used?.every((a) => ['propext', 'Classical.choice', 'Quot.sound'].includes(a))) return { name, proof, is: 'proved' };
+  if (r?.code === 0 && used?.every((a) => ['propext', 'Classical.choice', 'Quot.sound'].includes(a))) return { name, proof, is: 'proved', inMemory };
   return { name, proof, is: 'failed', why: out.replaceAll(file, `${name}.lean`).trim() || `Lean stopped with ${r?.code}` };
 }
 

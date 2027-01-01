@@ -30,6 +30,7 @@ function tell(r: Result): void {
   if (r.is === 'proved') {
     const w = Math.max(...Object.keys(p.effects).map((c) => c.length)); say('\n    This is only true if your calls do what the settings say. Each of them does everything or nothing:');
     for (const [c, role] of Object.entries(p.effects)) say(`      ${c.padEnd(w)}  ${ROLES[p.claim!][role].does}`);
+    const m = r.inMemory.map((x) => `\`${x}\``).join(' and '); say(m ? `    ${m} ${r.inMemory.length > 1 ? 'are' : 'is'} only kept in memory, so this is about ONE running server. A second one, or the same one after a restart, doesn't know what\n    was done before, and can do it again. A database that all of them share would know.` : '    If more than one server runs, all of them have to use the same store.');
     return;
   }
   say(`\n    ${r.after.length ? `The proof is lost after ${[...new Set(r.after.map((a) => `\`${a.call}\` (${a.at})`))].join(' or ')}.` : 'The proof is lost at the start.'} Look for a real mistake first:`);

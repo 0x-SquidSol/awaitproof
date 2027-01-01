@@ -85,7 +85,7 @@ function settings(configPath: string, given?: Given): Config {
 }
 
 /** `given`: the settings, if they don't stand in a file of their own. `theorem`: for a ready-made claim, what has to be proved. `places`: where each call that matters stands. */
-export function translate(configPath: string, readSource: (file: string) => string | undefined = () => undefined, given?: Given): { lean: string; report: string[]; theorem?: string; places: { call: string; at: string }[] } {
+export function translate(configPath: string, readSource: (file: string) => string | undefined = () => undefined, given?: Given): { lean: string; report: string[]; theorem?: string; places: { call: string; at: string }[]; inMemory: string[] } {
   const config = settings(configPath, given), ready = config.claim ? CLAIMS[config.claim] : undefined, root = path.resolve(path.dirname(configPath), config.root), abs = (f: string) => path.resolve(root, f).replace(/\\/g, '/');
   const tsconfig = ts.parseJsonConfigFileContent(ts.readConfigFile(abs('tsconfig.json'), ts.sys.readFile).config, ts.sys, root);
   const ignored = (config.ignoreFiles ?? []).map((f) => abs(f).replace(/\/$/, '')), isIgnored = (f: string) => ignored.some((i) => f === i || f.startsWith(`${i}/`));
@@ -1390,7 +1390,12 @@ export function translate(configPath: string, readSource: (file: string) => stri
   report.push(`${count} places touch guarded state, and all are translated`, ...(unsaid.size ? [`not in "effects" or "harmless", so taken as changing nothing: ${[...unsaid].join(', ')}`] : []), `functions: ${[...[...made.values()].map((f) => f.name), 'the request handler'].join(', ')}`, `worked out exactly: ${[...pures.values()].map((f) => f.name).concat([...consts.keys()]).join(', ')}`);
   const lean = `/-\nMade by awaitproof from ${config.files.join(' and ')}. Don't change it by hand.\n\`Prog.run\`, \`Prog.awaitAny\` and \`Prog.anyOf\` stand for code that doesn't touch guarded state: they can give back anything.\n-/\nimport ${config.import}\nset_option autoImplicit false\nset_option linter.unusedVariables false\nnamespace ${config.namespace}\nopen Awaitproof${ready ? ` Awaitproof.Claims Awaitproof.Claims.${ready.lean}\n\n/-- What is set once, and stays the same. -/\nstructure Options where${optionFields()}` : ''}\n\n${defs.join('\n\n')}\n\nend ${config.namespace}\n`;
   const places = [...seen].flatMap((n) => { const call = ts.isCallExpression(n) ? pathOf(n.expression) : undefined; return call !== undefined && call in config.effects ? [{ call, at: where(n) }] : []; });
-  return { lean, report, places, theorem: theorem && `open Awaitproof.Claims in\ntheorem holds (o : ${config.namespace}.Options) : ${theorem} := by prove_claim` };
+  // `seen` in `seen.has(order)` is a `Set`, a `Map` or a list: only this one process has it
+  const inMemory = !ready ? [] : [...new Set(Object.entries(config.effects).filter(([, role]) => !/^(send|sendFor|pay)$/.test(role)).map(([p]) => p.split('.').slice(0, -1)).filter((parts) => {
+    const s = parts.length ? checker.resolveName(parts[0], scope, ts.SymbolFlags.Value, false) : undefined; let t = s && checker.getTypeOfSymbolAtLocation(target(s), scope); for (const n of parts.slice(1)) { const m = t && checker.getPropertyOfType(t, n); t = m && checker.getTypeOfSymbolAtLocation(m, scope); }
+    return !!t && /^(Weak)?(Set|Map)$|^Array$/.test(t.symbol?.name ?? '') && !!t.symbol.declarations?.some((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()));
+  }).map((parts) => parts.join('.')))];
+  return { lean, report, places, inMemory, theorem: theorem && `open Awaitproof.Claims in\ntheorem holds (o : ${config.namespace}.Options) : ${theorem} := by prove_claim` };
 }
 
 if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {

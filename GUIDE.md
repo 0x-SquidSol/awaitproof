@@ -129,6 +129,8 @@ Now it says:
 PROVED  refunds
 ```
 
+Below that stands what this depends on. For example, all servers that run have to use the same store.
+
 This is a proof, not a test: for any number of requests, in any order, also if the bank fails or a request stops in the middle. From now on, `npx awaitproof check` checks it
 without asking. Put that into your CI, and a change that breaks the claim turns it red.
 
@@ -305,7 +307,7 @@ first, `const id = request.id`, and use that.
 - Anything about code outside this folder, such as another package, or in files that are neither TypeScript nor JavaScript, such as `.vue` and `.svelte`.
 - Anything about two copies of your function that share a store and have different limits. If it makes its store itself, it has to be called once: see above. Nor anything about a limit that is `NaN`.
 - Anything about rounding. `number` is exact in Lean, so count in whole cents.
-- That the store keeps what it was told. One that is only in memory forgets everything when the server starts again.
+- That the store keeps what it was told. One that is only in memory, such as a `Set` or a `Map`, forgets everything when the server starts again, and a second running server has one of its own. Then both can pay. The answer says so if the tool sees that it is one.
 - That something good happens. It only says that the bad thing never does.
 
 More about what you have to trust stands in the [README](README.md#what-you-still-have-to-trust). The Lean files can also be part of a Lean project of your own, as in [`examples/shop`](examples/shop). For a claim of your own, look at [`examples/faucet`](examples/faucet), where everything is written by hand.
