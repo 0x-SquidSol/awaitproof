@@ -217,6 +217,12 @@ export async function refund(order: string): Promise<string> {
 Every file can import `refunds` and `bank` too. So the tool looks at the whole project, and stops at each other place that uses them, also under another name. If a call there only reads,
 it tells you what to add to the settings, such as `"harmless": ["refunds.find"]`. Say that only if it is true: nothing checks it.
 
+It follows them through your own functions and classes too, such as `getBank()`. Where it can't see what comes out, as with a map, it stops at everything that could be the same one.
+Two kinds of files need a word from you:
+
+- **Files that `tsconfig.json` leaves out**, such as a script or JavaScript. If one of them uses the store, the tool stops and tells you which. Add it to `tsconfig.json`.
+- **Tests**, which never run together with the real program. Name them, or their folder: `"ignoreFiles": ["test"]`. Nothing checks that either.
+
 And this is the refund as a route. It works the same with Express, Hono, Fastify and others like them, because the tool doesn't have to know what the server does: a request can be
 anything, and come at any time.
 
@@ -261,6 +267,9 @@ first, `const id = request.id`, and use that.
 - Anything about other programs, or other functions, that change the same store. The tool stops if it sees one of them in the same project. It follows a store that your function
   imports also under another name, but for a store that your function is given, it only knows the name. And it doesn't know whether two different
   objects stand for the same database.
+- Anything about what a store does inside. With `export const bank = { refund: (order: string) => stripe.refunds.create(order) }`, the tool knows that `bank.refund` pays, because your settings say so.
+  It doesn't look for other files that call `stripe.refunds.create` themselves. So let everything that pays go through `bank`.
+- Anything about code outside this folder, such as another package, or in files that are neither TypeScript nor JavaScript, such as `.vue` and `.svelte`.
 - Anything about two copies of your function that share a store and have different limits, or about a limit that is `NaN`.
 - Anything about rounding. `number` is exact in Lean, so count in whole cents.
 - That the store keeps what it was told. One that is only in memory forgets everything when the server starts again.
