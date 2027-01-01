@@ -263,8 +263,13 @@ All that this function does with `refunds` and `bank` counts. If another route i
 **Something that is made in such a function belongs to one call of it.** With `const seen = new Set<string>()` in `routes(app, bank)` or `makeRefunds(bank)`, a second call has another `seen`, and would pay the same order again. So
 the tool only accepts that if the function is called once, when the program starts. Otherwise make it at the top of the file. If nothing in your project calls the function, the proof is about one call of it.
 
-What comes with a request can be anything, so look at it first, as with `typeof` here. `req.body.order as string` is no check: it only says so, and somebody can send a list. The tool stops there, and also at
-`const order: string = req.body.order`. What a package says about its own types is believed.
+It is the same if the function is given the store, and can be given another one each time: `routes(v1, bank, new Set())` and then `routes(v2, bank, new Set())`, or `seen = new Set()` as the value that it has if nobody gives one.
+Then `/v1/refund` doesn't know what `/v2/refund` paid. So make the store once, at the top of a file, and give that one to each call.
+
+What comes with a request can be anything, so look at it first, as with `typeof` here. `req.body.order as string` is no check: it only says so, and somebody can send a list. The tool stops there, and also at `const order: string = req.body.order`.
+
+A type for the whole request is no check either: `await c.req.json<{ order: string }>()` in Hono, `app.post<{ Body: { order: string } }>(…)` in Fastify and `req: Request<{}, {}, { order: string }>` in Express.
+You can keep such a type if you look as well. A part of the path, such as `:order` in `/refund/:order`, is always a text. And Fastify looks itself if its `schema` says `order: { type: 'string' }`. What a package says about its own types is believed.
 
 For a route, the settings have `"route": "POST /refund"` in the place of `"function"`. If the route
 names a function, as in `app.post('/refund', refund)`, they have that function.
