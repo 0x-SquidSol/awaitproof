@@ -99,6 +99,26 @@ export const refunds: Refunds = connect(), bank: Bank = connect();
     want('a limit that is imported', await run('plain-limit', { 'src/gifts.ts': gift('TOP') }, ['init'], [1, 2, 2, 1, 2, 2, 1]), 0, 'The limit is `TOP`.', 'PROVED  gift');
     want('a limit that comes with the request', await run('plain-limit', { 'src/gifts.ts': gift('limit', ', limit: number') }, ['init'], [1, 2, 2, 1, 2, 1, 1]), 2, '1. LIMIT, which is 100\n  2. TOP, from \'./services.js\'\n  3. A number', 'REFUSED  gift', 'could be NaN');
   },
+  async () => { // the routes of a web server
+    const APP = `export interface Refunds { claim(order: string): Promise<boolean>; find(order: string): Promise<string> }
+export interface Bank { refund(order: string): Promise<void> }
+declare function connect<T>(): T;
+export const refunds: Refunds = connect(), bank: Bank = connect();
+export interface Req { body: any; params: Record<string, string> }
+export interface Res { status(n: number): Res; send(text: string): void }
+export type Handler = (req: Req, res: Res) => unknown;
+export declare const app: { get(path: string, h: Handler): void; post(path: string, h: Handler): void }, onRequest: (h: Handler) => Handler;
+`, IMPORT = `import { app, bank, onRequest, refunds, type Handler } from './things.js';\nonRequest;\n`, body = (first: string) => `async (req, res) => {\n  ${first}\n  if (!(await refunds.claim(order))) { res.status(409).send('already paid back'); return; }\n  await bank.refund(order);\n  res.send('paid back');\n}`;
+    const CHECKED = "const { order } = req.body; if (typeof order !== 'string') return;", hello = `app.get('/', (req, res) => { res.send('hello'); });\n`;
+    want('a route', await run('route', { 'src/things.ts': APP, 'src/app.ts': `${IMPORT}${hello}app.post('/orders/:id/refund', ${body('const order = req.params.id;')});\n` }, [], [2, 3, 3]), 0, 'This is about POST /orders/:id/refund in src/app.ts.', 'PROVED  orders-refund', 'src/app.ts, POST /orders/:id/refund');
+    say(JSON.stringify(settings('route')) === JSON.stringify({ 'orders-refund': { claim: 'once', entry: { file: 'src/app.ts', route: 'POST /orders/:id/refund' }, effects: { 'refunds.claim': 'take', 'bank.refund': 'pay' } } }), 'its settings', JSON.stringify(settings('route')));
+    want('a route that wasn\'t checked', await run('route', { 'src/app.ts': `${IMPORT}app.post('/orders/:id/refund', ${body('const { order } = req.body;')});\n` }, ['init'], [2, 3, 3, 1]), 2, 'REFUSED  orders-refund', "`if (typeof order !== 'string') return`");
+    want('and then was, with the same settings', await run('route', { 'src/app.ts': `${IMPORT}app.post('/orders/:id/refund', ${body(CHECKED)});\n` }), 0, 'PROVED  orders-refund');
+    want('two routes in a function, and a function that only adds them', await run('routes', { 'src/things.ts': APP, 'src/app.ts': `${IMPORT}export function routes() {\n  const pay = async (order: string) => { await bank.refund(order); };\n  app.get('/order', async (req, res) => { res.send(await refunds.find(req.params.order)); });\n  app.post('/', ${body(CHECKED).replace('bank.refund', 'pay')});\n}\n` }, [], [2, 2, 3, 3]), 2, '1. GET /order  (src/app.ts)\n  2. POST /  (src/app.ts)\n>', '"harmless": ["refunds.find"]');
+    want('which is harmless', await run('routes', { 'awaitproof.json': file({ post: { ...settings('routes').post, harmless: ['refunds.find'] } }) }), 0, 'PROVED  post');
+    want('a route that names its function', await run('handler', { 'src/things.ts': APP, 'src/app.ts': `${IMPORT}const refund: Handler = ${body(CHECKED)};\napp.post('/refund', refund);\n` }, [], [2, 3, 3]), 0, 'This is about refund in src/app.ts.', 'PROVED  refund');
+    want('a function that a framework gets', await run('framework', { 'src/things.ts': APP, 'src/app.ts': `${IMPORT}export const refund = onRequest(${body(CHECKED)});\n` }, [], [2, 3, 3]), 0, 'This is about refund in src/app.ts.', 'PROVED  refund');
+  },
   async () => {
     want('a limit for each person, that is taken apart', await run('apart', { 'src/gifts.ts': gifts(APART, 'limit') }, ['--lean', 'lean'], [1, 2, 'x', 7, 2, 1, 2, 2]), 0, 'A number from 1 to 4', 'The limit is `limit`.', 'PROVED  gifts', 'Never more than `limit` leaves, for each one');
     say(JSON.stringify(settings('apart')) === JSON.stringify({ gifts: GIFTS }), 'its settings', JSON.stringify(settings('apart')));
