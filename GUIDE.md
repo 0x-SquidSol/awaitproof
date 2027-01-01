@@ -183,6 +183,7 @@ doesn't change anything here, put it in `"harmless": ["store.log"]`.
   - A function at the top of a file that handles one request itself. Its store and its bank are imported or stand at the top of the file.
   - A route of a web server, such as `app.post('/refund', async (req, res) => { … })`, with a store and a bank like that. Or a function that is given to a framework in the same way:
     `export const refund = onRequest(async (req, res) => { … })`.
+    The route can also stand in a function that is given the store and the bank, or makes them: `export function routes(app, { refunds, bank }) { app.post('/refund', …) }`.
 - A function at the top of a file is written as `function`, or as an arrow function in a `const`, with or without `return`.
 - Every call that matters is awaited right where it is made.
 - The store isn't given to other functions or put into other objects. Functions inside `make…` can use it, and so can functions next to one that handles a request itself, if they
@@ -238,6 +239,25 @@ app.post('/refund', async (req, res) => {
   res.send('paid back');
 });
 ```
+
+Many servers add their routes in a function that is given the store. That works too:
+
+```ts
+import type { App } from './server.js';
+import type { Bank, Refunds } from './services.js';
+
+export function routes(app: App, { refunds, bank }: { refunds: Refunds; bank: Bank }) {
+  app.post('/refund', async (req, res) => {
+    const { order } = req.body;
+    if (typeof order !== 'string') { res.status(400).send('which order?'); return; }
+    if (!(await refunds.claim(order))) { res.status(409).send('already paid back'); return; }
+    await bank.refund(order);
+    res.send('paid back');
+  });
+}
+```
+
+All that this function does with `refunds` and `bank` counts. If another route in there pays too, the tool stops and shows where. If it only reads, put that in `"harmless"`.
 
 What comes with a request can be anything, so look at it first, as with `typeof` here. For a route, the settings have `"route": "POST /refund"` in the place of `"function"`. If the route
 names a function, as in `app.post('/refund', refund)`, they have that function.
