@@ -122,15 +122,34 @@ export function translate(configPath: string, readSource: (file: string) => stri
   };
   // Or the function that a route of a web server is given: `app.post('/refund', async (req, res) => { … })`. Nothing else can call that one, and it
   // doesn't matter what `app` does with it: a request is anything, from anyone, at any time.
-  const routed = (): { fn: ts.ArrowFunction | ts.FunctionExpression; decl?: undefined } => {
+  type Written = ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration;
+  const routed = (): { fn: Written; decl?: undefined } => {
     const all = routesIn(entryFile), [r, other] = all.filter((x) => x.name === config.entry.route); if (!r) return stop(`there is no route ${config.entry.route} in ${config.entry.file}${all.length ? `, only ${all.map((x) => x.name).join(', ')}` : ''}`);
-    if (other) stop(`there are two routes ${r.name}`, other.handler); return r.fn ? { fn: r.fn } : stop(`${r.name} is handled by another function, so name that one in the settings: "entry": {"file": …, "function": "${r.handler.getText()}"}`, r.handler);
+    if (other) stop(`there are two routes ${r.name}`, other.handler); if (r.fn) return { fn: r.fn };
+    // `const refund = async (req, res) => { … }` in the same function as the route. Whoever else calls it sends one more request.
+    const d = symbolOf(strip(r.handler))?.declarations?.[0], i = d && ts.isVariableDeclaration(d) && d.parent.flags & ts.NodeFlags.Const && d.initializer ? strip(d.initializer) : d, local = d && !ts.isSourceFile(d.parent) && !ts.isSourceFile(d.parent.parent.parent);
+    return local && i && (ts.isArrowFunction(i) || ts.isFunctionExpression(i) || ts.isFunctionDeclaration(i)) && i.body ? { fn: i } : stop(`${r.name} is handled by another function, so name that one in the settings: "entry": {"file": …, "function": "${r.handler.getText()}"}`, r.handler);
   };
-  const { fn: entryFn, decl: entryDecl } = config.entry.route ? routed() : named(), entryName = (entryDecl ?? (entryFn as ts.FunctionExpression)).name as ts.Identifier | undefined, entryBody = entryFn.body ?? stop(`${config.entry.function} is only declared here`, entryFn);
+  const entry = config.entry.route ? routed() : named();
+  // `export function routes(app, { db, bank }) { app.post('/refund', …) }` is given the store, and then adds the routes. So its store is known by name, and
+  // all that it does with it counts, like in a function that gives back the one that handles a request.
+  const around = ((): Written | undefined => {
+    if (!config.entry.route || !ready) return undefined; let most: Written | undefined; const names = [...Object.keys(config.effects).map((p) => p.split('.')[0]), ...(typeof config.limit === 'string' ? [config.limit] : [])];
+    for (const name of names) for (const d of checker.resolveName(name, entry.fn.parent, ts.SymbolFlags.Value, false)?.declarations ?? []) {
+      let f: ts.Node = d; while (!ts.isSourceFile(f) && !(ts.isFunctionLike(f) && f !== d)) f = f.parent; if (ts.isSourceFile(f)) continue;
+      if (!(ts.isFunctionDeclaration(f) || ts.isArrowFunction(f) || ts.isFunctionExpression(f)) || !f.body) return stop(`\`${name}\` is made in something that isn't a function`, d); if (!most || f.pos < most.pos) most = f;
+    }
+    // which of the two would the claim be about?
+    if (most && typeof config.limit === 'string') { const [near, top] = [entry.fn.parent, entryFile].map((at) => checker.resolveName(config.limit as string, at, ts.SymbolFlags.Variable, false)); if (near && top && near !== top) stop(`there are two \`${config.limit}\`: one at the top of ${config.entry.file}, and one around the route. Give one of them another name`, near.declarations?.[0]); }
+    return most;
+  })();
+  const entryFn = around ?? entry.fn, entryDecl = around ? (ts.isFunctionDeclaration(around) ? around : ts.isVariableDeclaration(around.parent) && ts.isIdentifier(around.parent.name) ? around.parent : undefined) : entry.decl;
+  const entryName = (entryDecl ?? (entryFn as ts.FunctionExpression)).name as ts.Identifier | undefined, entryBody = entryFn.body ?? stop(`${config.entry.function} is only declared here`, entryFn);
   // It gives back the function that handles one request, or it handles one request itself: `async function refund(order) { … }`. Then what it is given
   // is another value each time, and its store is something at the top of a file.
-  const answer = returnOf(entryBody), back = answer && strip(answer), plain = !!config.entry.route || (!!ready && !(back && ts.isArrowFunction(back))), maker = plain ? undefined : entryFn;
-  const handler = plain ? entryFn : back && ts.isArrowFunction(back) ? back : stop(`${config.entry.function} has to give back the function that handles one request, as in \`return (…) => …\``, entryFn);
+  const answer = around ? undefined : returnOf(entryBody), back = answer && strip(answer), plain = !around && (!!config.entry.route || (!!ready && !(back && ts.isArrowFunction(back)))), maker = plain ? undefined : entryFn;
+  const handler = plain || around ? entry.fn : back && ts.isArrowFunction(back) ? back : stop(`${config.entry.function} has to give back the function that handles one request, as in \`return (…) => …\``, entryFn);
+  const handlerName = around && (ts.isVariableDeclaration(handler.parent) ? handler.parent.name : handler.name), scope: ts.Node = plain ? entryFile : around ? handler.parent : answer!.parent;
   const inside = (n: ts.Node, of: ts.Node): boolean => { for (let x: ts.Node | undefined = n; x; x = x.parent) if (x === of) return true; return false; };
   const isConst = (d: ts.Declaration | undefined): boolean => {
     if (!d) return false;
@@ -245,7 +264,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   };
   // Whether the entry is given this: as a parameter, or a part of one, as in `const bank = o.bank`. Then only its name is known. What the entry makes itself is followed.
   const isGivenTo = (d: ts.Node): boolean => {
-    while (ts.isBindingElement(d) || ts.isBindingName(d)) d = d.parent; if (!ts.isVariableDeclaration(d) || !d.initializer) return true; let e = strip(d.initializer); while (ts.isPropertyAccessExpression(e)) e = strip(e.expression);
+    while (ts.isBindingElement(d) || ts.isBindingName(d)) d = d.parent; if (!ts.isVariableDeclaration(d)) return true; if (!d.initializer) return stop('this stands for more than one thing, or for one that comes later, so the tool can\'t follow it', d); let e = strip(d.initializer); while (ts.isPropertyAccessExpression(e)) e = strip(e.expression);
     const of = ts.isIdentifier(e) ? symbolOf(e)?.declarations?.[0] : undefined; return !!of && inside(of, maker!) && isGivenTo(of);
   };
   // `const bank = o.bank` or `const { bank } = o`: then `o.bank` is the same one.
@@ -253,10 +272,15 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const d = s.declarations?.[0]; if (d && ts.isBindingElement(d)) { let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent; const name = d.propertyName ?? d.name; return ts.isVariableDeclaration(of) && ts.isIdentifier(name) ? checker.getPropertyOfType(checker.getTypeAtLocation(d.parent), name.text) : undefined; }
     const e = d && ts.isVariableDeclaration(d) && d.initializer ? strip(d.initializer) : undefined; return e && ts.isPropertyAccessExpression(e) ? checker.getSymbolAtLocation(e.name) : undefined;
   };
+  // What such a store was taken out of: `o`, and `x` in `o.x.bank`. Whoever gets that has the store too.
+  const holdsGiven = new Map<ts.Symbol, string>(), holdersOf = (s: ts.Symbol): void => {
+    let d: ts.Node = s.declarations![0]; while (ts.isBindingElement(d) || ts.isBindingName(d)) d = d.parent; let e = ts.isVariableDeclaration(d) && d.initializer ? strip(d.initializer) : undefined; if (e && !ts.isBindingElement(s.declarations![0]) && ts.isPropertyAccessExpression(e)) e = strip(e.expression);
+    for (; e; e = ts.isPropertyAccessExpression(e) ? strip(e.expression) : undefined) { const h = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(e) ? e.name : e); if (h) holdsGiven.set(h, s.name); }
+  };
   if (ready) for (const p of Object.keys(config.effects)) {
     const parts = p.split('.'), names = (n: ts.BindingName): string[] => (ts.isIdentifier(n) ? [n.text] : n.elements.flatMap((x) => (ts.isOmittedExpression(x) ? [] : names(x.name))));
     if (plain && entryFn.parameters.some((x) => names(x.name).includes(parts[0]))) stop(`${config.entry.function} is given \`${parts[0]}\`, so it has to give back the function that handles one request, as in \`return (…) => …\``, entryFn);
-    const first = checker.resolveName(parts[0], plain ? entryFile : answer!.parent, ts.SymbolFlags.Value, false); if (maker && (!first || first.declarations?.some((d) => inside(d, maker) && isGivenTo(d)))) { const part = first && partOf(first); if (part) partsOfGiven.set(part, parts[0]); continue; } if (!first) return stop(`there is no \`${parts[0]}\` at the top of ${config.entry.file}, which the settings name`);
+    const first = checker.resolveName(parts[0], scope, ts.SymbolFlags.Value, false); if (maker && (!first || first.declarations?.some((d) => inside(d, maker) && isGivenTo(d)))) { const part = first && partOf(first); if (part) { partsOfGiven.set(part, parts[0]); holdersOf(first!); } continue; } if (!first) return stop(`there is no \`${parts[0]}\` at the top of ${config.entry.file}, which the settings name`);
     let s = target(first), n = 1; roots.set(parts[0], s);
     for (; isFile(s) && n < parts.length; n++) { const x = checker.getExportsOfModule(s).find((x) => x.name === parts[n]); if (!x) return stop(`there is no \`${parts.slice(0, n + 1).join('.')}\`, which the settings name`); s = target(x); }
     if (isFile(s)) stop(`\`${p}\` is a whole file`, entryFn); const at = parts.slice(0, n).join('.'); share(s, at); steady(s, at, parts.slice(n));
@@ -275,7 +299,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       if (ts.isVariableDeclaration(d) && d.initializer && ts.isIdentifier(d.name) && isConst(d)) { const i = strip(d.initializer); if (ts.isPropertyAccessExpression(i)) { const p = pathOf(i); if (p && isGuardedPath(p)) return p; } }
       if (d.getSourceFile() === entryFile && ts.isBindingElement(d)) { // `{ store, bank }` as the entry's own parameter, or something else that is taken apart
         let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent;
-        return (ts.isParameter(of) ? of.parent === maker : of.parent?.parent?.parent === entryFile) ? e.text : undefined;
+        return (ts.isParameter(of) ? of.parent === maker : of.parent?.parent?.parent === entryFile || (!!maker && of.parent?.parent?.parent === maker.body)) ? e.text : undefined;
       }
       const own = d.getSourceFile() === entryFile && !!maker && (ts.isParameter(d) ? d.parent === maker : !!d.parent?.parent?.parent && d.parent.parent.parent === maker.body);
       if (d.getSourceFile() === entryFile && ts.isParameter(d) && d.parent !== maker) return undefined;
@@ -290,7 +314,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // ---- which functions matter ----
   const fns = new Map<ts.Symbol, ts.FunctionLikeDeclaration>(), relevant = new Set<ts.Symbol>();
   const noteFn = (name: ts.Node | undefined, f: ts.Node | undefined) => { const s = name && symbolOf(name), g = f && strip(f); if (s && g && (ts.isFunctionDeclaration(g) || ts.isArrowFunction(g) || ts.isFunctionExpression(g))) fns.set(s, g); };
-  for (const f of config.files) walk(source(f), (n) => { if (ts.isFunctionDeclaration(n) && n !== entryFn) noteFn(n.name, n); if (ts.isVariableDeclaration(n) && n !== entryDecl && isConst(n)) noteFn(n.name, n.initializer); });
+  for (const f of config.files) walk(source(f), (n) => { if (around && inside(handler, n)) return; if (ts.isFunctionDeclaration(n) && n !== entryFn) noteFn(n.name, n); if (ts.isVariableDeclaration(n) && n !== entryDecl && isConst(n)) noteFn(n.name, n.initializer); });
   for (const f of config.files) walk(source(f), (n) => { // JavaScript takes the function then, and TypeScript only says so in an error that nobody may have looked at
     if (!ts.isFunctionLike(n) || !('body' in n) || !n.body || !ts.isBlock(n.body as ts.Node)) return; const given = (b: ts.BindingName): string[] => (ts.isIdentifier(b) ? [b.text] : b.elements.flatMap((x) => (ts.isOmittedExpression(x) ? [] : given(x.name)))), names = n.parameters.flatMap((p) => given(p.name));
     for (const s of (n.body as ts.Block).statements) if (ts.isFunctionDeclaration(s) && s.name && names.includes(s.name.text)) stop(`\`${s.name.text}\` is a parameter and a function here`, s);
@@ -958,7 +982,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // the limit that the claim is about
   function limit(l: string | number): string {
     if (typeof l === 'number') return `(${l} : Rat)`;
-    let s = checker.resolveName(l, plain ? entryFile : answer!.parent, ts.SymbolFlags.Variable, false); if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
+    let s = checker.resolveName(l, scope, ts.SymbolFlags.Variable, false); if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
     const own = s && ownOption(s); if (own) return own.ty === 'Rat' ? own.s : stop(`\`${l}\` isn't a number, so it can't be the limit`, entryFn);
     const d = s?.declarations?.[0]; if (!d) return stop(`there is no \`${l}\` in ${config.entry.file}, which the settings name as the limit`);
     if (!constant(s) || !ts.isVariableDeclaration(d) || !ts.isSourceFile(d.parent.parent.parent) || !d.initializer) return stop(plain ? 'the limit has to have one value: a `const` at the top of a file' : 'the limit has to have one value, and not NaN: a `const` at the top of a file, a parameter that nothing changes, or a `const` at the start of the function that takes it from a parameter', d);
@@ -971,16 +995,17 @@ export function translate(configPath: string, readSource: (file: string) => stri
   for (const f of [...made.keys(), ...pures.keys()]) if (f.declarations?.length !== 1) stop(`${f.name} is declared more than once, which is outside the subset`, f.declarations?.[0]);
   changed(ownFiles, checker, new Set([...made.keys(), ...pures.keys()]), (n) => stop('this is changed after it is made', n));
   for (const s of [...made.keys(), ...pures.keys()]) { const p = s.declarations?.[0]?.parent; if (p) read(p); }
-  if (entryDecl && assigned.has(symbolOf(entryName!)!)) stop(`${config.entry.function} is changed after it is made`, entryFn);
-  if (entryDecl && exportedElse(entryFile, checker, config.entry.function, symbolOf(entryName!)!)) stop(`other files get something else as ${config.entry.function}`, entryFn);
+  if (entryDecl && entryName && assigned.has(symbolOf(entryName!)!)) stop(`${config.entry.function} is changed after it is made`, entryFn);
+  if (entryDecl && entryName && exportedElse(entryFile, checker, around ? entryName.text : config.entry.function, symbolOf(entryName!)!)) stop(`other files get something else as ${config.entry.function}`, entryFn);
   for (const f of config.files) walk(source(f), (n) => { if (ts.isParameter(n) && n.name.getText() === 'this') stop('a `this` parameter is outside the subset', n); });
   onlyRead(ownFiles, checker, new Set(objects.keys()), (n) => stop('this object could be changed here', n));
   defs.push(`/-- ${where(handler)}: one request, of any kind, from anyone -/\ndef request (o : Options) : P Unit := do\n  let _ ← (do\n      ${show(ir, 3)} : P Val)\n  .ret ()`);
 
   // Given to the entry itself: `makeFaucet({ store })`, `makeFaucet({ store: app.store })` or `makeFaucet(store)`
+  const entrySymbol = entryName ? symbolOf(entryName) : around && (around as unknown as { symbol?: ts.Symbol }).symbol, isEntry = (e: ts.Node): boolean => { const s = symbolOf(e), d = s?.declarations?.[0]; return !!s && (s === entrySymbol || (!!around && !!d && ts.isExportAssignment(d) && strip(d.expression) === around) || (!!around && d === around)); };
   const handedOver = (n: ts.Node): boolean => {
-    const it = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, p = it.parent, call = ts.isShorthandPropertyAssignment(p) || (ts.isPropertyAssignment(p) && p.initializer === it) ? p.parent.parent : p;
-    return !!entryName && ts.isCallExpression(call) && call.expression !== it && symbolOf(call.expression) === symbolOf(entryName);
+    const it = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, p = it.parent, call = ts.isShorthandPropertyAssignment(p) || (ts.isPropertyAssignment(p) && p.initializer === it) ? p.parent.parent : p; if (!ts.isCallExpression(call) || call.expression === it) return false;
+    return isEntry(call.expression) || (!!around && call !== p && call.arguments.length === 2 && isEntry(call.arguments[0]) && !bodyOf(call.expression)); // `server.register(routes, { db, bank })`
   };
   // only says that there is something with this name: in a type, a class, or an import or export that doesn't rename it
   const namesOnly = (n: ts.Node): boolean => ts.isTypeElement(n.parent) || ts.isPropertyDeclaration(n.parent) || ts.isImportClause(n.parent) || ((ts.isImportSpecifier(n.parent) || ts.isExportSpecifier(n.parent)) && !n.parent.propertyName);
@@ -1061,7 +1086,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const mayBe = (u: Unseen, n: ts.Node) => stop(`this could be the same as \`${u.p}\`, which ${config.entry.function} uses: the tool can't see what \`${u.e.getText().replace(/\s+/g, ' ').slice(0, 60)}\` (${where(u.e)}) gives`, n);
   const sameCall = (a: ts.CallExpression, b: ts.CallExpression): boolean => { const name = (c: ts.CallExpression) => { const e = strip(c.expression); return symbolOf(ts.isPropertyAccessExpression(e) ? e.name : e); }, s = name(a); return !!s && s === name(b); }; // both call the same function
   if (partsOfGiven.size && maker) walk(maker.body!, (n) => {
-    const s = (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && (((ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) || (ts.isElementAccessExpression(n.parent) && n.parent.argumentExpression === n)) ? checker.getSymbolAtLocation(n) : ts.isBindingElement(n.parent) && (n.parent.propertyName ?? n.parent.name) === n ? checker.getPropertyOfType(checker.getTypeAtLocation(n.parent.parent), n.text) : undefined), p = s && partsOfGiven.get(s); if (!p) return;
+    const s = (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && (((ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) || (ts.isElementAccessExpression(n.parent) && n.parent.argumentExpression === n)) ? checker.getSymbolAtLocation(n) : ts.isBindingElement(n.parent) && (n.parent.propertyName ?? n.parent.name) === n ? checker.getPropertyOfType(checker.getTypeAtLocation(n.parent.parent), n.text) : undefined), p = s && partsOfGiven.get(s), holds = s && holdsGiven.get(s);
+    if (holds) { const at = up(n.parent); if (ts.isBindingElement(n.parent) || !(ts.isPropertyAccessExpression(at.parent) && at.parent.expression === at)) stop(`\`${holds}\` is in this, and what is done with it here isn't looked at`, n.parent); } if (!p) return;
     let d: ts.Node = n; while (!ts.isVariableDeclaration(d) && d !== maker.body) d = d.parent; const name = ts.isVariableDeclaration(d) ? (ts.isIdentifier(d.name) ? d.name : ts.isBindingElement(n.parent) && ts.isIdentifier(n.parent.name) ? n.parent.name : undefined) : undefined;
     if (!(name?.text === p && atStart(d))) stop(`this is \`${p}\` under another name`, n);
   });
@@ -1095,12 +1121,12 @@ export function translate(configPath: string, readSource: (file: string) => stri
     go(abs('.'));
   }
   if (elsewhere.size) stop(`${config.entry.function} isn't the only one that uses ${elsewhere.size > 1 ? 'these' : 'this'}: ${[...elsewhere].map(([p, n]) => `\`${p}\` (${where(n)})`).join(', ')}. If ${elsewhere.size > 1 ? 'they change' : 'it changes'} nothing that matters here, say so in the settings: "harmless": ${JSON.stringify([...(config.harmless ?? []), ...elsewhere.keys()])}`, [...elsewhere.values()][0]);
-  if (plain && entryName) for (const f of readFns) walk(f, (n) => { if (ts.isIdentifier(n) && n !== entryName && symbolOf(n) === symbolOf(entryName)) stop(`${config.entry.function} calls itself, which is outside the subset`, n); });
+  const itself = plain ? entryName : handlerName; if (itself) for (const f of plain ? readFns : [handler]) walk(f, (n) => { if (ts.isIdentifier(n) && n !== itself && symbolOf(n) === symbolOf(itself)) stop(`${config.entry.function} calls itself, which is outside the subset`, n); });
   // nothing that matters was left out, anywhere
   let count = 0;
   for (const { fileName: file } of shared.size ? project : all.map((f) => program.getSourceFile(f)!)) walk(program.getSourceFile(file)!, (n) => {
     if (isOption(n) && isWritten(n)) stop('this changes an option, and the claim is about one that stays the same', n);
-    if (ts.isCallExpression(n)) { const p = pathOf(n.expression); if (p && (p in config.effects || p in config.paid) && covered(n)) { count++; if (!seen.has(n)) stop('this touches guarded state and was not translated', n); } }
+    if (ts.isCallExpression(n)) { const p = pathOf(n.expression); if (p && (p in config.effects || p in config.paid) && covered(n)) { count++; if (!seen.has(n)) { if (around) usesToo(p, n); stop('this touches guarded state and was not translated', n); } } }
     if (ts.isIdentifier(n) && !isDeclName(n)) {
       const s = symbolOf(n); if (s && relevant.has(s) && fns.has(s)) { count++; if (!seen.has(n)) stop(`\`${n.text}\` is used here and was not translated`, n); }
       if (n.text in config.guarded && !(shared.size && (onlyNames(n) || (s && (shared.has(s) || siblings.has(s) || isFile(s))))) && !(ts.isPropertyAccessExpression(n.parent) && covered(n) && pathOf(n.parent) !== undefined && Object.keys(config.effects).some((x) => x === pathOf(n.parent) || x.startsWith(pathOf(n.parent) + '.'))) && (config.byType ? (plain || !covered(n)) && !namesOnly(n) : abs(config.guarded[n.text]) !== file) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !handedOver(n) && couldBe(n)) stop(config.byType ? `\`${n.text}\` could be the one that ${config.entry.function} uses, and what is done with it here isn't in the claim` : `\`${n.text}\` is used in a place that isn't covered`, n);
@@ -1112,7 +1138,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
       if (!covered(n) || !ts.isExpression(n) || ts.isTypeElement(n.parent)) return; let up: ts.Node = n; while (ts.isParenthesizedExpression(up.parent) || ts.isNonNullExpression(up.parent) || ts.isAsExpression(up.parent)) up = up.parent;
       const p = pathOf(n), q = up.parent; if (!p) return; const tested = (x: ts.Node): boolean => ts.isPrefixUnaryExpression(x.parent) || (ts.isConditionalExpression(x.parent) && x.parent.condition === x) || (ts.isIfStatement(x.parent) && x.parent.expression === x);
       const isWhole = ready ? ts.isIdentifier(n) && fromEntry(n) && !SIMPLE_TYPES.has(typeAt(n)) && !Object.keys(config.effects).some((x) => x === p || x.slice(0, x.lastIndexOf('.')) === p) : p in config.options;
-      if (ready && fromEntry(n) && ts.isVariableDeclaration(q) && atStart(q) && ts.isObjectBindingPattern(q.name) && q.name.elements.every((x) => ts.isIdentifier(x.name) && SIMPLE_TYPES.has(typeAt(x.name)))) return; // `const { limit } = o`
+      if (ready && fromEntry(n) && ts.isVariableDeclaration(q) && atStart(q) && ts.isObjectBindingPattern(q.name) && q.name.elements.every((x) => ts.isIdentifier(x.name) && !x.dotDotDotToken && (SIMPLE_TYPES.has(typeAt(x.name)) || !Object.keys(config.effects).some((y) => y.startsWith(`${p}.`))))) return; // `const { limit, bank } = o`: see `partsOfGiven`
+      if (isWhole && around && !Object.keys(config.effects).some((x) => x.startsWith(`${p}.`)) && !holdsGiven.has(symbolOf(n)!)) return; // such as `app`: the store isn't in there
       if (isWhole && !ts.isPropertyAccessExpression(q) && !(ready && ts.isCallExpression(q) && q.expression === up)) stop(`\`${p}\` is passed on whole, so the tool can't see what is done with it`, n);
       if (ts.isPropertyAccessExpression(n)) { const on = pathOf(n.expression); if (on && Object.keys(config.effects).some((x) => x.slice(0, x.lastIndexOf('.')) === on) && (on.includes('.') || !SIMPLE_TYPES.has(typeAt(n))) && !isGuardedPath(p) && !(p in config.paid) && !config.harmless?.includes(p)) { if (!ready) unsaid.add(p); else stop(`the settings don't say what \`${p}\` does: name it in "effects", or in "harmless" if it changes nothing that matters`, n); } }
       if (ts.isPropertyAccessExpression(q) && q.expression === up) return;
