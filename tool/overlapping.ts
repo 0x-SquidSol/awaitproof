@@ -141,36 +141,74 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const isVariable = (d: ts.Node) => ts.isVariableDeclaration(d) || ts.isParameter(d) || ts.isBindingElement(d);
   const constant = (s: ts.Symbol | undefined): s is ts.Symbol => !!s && isConst(s.declarations?.find((d) => isVariable(d) || ts.isFunctionDeclaration(d))) && !assigned.has(s) && !(s.declarations!.filter((d) => isVariable(d) || ts.isFunctionDeclaration(d)).length > 1 && s.declarations!.some(isVariable));
   const walk = (n: ts.Node, f: (n: ts.Node) => void) => { f(n); ts.forEachChild(n, (c) => walk(c, f)); };
+  const own = (n: ts.Node, f: (n: ts.Node) => boolean): boolean => { if (f(n)) return true; let r = false; ts.forEachChild(n, (c) => { if (!ts.isFunctionLike(c)) r ||= own(c, f); }); return r; };
   const project = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f) && !program.isSourceFileFromExternalLibrary(f)); // what is a part of this project
   for (const f of project) walk(f, (n) => {
     if (ts.isIdentifier(n) && isWritten(n)) { const s = symbolOf(n); if (s) assigned.add(s); }
     if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && isWritten(n)) { const s = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(n) ? n.name : n.argumentExpression); if (s) setFields.add(s); }
   });
   // ---- what every file can use ----
+  const isType = (n: ts.Node): boolean => ts.isPartOfTypeNode(n) || ts.isTypeQueryNode(n.parent) || ts.isTypeElement(n.parent), up = (n: ts.Node): ts.Node => (ts.isParenthesizedExpression(n.parent) || ts.isNonNullExpression(n.parent) || ts.isAsExpression(n.parent) || ts.isSatisfiesExpression(n.parent) ? up(n.parent) : n);
+  const onlyNames = (n: ts.Node): boolean => ts.isImportSpecifier(n.parent) || ts.isImportClause(n.parent) || ts.isNamespaceImport(n.parent) || ts.isNamespaceExport(n.parent) || ts.isExportSpecifier(n.parent) || ts.isExportAssignment(n.parent) || ((ts.isVariableDeclaration(n.parent) || ts.isFunctionDeclaration(n.parent) || ts.isClassDeclaration(n.parent) || (ts.isBindingElement(n.parent) && n.parent.propertyName !== n)) && n.parent.name === n);
   // The store of a plain function, and also one that the entry is not given but imports, is there for every file, also under another name. So each
   // effect is followed to the thing itself: `shared` has what stands at the top of a file or is imported, with the path that the settings have for it.
   // For `db.claim`, that is `db`, or `claim` if `db` stands for a whole file.
-  // If it is a function, the other functions of that file belong to the same store: `siblings`.
+  // If it is a function, everything else that the file exports belongs to the same store, but for plain values such as a number: `siblings`.
+  const PLAIN_VALUE = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null;
   const roots = new Map<string, ts.Symbol>(), shared = new Map<ts.Symbol, string>(), siblings = new Map<ts.Symbol, string>(), isFile = (s: ts.Symbol) => !!(s.flags & ts.SymbolFlags.ValueModule);
   const target = (s: ts.Symbol) => (s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s);
   const share = (s: ts.Symbol, p: string): void => { const had = shared.get(s); if (had !== undefined && had !== p) stop(`\`${had}\` and \`${p}\` are the same`, entryFn); shared.set(s, p); };
-  const madeIn: ts.Node[] = []; // where a store is made, of something that is then shared too
   // `p` must always be the same thing, and `rest` is what is called on it. It can be made of another thing, which others can use by its own name:
-  // `{ bank: raw }`, `live ? raw : test`, `withLog(raw)`. Then that is shared as well. What a store does inside is for the settings to say.
-  const steady = (s: ts.Symbol, p: string, rest: string[]): void => {
+  // `{ bank: raw }`, `live ? raw : test`, `withLog(raw)`, `new Logged()` with `raw` in the class. Then that is shared as well. So is a function or a class
+  // that it comes from, as in `getBank()`, because that gives it to others too. What can't be followed is in `unseen`: see `couldBeIt`.
+  type Body = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration | ts.ClassDeclaration | ts.ClassExpression;
+  type Unseen = { p: string; method?: string; e: ts.Node; holder: ts.Type; declared: ts.Node[]; maker?: ts.Symbol };
+  const madeIn: ts.Node[] = [], givers = new Set<ts.Symbol>(), kept = new Map<ts.Symbol, string>(), insideOf: ts.Node[] = [], unseen: Unseen[] = [], ofProject = new Set(project), topLevel = (d: ts.Node) => ts.isVariableDeclaration(d) && ts.isVariableStatement(d.parent.parent) && ts.isSourceFile(d.parent.parent.parent);
+  const isBody = (n: ts.Node): n is Body => ts.isClassLike(n) || ((ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n)) && !!n.body);
+  const bodyOf = (n: ts.Node): Body | undefined => { // the function or the class of this project that `f`, `a.f` or `C` stands for
+    const e = strip(n), s = symbolOf(ts.isPropertyAccessExpression(e) ? e.name : e), d = s?.declarations?.find((x) => ofProject.has(x.getSourceFile()) && (isBody(x) || (ts.isVariableDeclaration(x) && isConst(x) && x.initializer && isBody(strip(x.initializer))))); if (!d) return undefined; return isBody(d) ? d : strip((d as ts.VariableDeclaration).initializer!) as Body;
+  };
+  const newValues = (s: ts.Symbol): ts.Expression[] => { const out: ts.Expression[] = []; if (assigned.has(s)) for (const f of project) walk(f, (n) => { if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isIdentifier(strip(n.left)) && symbolOf(strip(n.left)) === s) out.push(n.right); }); return out; };
+  // What a store keeps in memory: `const seen = new Set()`, a `let`, or a list or a table that is changed, handed on, or has more in it than words and numbers.
+  const CHANGE = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin', 'add', 'set', 'delete', 'clear']), keeps = (s: ts.Symbol, d: ts.VariableDeclaration): boolean => {
+    if (!isConst(d)) return true; const i = d.initializer && strip(d.initializer); if (!i) return false; if (ts.isNewExpression(i)) return /^(Weak)?(Set|Map)$|^Array$/.test(i.expression.getText()); if (!ts.isArrayLiteralExpression(i) && !ts.isObjectLiteralExpression(i)) return false;
+    let yes = false; walk(i, (n) => { if (ts.isNewExpression(n)) yes = true; }); for (const f of project) walk(f, (n) => { if (!ts.isIdentifier(n) || symbolOf(n) !== s) return; let at: ts.Node = n; while ((ts.isPropertyAccessExpression(at.parent) || ts.isElementAccessExpression(at.parent)) && at.parent.expression === at) { at = at.parent; if (isWritten(at) || (ts.isPropertyAccessExpression(at) && CHANGE.has(at.name.text) && ts.isCallExpression(at.parent))) yes = true; } if (ts.isDeleteExpression(at.parent) || (ts.isCallExpression(at.parent) && at.parent.arguments.some((a) => a === at))) yes = true; }); return yes;
+  };
+  const steady = (s: ts.Symbol, p: string, rest: string[], first = true): void => {
     const d = s.declarations?.find((x) => isVariable(x) || ts.isFunctionDeclaration(x) || ts.isClassDeclaration(x)); if (!d) return stop(`the tool can't see what \`${p}\` is`, entryFn);
-    if (assigned.has(s) || !(ts.isClassDeclaration(d) || constant(s))) stop(`\`${p}\` has to be a \`const\`: it could become another one`, d);
+    if (first && (assigned.has(s) || !(ts.isClassDeclaration(d) || constant(s)))) stop(`\`${p}\` has to be a \`const\`: it could become another one`, d);
     let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent; const made = ts.isVariableDeclaration(of) && of.initializer && strip(of.initializer);
-    const another = (e: ts.Node) => stop(`\`${p}\` is another name for \`${e.getText()}\`, and what is done with that isn't looked at`, d), whole = [p, ...rest].join('.'), method = rest.at(-1);
+    const another = (e: ts.Node) => stop(`\`${p}\` is another name for \`${e.getText()}\`, and what is done with that isn't looked at`, d), whole = [p, ...rest].join('.'), method = rest.at(-1), on = method ? whole.slice(0, -method.length - 1) : p;
+    const given = new Map<ts.Symbol, ts.Node>(), looked = new Set<ts.Node>(), leads = new Set<ts.Node>(); let followed = 0;
+    const hide = (e: ts.Node, p: string, rest: string[]): void => {
+      let holder = checker.getNonNullableType(checker.getAwaitedType(checker.getTypeAtLocation(e)) ?? checker.getTypeAtLocation(e)); for (const x of rest.slice(0, -1)) { const m = checker.getPropertyOfType(holder, x); if (m) holder = checker.getNonNullableType(checker.getTypeOfSymbol(m)); }
+      // `getFirestore()` or `mysql.createPool()`, from a package: that makes one, and the same call elsewhere can give the same one.
+      const c = strip(e), f = ts.isCallExpression(c) ? strip(c.expression) : undefined, by = f && symbolOf(ts.isPropertyAccessExpression(f) ? f.name : f), outside = !!f && !!by?.declarations?.length && !by.declarations.some((x) => ofProject.has(x.getSourceFile()) && !(ts.isFunctionDeclaration(x) && !x.body))
+        && (ts.isIdentifier(f) ? !by.declarations.some((x) => isVariable(x) && ofProject.has(x.getSourceFile())) : ts.isPropertyAccessExpression(f) && ts.isIdentifier(f.expression) && !!((checker.getSymbolAtLocation(f.expression)?.flags ?? 0) & ts.SymbolFlags.Alias) && !ofProject.has(symbolOf(f.expression)?.declarations?.[0]?.getSourceFile()!));
+      const m = rest.at(-1); unseen.push({ ...(outside ? { maker: by } : {}), p: on, ...(m ? { method: m } : {}), e, holder, declared: (m && checker.getPropertyOfType(holder, m)?.declarations) || [] });
+    };
     const follow = (n: ts.Node, p: string, rest: string[]): void => {
       const t = symbolOf(n), at = t?.declarations?.[0]; if (!t || !at || t === s || program.isSourceFileDefaultLibrary(at.getSourceFile())) return;
-      if (!madeIn.includes(made || d)) madeIn.push(made || d); if (shared.get(t) === p) return; share(t, p); steady(t, p, rest);
+      let v: ts.Node = at; while (ts.isBindingElement(v) || ts.isBindingName(v)) v = v.parent;
+      if (ts.isParameter(v) || (ts.isVariableDeclaration(v) && !topLevel(v) && ofProject.has(v.getSourceFile()))) { // of a function that gives the store
+        if (looked.has(at)) return; looked.add(at); const from = ts.isParameter(v) ? given.get(t) : v === at ? (v as ts.VariableDeclaration).initializer : undefined, all = [...(from ? [from] : []), ...newValues(t)]; if (!all.length || v !== at) hide(n, p, rest); for (const x of all) values(x, p, rest); return;
+      }
+      followed++; if (!madeIn.includes(made || d)) madeIn.push(made || d); if (shared.get(t) === p) return; share(t, p); steady(t, p, rest, false);
     };
-    // Anything in `x` that is called the same way, such as `withLog(raw)` if `raw` has a `refund` too.
-    const alike = (x: ts.Node): void => { if (method) walk(x, (n) => {
-      if (!ts.isIdentifier(n) || ((ts.isPropertyAccessExpression(n.parent) || ts.isPropertyAssignment(n.parent)) && n.parent.name === n)) return; const v = symbolOf(n)?.valueDeclaration;
-      if (v && ts.isVariableDeclaration(v) && ts.isSourceFile(v.parent.parent.parent) && checker.getPropertyOfType(checker.getTypeAtLocation(n), method)) follow(n, whole.slice(0, -method.length - 1), [method]);
-    }); };
+    // Goes into a function or a class that the store comes from or uses. If that leads to something that is shared, so does everybody else who uses it.
+    const enter = (b: Body, name: ts.Node, go: () => void): void => {
+      const t = symbolOf(ts.isPropertyAccessExpression(name) ? name.name : name), had = followed; if (looked.has(b)) { if (leads.has(b)) followed++; return; } looked.add(b); insideOf.push(b); go();
+      if (followed > had) { leads.add(b); madeIn.push(b); if (t && t !== s) { const was = shared.get(t); if (was === undefined) { shared.set(t, on); givers.add(t); } } }
+    };
+    // Anything in `x` that is called the same way, such as `withLog(raw)` if `raw` has a `refund` too, and what is kept in memory. All that a class makes
+    // share what stands next to it, what is `static`, and what its constructor gives back.
+    const keep = (t: ts.Symbol) => { followed++; if (!madeIn.includes(made || d)) madeIn.push(made || d); if (!shared.has(t)) kept.set(t, on); };
+    const within = (x: ts.Node): void => walk(x, (n) => {
+      if (!ts.isIdentifier(n) || isType(n) || (ts.isPropertyAssignment(n.parent) && n.parent.name === n)) return; const named = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n, t = symbolOf(n), v = t?.valueDeclaration; if (!t || !v || t === s) return;
+      if (!named && topLevel(v) && ofProject.has(v.getSourceFile())) { if (method && checker.getPropertyOfType(checker.getTypeAtLocation(n), method)) return follow(n, on, [method]); if (kept.has(t) || keeps(t, v as ts.VariableDeclaration)) keep(t); }
+      if (ts.isPropertyDeclaration(v) && ofProject.has(v.getSourceFile()) && ts.getCombinedModifierFlags(v) & ts.ModifierFlags.Static && !(ts.getCombinedModifierFlags(v) & ts.ModifierFlags.Readonly && checker.getTypeOfSymbol(t).flags & PLAIN_VALUE)) keep(t);
+      const b = bodyOf(n); if (b && !inside(n, b)) enter(b, n, () => within(b));
+    });
     const values = (x: ts.Node, p: string, rest: string[]): void => { // what `x` can be, which is `p`, and then `rest` of it
       const e = strip(x); if (ts.isIdentifier(e)) return follow(e, p, rest); if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) another(e);
       if (ts.isConditionalExpression(e)) { values(e.whenTrue, p, rest); values(e.whenFalse, p, rest); } else if (ts.isAwaitExpression(e)) values(e.expression, p, rest);
@@ -179,10 +217,16 @@ export function translate(configPath: string, readSource: (file: string) => stri
       else if (ts.isCallExpression(e) && /^Object\.\w+$/.test(e.expression.getText())) for (const a of e.arguments) values(a, p, rest);
       else if (ts.isObjectLiteralExpression(e) && rest.length) for (const m of e.properties) {
         if (ts.isSpreadAssignment(m)) { values(m.expression, p, rest); continue; } if (!ts.isComputedPropertyName(m.name) && (m.name as ts.Identifier).text !== rest[0]) continue;
-        if (ts.isShorthandPropertyAssignment(m)) follow(m.name, `${p}.${rest[0]}`, rest.slice(1)); else if (ts.isPropertyAssignment(m)) values(m.initializer, `${p}.${rest[0]}`, rest.slice(1)); else alike(m);
-      } else alike(e);
+        if (ts.isShorthandPropertyAssignment(m)) follow(m.name, `${p}.${rest[0]}`, rest.slice(1)); else if (ts.isPropertyAssignment(m)) values(m.initializer, `${p}.${rest[0]}`, rest.slice(1)); else within(m);
+      } else if (ts.isCallExpression(e)) {
+        const b = bodyOf(e.expression), back: ts.Expression[] = []; if (!b || ts.isClassLike(b)) { within(e); return hide(e, p, rest); }
+        b.parameters.forEach((a, i) => { const t = ts.isIdentifier(a.name) ? symbolOf(a.name) : undefined, v = e.arguments[i] ?? a.initializer; if (t && v && !a.dotDotDotToken) given.set(t, v); });
+        enter(b, strip(e.expression), () => { if (!ts.isBlock(b.body!)) back.push(b.body!); else own(b.body!, (n) => { if (ts.isReturnStatement(n) && n.expression) back.push(n.expression); return false; }); if (!back.length || b.asteriskToken) hide(e, p, rest); for (const r of back) values(r, p, rest); });
+        for (const a of e.arguments) within(a);
+      } else { within(e); if (!(ts.isNewExpression(e) || isBody(e) || ts.isLiteralExpression(e) || ts.isObjectLiteralExpression(e) || ts.isArrayLiteralExpression(e))) hide(e, p, rest); }
     };
-    if (!made) { if (ts.isClassDeclaration(d)) alike(d); return; } if (ts.isIdentifier(made)) another(made);
+    insideOf.push(rest.length ? made || d : d.getSourceFile());
+    if (!made) { if (ts.isClassDeclaration(d) || ts.isFunctionDeclaration(d)) within(d); return; } if (!first) for (const x of newValues(s)) values(x, p, rest); if (ts.isIdentifier(made) && first) another(made);
     if (of !== d && (ts.isObjectLiteralExpression(made) || ts.isArrayLiteralExpression(made))) stop(`\`${p}\` has to be made in a \`const\` of its own`, d);
     values(made, p, rest);
   };
@@ -195,7 +239,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (isFile(s)) stop(`\`${p}\` is a whole file`, entryFn); const at = parts.slice(0, n).join('.'); share(s, at); steady(s, at, parts.slice(n));
     if (n < parts.length) continue; let from: ts.Symbol | undefined = undefined, d: ts.Node | undefined = first.declarations?.[0]; for (let x = target(first), i = 1; isFile(x) && i < n; i++) { from = x; x = target(checker.getExportsOfModule(x).find((y) => y.name === parts[i])!); }
     if (!from) { while (d && !ts.isImportDeclaration(d)) d = d.parent; from = d && checker.getSymbolAtLocation(d.moduleSpecifier); } if (!from) continue;
-    for (const x of checker.getExportsOfModule(from)) { const t = target(x), at = x.valueDeclaration ?? t.valueDeclaration; if (at && checker.getTypeOfSymbolAtLocation(t, at).getCallSignatures().length) siblings.set(t, [...parts.slice(0, n - 1), x.name].join('.')); }
+    for (const x of checker.getExportsOfModule(from)) { const t = target(x), at = x.valueDeclaration ?? t.valueDeclaration; if (at && !isFile(t) && !(checker.getTypeOfSymbolAtLocation(t, at).flags & PLAIN_VALUE)) siblings.set(t, [...parts.slice(0, n - 1), x.name].join('.')); }
   }
   for (const s of shared.keys()) siblings.delete(s);
   // "o.store.add", seeing through constants like `const add = o.store.add`
@@ -359,7 +403,6 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (!fine) return true;
     let r = false; ts.forEachChild(n, (c) => { r ||= canThrow(c); }); return r;
   }
-  const own = (n: ts.Node, f: (n: ts.Node) => boolean): boolean => { if (f(n)) return true; let r = false; ts.forEachChild(n, (c) => { if (!ts.isFunctionLike(c)) r ||= own(c, f); }); return r; };
   const waits = (n: ts.Node) => own(n, (x) => ts.isAwaitExpression(x) || (ts.isForOfStatement(x) && !!x.awaitModifier));
   const returns = (n: ts.Node) => own(n, ts.isReturnStatement);
   // Whether a `break` or `continue` in it goes on somewhere outside of it. With a label it could always.
@@ -928,22 +971,73 @@ export function translate(configPath: string, readSource: (file: string) => stri
   for (const f of readFns) walk(f, (n) => { if (!ts.isCallExpression(n) || !((pathOf(n.expression) ?? '') in config.effects)) return; const on = strip(n.expression); if (!ts.isPropertyAccessExpression(on)) return; const p = pathOf(on.expression)!.split('.').at(-1)!; held.set(p, [...(held.get(p) ?? []), checker.getTypeAtLocation(on.expression)]); });
   const couldBe = (n: ts.Identifier): boolean => !config.byType || (held.get(n.text) ?? []).some((t) => checker.isTypeAssignableTo(checker.getTypeAtLocation(n), t));
   // Where something shared is used: in what was read, by the name that the settings have. Anywhere else, only to call what the settings say is harmless.
-  const isType = (n: ts.Node): boolean => ts.isPartOfTypeNode(n) || ts.isTypeQueryNode(n.parent) || ts.isTypeElement(n.parent), up = (n: ts.Node): ts.Node => (ts.isParenthesizedExpression(n.parent) || ts.isNonNullExpression(n.parent) || ts.isAsExpression(n.parent) || ts.isSatisfiesExpression(n.parent) ? up(n.parent) : n);
-  const onlyNames = (n: ts.Node): boolean => ts.isImportSpecifier(n.parent) || ts.isImportClause(n.parent) || ts.isNamespaceImport(n.parent) || ts.isNamespaceExport(n.parent) || ts.isExportSpecifier(n.parent) || ts.isExportAssignment(n.parent) || ((ts.isVariableDeclaration(n.parent) || ts.isFunctionDeclaration(n.parent) || ts.isClassDeclaration(n.parent) || (ts.isBindingElement(n.parent) && n.parent.propertyName !== n)) && n.parent.name === n);
   const holdsShared = (s: ts.Symbol, seen = new Set<ts.Symbol>()): boolean => isFile(s) && !seen.has(s) && !!seen.add(s) && checker.getExportsOfModule(s).some((x) => shared.has(target(x)) || holdsShared(target(x), seen)); // also in a file that it passes on
-  const elsewhere = new Map<string, ts.Node>(), followShared = (n: ts.Node): void => {
+  const elsewhere = new Map<string, ts.Node>(), note = (path: string, n: ts.Node) => elsewhere.set(path, elsewhere.get(path) ?? n), isHarmless = (path: string) => config.harmless?.includes(path);
+  // `at` is the store that `path` stands for, or was made there. What is done with it?
+  const usedAs = (at: ts.Node): { at: ts.Node; more: string[] } => { const more: string[] = []; while (ts.isPropertyAccessExpression(at.parent) && at.parent.expression === at) { more.push(at.parent.name.text); at = up(at.parent); } return { at, more }; };
+  const LATER = /^(then|catch|finally)$/; // `getBank().then((b) => …)` gives the store to a function
+  const usesToo = (path: string, n: ts.Node) => stop(`${config.entry.function} uses \`${path}\` too, and what is done with it here isn't in the claim`, n);
+  const justHarmless = (path: string, n: ts.Node, start: ts.Node): void => { // only what the settings call harmless
+    const { at, more } = usedAs(start), called = [path, ...more].join('.'); if (!more.length || LATER.test(more[0]) || !ts.isCallExpression(at.parent) || at.parent.expression !== at || called in config.effects) return usesToo(path, n); if (!isHarmless(called)) note(called, n);
+  };
+  const followShared = (n: ts.Node): void => {
     if (ts.isStringLiteralLike(n) && ts.isCallExpression(n.parent) && n.parent.arguments[0] === n) { const s = checker.getSymbolAtLocation(n); if (s && holdsShared(target(s))) stop(`this file has something that ${config.entry.function} uses, and is loaded while the program runs`, n.parent); }
     if (!ts.isIdentifier(n) || isType(n) || onlyNames(n) || madeIn.some((m) => inside(n, m))) return; const s = symbolOf(n); if (!s) return;
-    let at = up(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n); const sibling = siblings.get(s), path = shared.get(s) ?? sibling, more: string[] = [];
-    if (path === undefined) { if (holdsShared(s) && !(ts.isPropertyAccessExpression(at.parent) && at.parent.expression === at)) stop(`\`${n.text}\` is handed on whole, and has something that ${config.entry.function} uses`, n); return; }
-    const top = at; while (ts.isPropertyAccessExpression(at.parent) && at.parent.expression === at) { more.push(at.parent.name.text); at = up(at.parent); }
-    if (sibling !== undefined && s.declarations?.some((d) => d.getSourceFile() === n.getSourceFile())) return; // how the store itself is made
-    const called = [path, ...more].join('.'), harmless = config.harmless?.includes(called);
-    if (covered(n)) { if (sibling !== undefined ? !harmless : pathOf(top) !== path) stop(sibling !== undefined ? `the settings don't say what \`${called}\` does: name it in "effects", or in "harmless" if it changes nothing that matters` : `this is \`${path}\` under another name`, n); return; }
-    if (ts.isCallExpression(at.parent) && at.parent.expression === at) { if (harmless) return; if (!(called in config.effects)) { elsewhere.set(called, elsewhere.get(called) ?? n); return; } }
-    stop(`${config.entry.function} uses \`${path}\` too, and what is done with it here isn't in the claim`, n);
+    const top = up(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n), sibling = siblings.get(s), path = shared.get(s) ?? sibling, store = kept.get(s);
+    if (path === undefined) {
+      if (holdsShared(s) && !(ts.isPropertyAccessExpression(top.parent) && top.parent.expression === top)) stop(`\`${n.text}\` is handed on whole, and has something that ${config.entry.function} uses`, n);
+      if (store !== undefined && !insideOf.some((m) => inside(n, m))) { const called = [n.text, ...usedAs(top).more].join('.'); if (!isHarmless(called)) note(called, n); } return; // what the store keeps in memory
+    }
+    if (sibling !== undefined) { // also `admin.forget`, if `admin` is in the same file as the store
+      if (s.declarations?.some((d) => d.getSourceFile() === n.getSourceFile())) return; const called = [path, ...usedAs(top).more].join('.'); if (isHarmless(called)) return; // how the store itself is made
+      if (covered(n)) stop(`the settings don't say what \`${called}\` does: name it in "effects", or in "harmless" if it changes nothing that matters`, n); note(called, n); return;
+    }
+    if (givers.has(s)) { // `getBank()` gives the store to others, and so can `new Logged()`
+      if (covered(n)) stop(`this is \`${path}\` under another name`, n); const call = top.parent; if (!ts.isCallExpression(call) || call.expression !== top) return usesToo(path, n); const at = up(call); return justHarmless(path, n, ts.isAwaitExpression(at.parent) ? up(at.parent) : at);
+    }
+    if (covered(n)) { if (pathOf(top) !== path) stop(`this is \`${path}\` under another name`, n); return; }
+    const { at, more } = usedAs(top), called = [path, ...more].join('.'); if (ts.isCallExpression(at.parent) && at.parent.expression === at) { if (isHarmless(called)) return; if (!(called in config.effects)) { note(called, n); return; } }
+    usesToo(path, n);
   };
-  if (shared.size) for (const f of project) walk(f, followShared);
+  // ---- what could be the store ----
+  // `const bank = banks.get('a')`: nobody sees here what that is, so whatever has the same `refund` could be the same bank. Not if it is certainly
+  // another one: made with `new` or written out here, or got in the same way with something else, as in `banks.get('b')`.
+  const fixed = (e: ts.Node): unknown => { const x = strip(e); if (ts.isStringLiteralLike(x) || ts.isNumericLiteral(x)) return x.text; if (x.kind === ts.SyntaxKind.TrueKeyword || x.kind === ts.SyntaxKind.FalseKeyword) return x.kind; return undefined; };
+  const differ = (a: ts.Node, b: ts.Node): boolean => {
+    const x = strip(a), y = strip(b); if (fixed(x) !== undefined && fixed(y) !== undefined) return fixed(x) !== fixed(y); const env = /^process\.env\.(\w+)$/, [v, w] = [env.exec(x.getText()), env.exec(y.getText())]; if (v && w) return v[1] !== w[1]; // two addresses
+    if (ts.isIdentifier(x) && ts.isIdentifier(y)) { const s = symbolOf(x), t = symbolOf(y), made = (z?: ts.Symbol) => !!z?.declarations?.some((d) => ts.isClassDeclaration(d) || (topLevel(d) && constant(z) && !!(d as ts.VariableDeclaration).initializer && ts.isNewExpression(strip((d as ts.VariableDeclaration).initializer!)))); return s !== t && made(s) && made(t); }
+    if (!ts.isCallExpression(x) || !ts.isCallExpression(y)) return false; const [f, g] = [strip(x.expression), strip(y.expression)], name = (z: ts.Node) => symbolOf(ts.isPropertyAccessExpression(z) ? z.name : z); if (!name(f) || name(f) !== name(g)) return false;
+    return x.arguments.length !== y.arguments.length || x.arguments.some((v, i) => differ(v, y.arguments[i])) || (ts.isPropertyAccessExpression(f) && ts.isPropertyAccessExpression(g) && differ(f.expression, g.expression));
+  };
+  const isAnother = (node: ts.Node, u: Unseen, been = new Set<ts.Node>()): boolean => {
+    const e = strip(node); if (been.has(e)) return true; been.add(e); const go = (x: ts.Node) => isAnother(x, u, been);
+    if (ts.isNewExpression(e) || isBody(e) || ts.isObjectLiteralExpression(e) || ts.isArrayLiteralExpression(e) || e.kind === ts.SyntaxKind.ThisKeyword || e.kind === ts.SyntaxKind.NullKeyword) return true;
+    if (ts.isConditionalExpression(e)) return go(e.whenTrue) && go(e.whenFalse); if (ts.isBinaryExpression(e)) return go(e.left) && go(e.right); if (ts.isAwaitExpression(e)) return go(e.expression);
+    if (ts.isCallExpression(e)) {
+      if (differ(e, u.e)) return true; const b = bodyOf(e.expression); if (!b || ts.isClassLike(b) || b.asteriskToken) return false; if (!ts.isBlock(b.body!)) return go(b.body!);
+      let any = false, all = true; own(b.body!, (n) => { if (ts.isReturnStatement(n) && n.expression) { any = true; all &&= go(n.expression); } return false; }); return any && all;
+    }
+    if (ts.isIdentifier(e)) {
+      const s = symbolOf(e), d = s?.declarations?.[0]; if (!s || !d || shared.has(s) || program.isSourceFileDefaultLibrary(d.getSourceFile()) || ts.isClassDeclaration(d) || ts.isFunctionDeclaration(d)) return true; // what is shared is followed by its name
+      return ts.isVariableDeclaration(d) && !ts.isForOfStatement(d.parent.parent) && !ts.isForInStatement(d.parent.parent) && !ts.isCatchClause(d.parent) && [...(d.initializer ? [d.initializer] : []), ...newValues(s)].every(go);
+    }
+    if (ts.isPropertyAccessExpression(e)) { const d = symbolOf(e.name)?.valueDeclaration; return !!d && (ts.isPropertyAssignment(d) ? go(d.initializer) : ts.isShorthandPropertyAssignment(d) && go(d.name)); }
+    return false;
+  };
+  const couldBeIt = (n: ts.Node): void => {
+    if (!(ts.isIdentifier(n) || ts.isCallExpression(n) || ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) || isType(n) || onlyNames(n) || ((n.parent as { name?: ts.Node }).name === n && !ts.isShorthandPropertyAssignment(n.parent)) || (ts.isPropertyAssignment(n.parent) && n.parent.name === n) || (ts.isBindingElement(n.parent) && n.parent.propertyName === n) || [...madeIn, ...insideOf.filter((m) => !ts.isSourceFile(m))].some((m) => inside(n, m))) return;
+    for (const u of unseen) {
+      const same = ts.isCallExpression(n) && ts.isCallExpression(strip(u.e)) && sameCall(n, strip(u.e) as ts.CallExpression); if (!u.method) { if (same && !differ(n, u.e)) mayBe(u, n); continue; }
+      if (u.maker && !same) { const at = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, top = up(at); if (ts.isIdentifier(n) && symbolOf(n) === u.maker && !(ts.isCallExpression(top.parent) && top.parent.expression === top)) mayBe(u, n); continue; } // handed on
+      const t = checker.getNonNullableType(ts.isIdentifier(n) && ts.isShorthandPropertyAssignment(n.parent) ? checker.getTypeOfSymbol(symbolOf(n)!) : checker.getTypeAtLocation(n)), parts = t.isUnion() ? t.types : [t];
+      if (!parts.some((x) => { const m = checker.getPropertyOfType(x, u.method!); return !!m && (u.declared.length ? !!m.declarations?.some((d) => u.declared.includes(d)) : x === u.holder) && (checker.isTypeAssignableTo(x, u.holder) || checker.isTypeAssignableTo(u.holder, x)); }) || isAnother(n, u)) continue;
+      const at = up(n), start = ts.isAwaitExpression(at.parent) ? up(at.parent) : at, used = usedAs(start), called = [u.p, ...used.more].join('.');
+      if (!used.more.length || LATER.test(used.more[0]) || !ts.isCallExpression(used.at.parent) || used.at.parent.expression !== used.at || called in config.effects) mayBe(u, n); else if (!isHarmless(called)) note(called, n);
+    }
+  };
+  const mayBe = (u: Unseen, n: ts.Node) => stop(`this could be the same as \`${u.p}\`, which ${config.entry.function} uses: the tool can't see what \`${u.e.getText().replace(/\s+/g, ' ').slice(0, 60)}\` (${where(u.e)}) gives`, n);
+  const sameCall = (a: ts.CallExpression, b: ts.CallExpression): boolean => { const name = (c: ts.CallExpression) => { const e = strip(c.expression); return symbolOf(ts.isPropertyAccessExpression(e) ? e.name : e); }, s = name(a); return !!s && s === name(b); }; // both call the same function
+  if (shared.size) for (const f of project) walk(f, (n) => { followShared(n); if (unseen.length) couldBeIt(n); });
   if (elsewhere.size) stop(`${config.entry.function} isn't the only one that uses ${elsewhere.size > 1 ? 'these' : 'this'}: ${[...elsewhere].map(([p, n]) => `\`${p}\` (${where(n)})`).join(', ')}. If ${elsewhere.size > 1 ? 'they change' : 'it changes'} nothing that matters here, say so in the settings: "harmless": ${JSON.stringify([...(config.harmless ?? []), ...elsewhere.keys()])}`, [...elsewhere.values()][0]);
   if (plain && entryName) for (const f of readFns) walk(f, (n) => { if (ts.isIdentifier(n) && n !== entryName && symbolOf(n) === symbolOf(entryName)) stop(`${config.entry.function} calls itself, which is outside the subset`, n); });
   // nothing that matters was left out, anywhere
