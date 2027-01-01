@@ -179,13 +179,14 @@ doesn't change anything here, put it in `"harmless": ["store.log"]`.
 
 ### What the code has to look like
 
-- One of these three forms:
+- One of these four forms:
   - A function at the top of a file that is given its store and its bank, and gives back the function that handles one request: `makeRefunds({ refunds, bank })` above. All forms like `make(o)`, `make({ store, bank })`
     and `make(store, bank)` work. The function that it gives back is an arrow function.
   - A function at the top of a file that handles one request itself. Its store and its bank are imported or stand at the top of the file.
   - A route of a web server, such as `app.post('/refund', async (req, res) => { … })`, with a store and a bank like that. Or a function that is given to a framework in the same way:
     `export const refund = onRequest(async (req, res) => { … })`.
     The route can also stand in a function that is given the store and the bank, or makes them: `export function routes(app, { refunds, bank }) { app.post('/refund', …) }`.
+  - A method of a class at the top of a file. The class has its store and its bank, as in `this.bank`, or they are imported.
 - A function at the top of a file is written as `function`, or as an arrow function in a `const`, with or without `return`.
 - Every call that matters is awaited right where it is made.
 - The store isn't given to other functions or put into other objects. Functions inside `make…` can use it, and so can functions next to one that handles a request itself, if they
@@ -277,6 +278,34 @@ You can keep such a type if you look as well. A part of the path, such as `:orde
 For a route, the settings have `"route": "POST /refund"` in the place of `"function"`. If the route
 names a function, as in `app.post('/refund', refund)`, they have that function.
 
+And this is the refund as a method of a class:
+
+```ts
+import type { Bank, Refunds } from './services.js';
+
+export class Shop {
+  constructor(private readonly refunds: Refunds, private readonly bank: Bank) {}
+
+  async refund(order: string) {
+    if (!(await this.refunds.claim(order))) return 'already paid back';
+    await this.pay(order);
+    return 'paid back';
+  }
+
+  private async pay(order: string) {
+    await this.bank.refund(order);
+  }
+}
+```
+
+In the settings, the function is `"Shop.refund"`, and the calls are `"this.refunds.claim"` and `"this.bank.refund"`. Each `new Shop(…)` has to get the same store, and a store that the class makes itself, such as
+`private readonly seen = new Set<string>()`, is only accepted if there is one `new Shop(…)`, when the program starts. This is what the class has to look like:
+
+- What else pays, such as `pay` here, is `private`. Otherwise others can call it without the claim.
+- Nobody takes the method out of its object, as in `app.post('/refund', shop.refund)`: it could be called for another one. Write `(order) => shop.refund(order)`, or make it an arrow function: `refund = async (order: string) => { … }`.
+- `this` is only used for its parts, such as `this.bank`. The tool can't follow an object that is given away as a whole, or that is called `any`.
+- It doesn't use `extends`, `static`, or a decorator such as `@Injectable()`. The tool doesn't know those yet.
+
 [`examples/shop`](examples/shop) has a small program for each claim that you can copy.
 
 ### If it says REFUSED
@@ -284,8 +313,6 @@ names a function, as in `app.post('/refund', refund)`, they have that function.
 The tool doesn't know something in your code, or in the settings, and says where. It never guesses. Often it helps to move the part that matters into a smaller function.
 
 In a large project, the place can be in a file that has nothing to do with yours, such as a test that uses `Function`. If that file never runs together with the program, name it or its folder: `"ignoreFiles": ["src/__tests__"]`.
-
-The methods of a class can't be read yet. That comes next. Until then, put what it does into a function at the top of the file, with a store that is imported, and let the method call that.
 
 ### If it says that the claim isn't proved
 
