@@ -222,6 +222,7 @@ It follows them through your own functions and classes too, such as `getBank()`.
 Two kinds of files need a word from you:
 
 - **Files that `tsconfig.json` leaves out**, such as a script or JavaScript. If one of them uses the store, the tool stops and tells you which. Add it to `tsconfig.json`.
+  A script that imports what was compiled, such as `../dist/services.js`, is traced back with `"outDir"`. If something else than `tsc` makes your files, the tool doesn't know where they come from.
 - **Tests**, which never run together with the real program. Name them, or their folder: `"ignoreFiles": ["test"]`. Nothing checks that either.
 
 And this is the refund as a route. It works the same with Express, Hono, Fastify and others like them, because the tool doesn't have to know what the server does: a request can be
@@ -259,7 +260,13 @@ export function routes(app: App, { refunds, bank }: { refunds: Refunds; bank: Ba
 
 All that this function does with `refunds` and `bank` counts. If another route in there pays too, the tool stops and shows where. If it only reads, put that in `"harmless"`.
 
-What comes with a request can be anything, so look at it first, as with `typeof` here. For a route, the settings have `"route": "POST /refund"` in the place of `"function"`. If the route
+**Something that is made in such a function belongs to one call of it.** With `const seen = new Set<string>()` in `routes(app, bank)` or `makeRefunds(bank)`, a second call has another `seen`, and would pay the same order again. So
+the tool only accepts that if the function is called once, when the program starts. Otherwise make it at the top of the file. If nothing in your project calls the function, the proof is about one call of it.
+
+What comes with a request can be anything, so look at it first, as with `typeof` here. `req.body.order as string` is no check: it only says so, and somebody can send a list. The tool stops there, and also at
+`const order: string = req.body.order`. What a package says about its own types is believed.
+
+For a route, the settings have `"route": "POST /refund"` in the place of `"function"`. If the route
 names a function, as in `app.post('/refund', refund)`, they have that function.
 
 [`examples/shop`](examples/shop) has a small program for each claim that you can copy.
@@ -289,8 +296,9 @@ first, `const id = request.id`, and use that.
   objects stand for the same database.
 - Anything about what a store does inside. With `export const bank = { refund: (order: string) => stripe.refunds.create(order) }`, the tool knows that `bank.refund` pays, because your settings say so.
   It doesn't look for other files that call `stripe.refunds.create` themselves. So let everything that pays go through `bank`.
+  The same goes for what a store remembers. A `Set`, a map, a list or an object in your project is followed. But if it keeps an object of your own class or the cache of a package, a file that empties that one, as with `cache.clear()`, isn't seen.
 - Anything about code outside this folder, such as another package, or in files that are neither TypeScript nor JavaScript, such as `.vue` and `.svelte`.
-- Anything about two copies of your function that share a store and have different limits, or about a limit that is `NaN`.
+- Anything about two copies of your function that share a store and have different limits. If it makes its store itself, it has to be called once: see above. Nor anything about a limit that is `NaN`.
 - Anything about rounding. `number` is exact in Lean, so count in whole cents.
 - That the store keeps what it was told. One that is only in memory forgets everything when the server starts again.
 - That something good happens. It only says that the bad thing never does.
