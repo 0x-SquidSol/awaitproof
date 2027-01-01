@@ -302,6 +302,26 @@ L.push(
   ['functions of a file, and the default', '`default.forget`', { a: 'import { claim } from \'./db.js\';\nimport { bank } from \'./things.js\';\nexport async function refund(order: string) ' + B.replace('db.claim', 'claim'), things: THINGS, db: 'const seen = new Set<string>();\nexport async function claim(o: string): Promise<boolean> { if (seen.has(o)) return false; seen.add(o); return true; }\nconst forget = (o: string) => { seen.delete(o); };\nexport default { forget };', b: 'import x from \'./db.js\';\nexport const f = () => x.forget(\'x\');' }, { effects: { claim: 'take', 'bank.refund': 'pay' } }],
   ['functions of a file, and a number', 'proved', { a: 'import { claim } from \'./db.js\';\nimport { bank } from \'./things.js\';\nexport async function refund(order: string) ' + B.replace('db.claim', 'claim'), things: THINGS, db: 'const seen = new Set<string>();\nexport async function claim(o: string): Promise<boolean> { if (seen.has(o)) return false; seen.add(o); return true; }\nconst forget = (o: string) => { seen.delete(o); };\nexport const MOST = 3;', b: 'import { MOST } from \'./db.js\';\nexport const f = () => MOST;' }, { effects: { claim: 'take', 'bank.refund': 'pay' } }],
 );
+// Files that tsconfig.json leaves out can use the store as well.
+L.push(
+  ['not in the program: JavaScript', '"ignoreFiles": ["src/c.js"]', more(F, undefined), { extra: { 'c.js': 'import { bank } from \'./things.js\';\nbank.refund(\'x\');' } }],
+  ['not in the program: JavaScript that uses something else', 'proved', more(F, undefined), { extra: { 'c.js': 'import { refund } from \'./a.js\';\nrefund(\'x\');' } }],
+  ['not in the program: JavaScript made from a file', 'proved', more(F, 'export {};'), { extra: { 'b.js': 'import { bank } from \'./things.js\';\nexport const f = bank;', 'things.js': 'export const bank = {};' } }],
+  ['not in the program: JavaScript, with require', 'tsconfig.json leaves it out', more(F, undefined), { extra: { 'c.cjs': 'const { bank } = require(\'./things.js\');\nbank.refund(\'x\');' } }],
+  ['not in the program: JavaScript, loaded while running', 'tsconfig.json leaves it out', more(F, undefined), { extra: { 'c.mjs': 'const { bank } = await import(\'./things.js\');\nbank.refund(\'x\');' } }],
+  ['not in the program: JavaScript that passes it on', 'tsconfig.json leaves it out', more(F, undefined), { extra: { 'c.js': 'export * from \'./things.js\';' } }],
+  ['not in the program: JavaScript, through another file', 'tsconfig.json leaves it out', more(F, 'export { bank as money } from \'./things.js\';'), { extra: { 'c.js': 'import { money } from \'./b.js\';\nmoney.refund(\'x\');' } }],
+  ['not in the program: a script', '"ignoreFiles": ["scripts/fix.ts"]', more(F, undefined), { extra: { '../scripts/fix.ts': 'import { bank } from \'../src/things.js\';\nbank.refund(\'x\');' }, include: ['src'] }],
+  ['not in the program: a script, only a type', 'proved', more(F, undefined), { extra: { '../scripts/fix.ts': 'import type { Bank } from \'../src/things.js\';\nimport { type Db } from \'../src/things.js\';\nexport const f = (b: Bank) => b;' }, include: ['src'] }],
+  ['not in the program: a script, ignored', 'proved', more(F, undefined), { extra: { '../scripts/fix.ts': 'import { bank } from \'../src/things.js\';\nbank.refund(\'x\');' }, include: ['src'], ignoreFiles: ['scripts/fix.ts'] }],
+  ['not in the program: a folder, ignored', 'proved', more(F, undefined), { extra: { '../test/a/fix.ts': 'import { bank } from \'../../src/things.js\';\nbank.refund(\'x\');' }, include: ['src'], ignoreFiles: ['test/'] }],
+  ['not in the program: another one, ignored', '"ignoreFiles": ["test","scripts/fix.ts"]', more(F, undefined), { extra: { '../scripts/fix.ts': 'import { bank } from \'../src/things.js\';\nbank.refund(\'x\');', '../test/a.ts': 'import { bank } from \'../src/things.js\';\nbank.refund(\'x\');' }, include: ['src'], ignoreFiles: ['test'] }],
+  ['not in the program: a test that tsconfig.json has, ignored', 'proved', more(F, undefined), { extra: { 'a.test.ts': 'import { bank } from \'./things.js\';\nbank.refund(\'x\');' }, ignoreFiles: ['src/a.test.ts'] }],
+  ['not in the program: ignored, but used', 'but another file of the program uses', more(F, 'import \'./c.js\';'), { extra: { 'c.ts': 'import { bank } from \'./things.js\';\nbank.refund(\'x\');' }, ignoreFiles: ['src/c.ts'] }],
+  ['not in the program: ignored, and not there', 'there is no `test`', more(F, undefined), { extra: {  }, ignoreFiles: ['test'] }],
+  ['not in the program: JavaScript that calls the same package', 'tsconfig.json leaves it out', more(F, undefined, THINGS.replace(', bank: Bank = connect()', '').replace(/^/, `import { getBank } from 'fire';\n`) + 'export const bank = getBank();'), { extra: { 'fire.d.ts': 'declare module \'fire\' { export function getBank(a?: string): { refund(o: string): Promise<void> } }', 'c.js': 'import { getBank } from \'fire\';\ngetBank().refund(\'x\');' } }],
+  ['not in the program: JavaScript with a function of the same name', 'proved', more(F, undefined, THINGS.replace(', bank: Bank = connect()', '').replace(/^/, `import { getBank } from 'fire';\n`) + 'export const bank = getBank();'), { extra: { 'fire.d.ts': 'declare module \'fire\' { export function getBank(a?: string): { refund(o: string): Promise<void> } }', 'c.js': 'const getBank = () => 1;\ngetBank();' } }],
+);
 // Each case is a project of its own. Four processes share them, and Lean looks at all that one of them has at once.
 if (!process.argv[2]) {
   const ran = await Promise.all([0, 1, 2, 3].map((k) => new Promise<{ code: unknown; out: string }>((done) => execFile(process.execPath, [import.meta.filename, `${k}`], { maxBuffer: 1e8 }, (e, a, b) => done({ code: e ? (e.code ?? 1) : 0, out: a + b }))))); fs.rmSync(dir, { recursive: true, force: true });
@@ -311,8 +331,8 @@ L.splice(0, L.length, ...L.filter((_, i) => i % 4 === Number(process.argv[2])));
 const lines = ['import Awaitproof.ProveClaim', 'open Awaitproof.Claims'], got: string[] = []; let bad = 0;
 try {
   L.forEach(([what, , files, set = {}], i) => {
-    const { extra = {}, outside, ...rest } = set as { extra?: Record<string, string>; outside?: string }, project = path.join(dir, `${i}`), put = (f: string, t: string) => { fs.mkdirSync(path.dirname(path.join(project, f)), { recursive: true }); fs.writeFileSync(path.join(project, f), t); };
-    put('package.json', '{ "type": "module" }'); put('tsconfig.json', JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, noEmit: true, types: [], jsx: 'preserve' } }));
+    const { extra = {}, outside, include, ...rest } = set as { extra?: Record<string, string>; outside?: string; include?: string[] }, project = path.join(dir, `${i}`), put = (f: string, t: string) => { fs.mkdirSync(path.dirname(path.join(project, f)), { recursive: true }); fs.writeFileSync(path.join(project, f), t); };
+    put('package.json', '{ "type": "module" }'); put('tsconfig.json', JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, noEmit: true, types: [], jsx: 'preserve' }, include }));
     for (const [f, t] of Object.entries({ ...files, ...extra })) put(`src/${f.includes('.') ? f : `${f}.ts`}`, t); if (outside) put('lib/z.ts', outside);
     try {
       const t = translate(path.join(project, 'awaitproof.json'), undefined, { claim: 'once', entry: { file: 'src/a.ts', function: 'refund' }, effects: E1, ...rest, namespace: `V${i}` });

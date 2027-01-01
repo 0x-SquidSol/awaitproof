@@ -8,8 +8,8 @@ import { CLAIMS, type Config, type Given, parse, Refused, translate } from './ov
 
 export const FILE = 'awaitproof.json';
 /** One proof in `awaitproof.json`. */
-export type Proof = Required<Pick<Given, 'entry' | 'effects'>> & Partial<Pick<Config, 'claim' | 'limit' | 'effectArgs' | 'harmless' | 'files' | 'wholeProgram'>>;
-const KNOWN = ['claim', 'limit', 'entry', 'effects', 'effectArgs', 'harmless', 'files', 'wholeProgram'];
+export type Proof = Required<Pick<Given, 'entry' | 'effects'>> & Partial<Pick<Config, 'claim' | 'limit' | 'effectArgs' | 'harmless' | 'ignoreFiles' | 'files' | 'wholeProgram'>>;
+const KNOWN = ['claim', 'limit', 'entry', 'effects', 'effectArgs', 'harmless', 'ignoreFiles', 'files', 'wholeProgram'];
 /** `proved`: Lean checked the proof. `open`: there is none, and `after` are the calls after which it was lost, or none if that was at the start. `refused`: the tool can't read the
  *  code or the settings. `failed`: something else went wrong, so nothing is known. */
 export type Result = { name: string; proof: Proof } & ({ is: 'proved' } | { is: 'open'; after: { call: string; at: string }[] } | { is: 'refused'; why: string } | { is: 'failed'; why: string });
@@ -35,7 +35,7 @@ function wrong(p: any): string | undefined {
   for (const k of Object.keys(p.entry)) if (!['file', 'function', 'route'].includes(k)) return `there is no setting "${k}" in "entry", only file, function and route`;
   if (!record(p.effects, (x) => typeof x === 'string')) return '"effects" has to say which calls matter, such as {"bank.refund": "pay"}';
   if (p.effectArgs !== undefined && !record(p.effectArgs, (x) => Array.isArray(x) && x.every((n) => Number.isInteger(n) && n >= 0))) return '"effectArgs" has to say which arguments count, from 0, such as {"bank.refund": [1]}';
-  for (const k of ['harmless', 'files', 'wholeProgram']) if (p[k] !== undefined && !texts(p[k])) return `"${k}" has to be a list of texts`;
+  for (const k of ['harmless', 'ignoreFiles', 'files', 'wholeProgram']) if (p[k] !== undefined && !texts(p[k])) return `"${k}" has to be a list of texts`;
   if (p.claim === 'limit' && p.limit === undefined) return '"limit" has to say what the limit is: the name of a constant or a parameter, such as "LIMIT", or a number';
   if (p.claim !== 'limit' && p.limit !== undefined) return `"limit" is only for the claim "limit", and this is "${p.claim}"`;
   return undefined;

@@ -17,6 +17,7 @@ export type Config = {
   limit?: string | number; // for the claim `limit`: a `const` at the top or at the start of the entry, a parameter of the entry, or a number. Only for `theorem`, below.
   project?: boolean; // `wholeProgram` wasn't given, so the files that tsconfig.json names belong to it too
   byType?: boolean; // the names in `guarded` were made from `effects`, so another thing with that name only counts if it could be the same by its type
+  ignoreFiles?: string[]; // files and folders that never run together with the program, such as tests: what they do with a store doesn't count
   harmless?: string[]; // what else can be called on something that holds guarded state, and doesn't change what the claim is about
   options: Record<string, string[]>; // for a page of one's own: `{"o": ["limit"]}` takes it for granted that `o.limit` stays the same. The tool only looks whether this code changes it.
   types: Record<string, string>; effects: Record<string, string>; effectArgs?: Record<string, number[]>; guarded: Record<string, string>;
@@ -87,10 +88,11 @@ function settings(configPath: string, given?: Given): Config {
 export function translate(configPath: string, readSource: (file: string) => string | undefined = () => undefined, given?: Given): { lean: string; report: string[]; theorem?: string; places: { call: string; at: string }[] } {
   const config = settings(configPath, given), ready = config.claim ? CLAIMS[config.claim] : undefined, root = path.resolve(path.dirname(configPath), config.root), abs = (f: string) => path.resolve(root, f).replace(/\\/g, '/');
   const tsconfig = ts.parseJsonConfigFileContent(ts.readConfigFile(abs('tsconfig.json'), ts.sys.readFile).config, ts.sys, root);
-  const all = config.wholeProgram.flatMap((d) => ts.sys.readDirectory(abs(d), ['.ts', '.tsx', '.mts', '.cts'])).map((f) => f.replace(/\\/g, '/'));
+  const ignored = (config.ignoreFiles ?? []).map((f) => abs(f).replace(/\/$/, '')), isIgnored = (f: string) => ignored.some((i) => f === i || f.startsWith(`${i}/`));
+  const all = config.wholeProgram.flatMap((d) => ts.sys.readDirectory(abs(d), ['.ts', '.tsx', '.mts', '.cts'])).map((f) => f.replace(/\\/g, '/')).filter((f) => !isIgnored(f));
   const host = ts.createCompilerHost(tsconfig.options), real = host.getSourceFile.bind(host);
   host.getSourceFile = (f, v, ...r) => { const text = readSource(path.relative(root, f).replace(/\\/g, '/')); return text === undefined ? real(f, v, ...r) : ts.createSourceFile(f, text, v, true); };
-  const program = ts.createProgram([...new Set([...all, ...(config.project && ready ? tsconfig.fileNames.map((f) => f.replace(/\\/g, '/')) : [])])], tsconfig.options, host), checker = program.getTypeChecker(), source = (f: string) => program.getSourceFile(abs(f)) ?? stop(`no such file: ${f}`);
+  const program = ts.createProgram([...new Set([...all, ...(config.project && ready ? tsconfig.fileNames.map((f) => f.replace(/\\/g, '/')) : [])])].filter((f) => !isIgnored(f)), tsconfig.options, host), checker = program.getTypeChecker(), source = (f: string) => program.getSourceFile(abs(f)) ?? stop(`no such file: ${f}`);
   const report: string[] = [], seen = new Set<ts.Node>(), receipt = config.receipt ?? { field: '', type: '', optional: [] }, holders = new RegExp(`\\b(${(config.holders ?? []).join('|') || '(?!)'})\\b`);
   const sending = (n: ts.Node): boolean => !!config.sends && ts.isCallExpression(n) && new RegExp(config.sends).test(n.expression.getText());
 
@@ -143,6 +145,10 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const walk = (n: ts.Node, f: (n: ts.Node) => void) => { f(n); ts.forEachChild(n, (c) => walk(c, f)); };
   const own = (n: ts.Node, f: (n: ts.Node) => boolean): boolean => { if (f(n)) return true; let r = false; ts.forEachChild(n, (c) => { if (!ts.isFunctionLike(c)) r ||= own(c, f); }); return r; };
   const project = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f) && !program.isSourceFileFromExternalLibrary(f)); // what is a part of this project
+  for (const [i, f] of (config.ignoreFiles ?? []).entries()) {
+    if (!ts.sys.fileExists(ignored[i]) && !ts.sys.directoryExists(ignored[i])) stop(`there is no \`${f}\`, which "ignoreFiles" names`);
+    const used = project.find((x) => isIgnored(x.fileName) && (x.fileName === ignored[i] || x.fileName.startsWith(`${ignored[i]}/`))); if (used) stop(`"ignoreFiles" names \`${f}\`, but another file of the program uses \`${path.relative(root, used.fileName).replace(/\\/g, '/')}\``);
+  }
   for (const f of project) walk(f, (n) => {
     if (ts.isIdentifier(n) && isWritten(n)) { const s = symbolOf(n); if (s) assigned.add(s); }
     if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && isWritten(n)) { const s = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(n) ? n.name : n.argumentExpression); if (s) setFields.add(s); }
@@ -1038,6 +1044,34 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const mayBe = (u: Unseen, n: ts.Node) => stop(`this could be the same as \`${u.p}\`, which ${config.entry.function} uses: the tool can't see what \`${u.e.getText().replace(/\s+/g, ' ').slice(0, 60)}\` (${where(u.e)}) gives`, n);
   const sameCall = (a: ts.CallExpression, b: ts.CallExpression): boolean => { const name = (c: ts.CallExpression) => { const e = strip(c.expression); return symbolOf(ts.isPropertyAccessExpression(e) ? e.name : e); }, s = name(a); return !!s && s === name(b); }; // both call the same function
   if (shared.size) for (const f of project) walk(f, (n) => { followShared(n); if (unseen.length) couldBeIt(n); });
+  // ---- files that the program doesn't have ----
+  // tsconfig.json may leave out a script, and JavaScript. Such a file can import the store as well, and nobody looked at it.
+  if (shared.size && config.project) {
+    const SKIP = new Set(['node_modules', '.git', '.lake', '.next', '.nuxt', '.svelte-kit', '.turbo', '.cache', '.yarn', '.vercel']), options = { ...tsconfig.options, allowJs: true }, known = new Set(program.getSourceFiles().map((f) => abs(f.fileName)));
+    const isOurs = (s: ts.Symbol) => shared.has(s) || siblings.has(s) || kept.has(s) || holdsShared(s) || (isFile(s) && checker.getExportsOfModule(s).some((x) => siblings.has(target(x)) || kept.has(target(x))));
+    // `getFirestore()` from a package gives the same one to each file that calls it
+    const makers = unseen.flatMap((u) => (u.maker ? [{ name: u.maker.name, from: u.e.getSourceFile().statements.flatMap((x) => (ts.isImportDeclaration(x) && ts.isStringLiteral(x.moduleSpecifier) && !x.moduleSpecifier.text.startsWith('.') ? [x.moduleSpecifier.text] : [])) }] : []));
+    const look = (name: string): void => {
+      const text = readSource(path.relative(root, name).replace(/\\/g, '/')) ?? ts.sys.readFile(name); if (!text) return; const f = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
+      const say = (n: ts.Node) => stop(`this file uses something that ${config.entry.function} uses, and the tool doesn't read it, because tsconfig.json leaves it out. Add it there${/\.[cm]?jsx?$/.test(name) ? ', with "allowJs"' : ''}. If it never runs together with the program, such as a test, say so in the settings: "ignoreFiles": ${JSON.stringify([...(config.ignoreFiles ?? []), path.relative(root, name).replace(/\\/g, '/')])}`, n);
+      const from = (spec: ts.Node): { file?: ts.Symbol; name?: string } => { if (!ts.isStringLiteralLike(spec)) return {}; const to = ts.resolveModuleName(spec.text, name, options, ts.sys).resolvedModule?.resolvedFileName, at = to && program.getSourceFile(to); return { ...(at ? { file: checker.getSymbolAtLocation(at) } : {}), name: spec.text }; };
+      const packages = makers.length ? ts.preProcessFile(text, true, true).importedFiles.map((x) => x.fileName) : [], again = new Set(makers.filter((m) => m.from.some((x) => packages.includes(x))).map((m) => m.name));
+      walk(f, (n) => {
+        if (ts.isIdentifier(n) && again.has(n.text) && !onlyNames(n)) say(n);
+        if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require')) && n.arguments[0]) { const { file } = from(n.arguments[0]); if (file && isOurs(file)) say(n); }
+        if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) { const { file } = from(n.moduleReference.expression); if (file && isOurs(file) && !n.isTypeOnly) say(n); }
+        if (!(ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) || !n.moduleSpecifier) return; const c = ts.isImportDeclaration(n) ? n.importClause : n; if (!c || c.isTypeOnly) return; const { file } = from(n.moduleSpecifier); if (!file) return;
+        const names = ts.isImportDeclaration(n) ? n.importClause!.namedBindings : n.exportClause, wanted = [...(ts.isImportDeclaration(n) && n.importClause!.name ? ['default'] : []), ...(names && (ts.isNamedImports(names) || ts.isNamedExports(names)) ? names.elements.filter((x) => !x.isTypeOnly).map((x) => (x.propertyName ?? x.name).text) : [])];
+        if ((!names && ts.isExportDeclaration(n)) || (names && (ts.isNamespaceImport(names) || ts.isNamespaceExport(names)))) { if (isOurs(file)) say(n); }
+        for (const x of checker.getExportsOfModule(file)) if (wanted.includes(x.name) && isOurs(target(x))) say(n);
+      });
+    };
+    const go = (dir: string): void => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const at = `${dir}/${e.name}`; if (isIgnored(at)) continue; if (e.isDirectory()) { if (!SKIP.has(e.name)) go(at); continue; }
+      if (!/(?<!\.d)\.[cm]?[jt]sx?$/.test(e.name) || known.has(at) || known.has(at.replace(/js(x?)$/, 'ts$1')) || known.has(at.replace(/js$/, 'tsx'))) continue; look(at); // `a.js` next to `a.ts` is what was made from it
+    } };
+    go(abs('.'));
+  }
   if (elsewhere.size) stop(`${config.entry.function} isn't the only one that uses ${elsewhere.size > 1 ? 'these' : 'this'}: ${[...elsewhere].map(([p, n]) => `\`${p}\` (${where(n)})`).join(', ')}. If ${elsewhere.size > 1 ? 'they change' : 'it changes'} nothing that matters here, say so in the settings: "harmless": ${JSON.stringify([...(config.harmless ?? []), ...elsewhere.keys()])}`, [...elsewhere.values()][0]);
   if (plain && entryName) for (const f of readFns) walk(f, (n) => { if (ts.isIdentifier(n) && n !== entryName && symbolOf(n) === symbolOf(entryName)) stop(`${config.entry.function} calls itself, which is outside the subset`, n); });
   // nothing that matters was left out, anywhere
