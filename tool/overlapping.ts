@@ -808,6 +808,31 @@ export function translate(configPath: string, readSource: (file: string) => stri
   }
   // Whether this could be a promise. When its type says nothing, it could.
   const maybePromise = (n: ts.Node): boolean => { const t = checker.getTypeAtLocation(n); return (t.isUnion() ? t.types : [t]).some((x) => !!(x.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) || !!checker.getPropertyOfType(checker.getApparentType(x), 'then')); };
+  // `req.body.order as string` or `const order: string = req.body.order`: the type says a text, and nobody looked. If somebody sends `["x"]`, a `Set` never
+  // has that one. So what a claim is told is followed to where its type was only said. What a package or a parameter says about itself is believed.
+  const noType = (t: ts.Type) => !!(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)), isOf = (t: ts.Type, want: string): boolean => (t.isUnion() ? t.types : [t]).every((x) => !!(x.flags & ((want === 'Rat' ? ts.TypeFlags.NumberLike : ts.TypeFlags.StringLike) | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Never)) || (x.isIntersection() && x.types.some((y) => isOf(y, want))));
+  const wasChecked = (s: ts.Symbol, use: ts.Node, want: string): boolean => { // `if (typeof order !== 'string') return` stands before it, in a block around it
+    const not = (e: ts.Expression): boolean => { const x = strip(e); if (!ts.isBinaryExpression(x)) return false; if (x.operatorToken.kind === ts.SyntaxKind.BarBarToken) return not(x.left) || not(x.right); const [l, r] = [strip(x.left), strip(x.right)]; return (x.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken || x.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken) && ts.isTypeOfExpression(l) && ts.isIdentifier(strip(l.expression)) && symbolOf(strip(l.expression)) === s && ts.isStringLiteralLike(r) && r.text === (want === 'Rat' ? 'number' : 'string'); };
+    const ends = (x: ts.Statement): boolean => ts.isReturnStatement(x) || ts.isThrowStatement(x) || (ts.isBlock(x) && !!x.statements.length && ends(x.statements.at(-1)!));
+    if (!constant(s)) return false; for (let x = use; !ts.isSourceFile(x); x = x.parent) if (ts.isBlock(x.parent)) for (const y of x.parent.statements) { if (y === x) break; if (ts.isIfStatement(y) && not(y.expression) && ends(y.thenStatement)) return true; } return false;
+  };
+  const onlySaid = (node: ts.Node, want: string, checked = true, been = new Set<ts.Node>()): ts.Node | undefined => { // `checked`: a check makes it good
+    if (been.has(node)) return undefined; been.add(node); const go = (x: ts.Node | undefined) => x && onlySaid(x, want, checked, been), type = (x: ts.Node) => checker.getTypeAtLocation(x), e = node;
+    if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isAwaitExpression(e)) return go(e.expression);
+    if (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) { if (ts.isConstTypeReference(e.type)) return go(e.expression); const from = type(e.expression), to = type(e); return !noType(to) && (noType(from) || (isOf(to, want) && !isOf(from, want))) ? e : go(e.expression); }
+    if (ts.isConditionalExpression(e)) return go(e.whenTrue) ?? go(e.whenFalse); if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return go(e.expression);
+    if (ts.isBinaryExpression(e)) { const k = e.operatorToken.kind; return k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.AmpersandAmpersandToken || k === ts.SyntaxKind.QuestionQuestionToken || (k === ts.SyntaxKind.PlusToken && want === 'Rat') ? go(e.left) ?? go(e.right) : undefined; }
+    if (ts.isCallExpression(e)) { // what a function of this project gives back
+      const b = bodyOf(e.expression); if (!b || ts.isClassLike(b)) return undefined; if (!ts.isBlock(b.body!)) return b.type && noType(type(b.body!)) ? b.body : go(b.body);
+      let r: ts.Node | undefined; own(b.body, (n) => { if (ts.isReturnStatement(n) && n.expression) r ??= b.type && noType(type(n.expression)) ? n.expression : go(n.expression); return !!r; }); return r;
+    }
+    if (!ts.isIdentifier(e)) return undefined; const s = symbolOf(e), d = s?.declarations?.[0]; if (!s || !d || !ofProject.has(d.getSourceFile()) || (checked && wasChecked(s, e, want))) return undefined;
+    let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) { if (ts.isBindingElement(of) && of.initializer) { const r = go(of.initializer); if (r) return r; } of = of.parent; }
+    if (ts.isVariableDeclaration(of)) { if (of.type && of.initializer && noType(type(of.initializer)) && !noType(type(of.name))) return of; for (const v of newValues(s)) { const r = noType(type(v)) && !noType(checker.getTypeOfSymbol(s)) ? v : go(v); if (r) return r; } return go(of.initializer); }
+    if (!ts.isParameter(of) || of.parent === handler || of.parent === maker) return undefined; const f = of.parent, i = f.parameters.indexOf(of); // of a function here, such as `const pay = async (order: string) => …`
+    const calls: ts.Expression[] = []; walk(f.getSourceFile(), (n) => { if (ts.isCallExpression(n) && bodyOf(n.expression) === f && n.arguments[i]) calls.push(n.arguments[i]); });
+    for (const a of calls) { const r = noType(type(a)) && !noType(type(of.name)) ? a : go(a); if (r) return r; } return undefined;
+  };
   // A call that matters. JavaScript doesn't wait for a promise by itself: what stands behind the call runs before the call has ended. There is
   // no translation for that, so a promise has to be awaited where it is made. An `await` lets others run even if there is no promise.
   function called(e: ts.Expression, env: Env, awaited: boolean): { b: Bind[]; t: Term } | undefined {
@@ -825,6 +850,10 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const args = (keep ?? told.map((_, i) => i)).flatMap((i) => told[i] ?? []); // in the order that the settings say
       const c = ready?.calls[config.effects[p]]; if (c) {
         const types = args.map((a) => a.ty), list = (l: string[]) => l.map((x) => WORD[x] ?? 'something else').join(' and ') || 'nothing', ty = typeAt(e);
+        if (args.length === c.takes.length) (keep ?? told.map((_, i) => i)).forEach((i, k) => {
+          const a = e.arguments[i], want = c.takes[k], word = want === 'Rat' ? 'number' : 'string', said = a && (want === 'String' || want === 'Rat') ? onlySaid(a, want, args[k].ty === want) : undefined, name = a && ts.isIdentifier(strip(a)) ? a.getText() : 'id';
+          if (said) stop(`\`${a.getText()}\` is only said to be ${WORD[want]}, and it could be something else, such as a list. Take it without that type, and look first, as in \`if (typeof ${name} !== '${word}') return\``, said);
+        });
         // `req.body` can be anything, and TypeScript lets it through
         if (types.length === c.takes.length) (keep ?? told.map((_, i) => i)).forEach((i, k) => { const a = e.arguments[i]; if (types[k] !== c.takes[k] && a && checker.getTypeAtLocation(a).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) stop(`\`${a.getText()}\` could be anything, and not only ${WORD[c.takes[k]]}: take it into a \`const\` and look first, as in \`if (typeof ${ts.isIdentifier(a) ? a.text : 'id'} !== '${c.takes[k] === 'Rat' ? 'number' : 'string'}') return\``, a); });
         if (types.join() !== c.takes.join()) stop(`\`${config.effects[p]}\` has to be told ${list(c.takes)}, and this tells it ${list(types)}: "effectArgs" can say which arguments count, such as {"${p}": [1]}`, e);
