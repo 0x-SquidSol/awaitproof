@@ -9,7 +9,7 @@ import { CLAIMS, once } from './overlapping.ts';
 import { functionIn, routesIn } from './routes.ts';
 import { ROLES } from './words.ts';
 
-type Found = { file: string; name: string; fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression; plain: boolean; route?: boolean }; // `plain`: it handles a request itself
+type Found = { file: string; name: string; fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression; plain: boolean; route?: boolean; around?: Found['fn'][] }; // `plain`: it handles a request itself
 type Called = { path: string; call: ts.CallExpression };
 const SHAPE = `awaitproof looks for functions that handle one request, with something that stands at the top of a file or is imported:
 
@@ -73,7 +73,7 @@ export async function init(project: string, only: string | undefined, say: (text
   const pathOf = (e: ts.Expression): string | undefined => { const x = bare(e); if (ts.isIdentifier(x)) return x.text; const on = ts.isPropertyAccessExpression(x) && pathOf(x.expression); return on ? `${on}.${(x as ts.PropertyAccessExpression).name.text}` : undefined; };
   const target = (s: ts.Symbol) => (s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s), exported = (f: ts.SourceFile): Set<ts.Symbol> => { const m = checker.getSymbolAtLocation(f); return new Set(m ? checker.getExportsOfModule(m).map(target) : []); };
   /** The calls in a function that go to something from outside of it, each path once. */
-  const callsOf = ({ fn, plain }: Pick<Found, 'fn' | 'plain'>): Called[] => {
+  const callsOf = ({ fn, plain, around = [] }: Pick<Found, 'fn' | 'plain' | 'around'>): Called[] => {
     const calls: Called[] = [], own = fn.getSourceFile(), out = exported(own), helpers = new Map<ts.Node, ts.FunctionDeclaration | ts.ArrowFunction>(), looked = new Set<ts.Node>([fn]);
     // Something that the function is given, or that is made once: in it, at the top of a file, or in another file. Not what JavaScript comes with, nor a function of its own.
     const isOutside = (e: ts.Expression, whole: boolean): boolean => {
@@ -81,6 +81,7 @@ export async function init(project: string, only: string | undefined, say: (text
       const s = checker.getSymbolAtLocation(x), first = s && target(s); let d: ts.Node | undefined = first?.declarations?.[0]; if (!d || program.isSourceFileDefaultLibrary(d.getSourceFile())) return false;
       if (plain && s !== first) return true; // imported
       const made = ts.isVariableDeclaration(d) && d.initializer ? bare(d.initializer) : d; while (ts.isBindingElement(d) || ts.isBindingName(d)) d = d.parent;
+      if (around.some((f) => (ts.isParameter(d!) ? d.parent === f : ts.isVariableDeclaration(d!) && d.parent.parent.parent === f.body && !whole && !helpers.has(made)))) return true; // the function around a route is given it, or makes it
       if (plain) return d.getSourceFile() === own && (helpers.has(made) ? whole && made !== fn && out.has(first!) : ts.isVariableDeclaration(d) ? ts.isSourceFile(d.parent.parent.parent) : ts.isClassDeclaration(d) && !whole);
       if (ts.isParameter(d)) return d.parent === fn;
       return !whole && ts.isVariableDeclaration(d) && (ts.isSourceFile(d.parent.parent.parent) || d.parent.parent.parent === fn.body);
@@ -96,20 +97,28 @@ export async function init(project: string, only: string | undefined, say: (text
       }
       ts.forEachChild(n, look);
     };
-    look(fn.body!); return calls;
+    look(fn.body!); if (!around.length) return calls;
+    // What the other routes there call on the same stores counts too.
+    const on = (p: string) => p.slice(0, p.lastIndexOf('.')), stores = new Set(calls.filter((c) => c.path.includes('.')).map((c) => on(c.path))), first = calls.length; look(around[0].body!); return calls.filter((c, i) => i < first || (c.path.includes('.') && stores.has(on(c.path))));
+  };
+  // The functions around a route, the one at the top of the file first: `export function routes(app, { db, bank }) { app.post(…) }`.
+  const aroundOf = (n: ts.Node): Found['fn'][] => { const all: Found['fn'][] = []; for (let x = n.parent; x && !ts.isSourceFile(x); x = x.parent) if (ts.isFunctionDeclaration(x) || ts.isArrowFunction(x) || ts.isFunctionExpression(x)) all.unshift(x); return all; };
+  const nextTo = (e: ts.Expression): Found['fn'] | undefined => { // `app.post('/refund', refund)`, with `const refund = async (req, res) => …` in the same function
+    const x = bare(e), d = ts.isIdentifier(x) ? checker.getSymbolAtLocation(x)?.valueDeclaration : undefined, f = d && ts.isVariableDeclaration(d) && d.initializer && d.parent.flags & ts.NodeFlags.Const ? bare(d.initializer) : d;
+    return f && aroundOf(f).length && (ts.isFunctionDeclaration(f) || ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.body ? f : undefined;
   };
   // Those that give back an arrow function, the routes, and those that others can call and that use something from outside. Not if they only add routes.
   const found: Found[] = files.flatMap((f) => {
     const out = exported(f), file = path.relative(project, f.fileName).replace(/\\/g, '/'), addsRoutes = (fn: ts.Node) => routes.get(f)!.some((r) => r.handler.pos >= fn.pos && r.handler.end <= fn.end), isOpen = (fn: ts.Node) => [...out, ...named].some((s) => s.valueDeclaration === (ts.isFunctionDeclaration(fn) ? fn : upTo(fn)));
     return [...[...f.statements.flatMap(functions), ...f.statements.flatMap(given)].map((x): Found => ({ file, ...x, plain: !isMaker(x.fn) })).filter((x) => !x.plain || (isOpen(x.fn) && !addsRoutes(x.fn) && !!callsOf(x).length)),
-      ...routes.get(f)!.flatMap((r): Found[] => (r.fn ? [{ file, name: r.name, fn: r.fn, plain: true, route: true }] : [])).filter((x) => !!callsOf(x).length)];
+      ...routes.get(f)!.flatMap((r): Found[] => { const fn = r.fn ?? nextTo(r.handler); return fn ? [{ file, name: r.name, fn, plain: true, route: true, around: aroundOf(r.handler) }] : []; }).filter((x) => !!callsOf(x).length)];
   });
   if (!found.length) throw new NotReady(`There is no function here that awaitproof can look at${only ? `, in ${only}` : ''}.\n\n${SHAPE}\n\nOften it is enough to move the part that matters into a function like that.`);
 
   const { ask, pick, close } = terminal(say);
   try {
     if (found.length === 1) say(`This is about ${found[0].name} in ${found[0].file}.`);
-    const it = found.length === 1 ? found[0] : await pick(`Which function is it about?${found.length > 15 && !only ? ' (To see fewer, name a file: `awaitproof init src/refunds.ts`)' : ''}`, found.map((f) => [`${f.name}  (${f.file})`, f] as const)), { file, name: called, fn, plain, route } = it;
+    const it = found.length === 1 ? found[0] : await pick(`Which function is it about?${found.length > 15 && !only ? ' (To see fewer, name a file: `awaitproof init src/refunds.ts`)' : ''}`, found.map((f) => [`${f.name}  (${f.file})`, f] as const)), { file, name: called, fn, plain, route } = it, sets = plain ? (it.around ?? []) : [fn]; // what is set before there is any request
     const claim = await pick('What has to hold, however many requests come in at the same time?', [['Never more than a limit leaves, such as money or messages', 'limit'], ['Nothing is paid, sent or used twice', 'once'], ['No balance goes below zero', 'balance']] as const);
     const each = claim === 'limit' && (await pick('Is it one limit for all together?', [['Yes, one for all together', false], ['No, each person, day or other thing has its own', true]] as const));
 
@@ -144,9 +153,9 @@ export async function init(project: string, only: string | undefined, say: (text
       for (const s of fn.getSourceFile().statements) if (ts.isImportDeclaration(s) && s.importClause?.namedBindings && ts.isNamedImports(s.importClause.namedBindings)) for (const x of s.importClause.namedBindings.elements) if (number(x.name)) options.push([`${x.name.text}, from ${short(s.moduleSpecifier)}`, x.name.text]);
       // What a function that handles a request itself is given is new each time, so it can't be the limit.
       const names = (n: ts.BindingName): ts.Identifier[] => (ts.isIdentifier(n) ? [n] : n.elements.flatMap((x) => (ts.isOmittedExpression(x) ? [] : names(x.name)))), given = (name: string) => `${name}, which is set when the program starts`;
-      const atStart = (ts.isBlock(fn.body!) ? [...fn.body.statements] : []).flatMap((x) => (ts.isVariableStatement(x) && x.declarationList.flags & ts.NodeFlags.Const ? [...x.declarationList.declarations] : []));
-      if (!plain) for (const n of [...fn.parameters, ...atStart].flatMap((p) => names(p.name))) if (number(n)) options.push([given(n.text), n.text]);
-      if (!plain) for (const p of fn.parameters) if (ts.isIdentifier(p.name)) for (const x of checker.getTypeAtLocation(p).getProperties()) if (kind(checker.getTypeOfSymbol(x)) === 'Rat') options.push([`${p.name.text}.${x.name}`, `${p.name.text}.${x.name}`]);
+      const atStart = sets.flatMap((f) => (ts.isBlock(f.body!) ? [...f.body.statements] : [])).flatMap((x) => (ts.isVariableStatement(x) && x.declarationList.flags & ts.NodeFlags.Const ? [...x.declarationList.declarations] : []));
+      for (const n of [...sets.flatMap((f) => [...f.parameters]), ...atStart].flatMap((p) => names(p.name))) if (number(n)) options.push([given(n.text), n.text]);
+      for (const p of sets.flatMap((f) => [...f.parameters])) if (ts.isIdentifier(p.name)) for (const x of checker.getTypeAtLocation(p).getProperties()) if (kind(checker.getTypeOfSymbol(x)) === 'Rat') options.push([`${p.name.text}.${x.name}`, `${p.name.text}.${x.name}`]);
       const told = limitArg && pathOf(limitArg); limit = options.find(([, v]) => v === told)?.[1];
       limit ??= await pick<string | undefined>('What is the limit?', [...options, ['A number that I type in', undefined]]);
       if (limit?.includes('.')) throw new NotReady(`\n${once(limit)}. Then ask again. Nothing was written.`); if (limit) say(`\nThe limit is \`${limit}\`.`);
