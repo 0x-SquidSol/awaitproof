@@ -295,6 +295,41 @@ export function translate(configPath: string, readSource: (file: string) => stri
     for (const x of checker.getExportsOfModule(from)) { const t = target(x), at = x.valueDeclaration ?? t.valueDeclaration; if (at && !isFile(t) && !(checker.getTypeOfSymbolAtLocation(t, at).flags & PLAIN_VALUE)) siblings.set(t, [...parts.slice(0, n - 1), x.name].join('.')); }
   }
   for (const s of shared.keys()) siblings.delete(s);
+  // ---- memory that each call has for itself ----
+  // `const seen = new Set()` in `routes(app, bank)`: if that is called twice, each of the two has its own `seen`, and doesn't know what the other one paid.
+  // So whatever looks or remembers, and is made in there, needs a function that runs only once: nobody calls it again, in a loop, or for each request.
+  const ownMemory = new Map<string, ts.Node>();
+  if (ready && maker) {
+    const GOALS = /^(send|sendFor|pay|takeOut|tryTakeOut)$/, oneStore = new Set(Object.keys(config.effects).map((p) => p.split('.')[0])).size === 1;
+    for (const [p, role] of Object.entries(config.effects)) {
+      const name = p.split('.')[0], d = checker.resolveName(name, scope, ts.SymbolFlags.Value, false)?.declarations?.[0];
+      if (d && !GOALS.test(role) && !(config.claim === 'balance' && oneStore) && inside(d, maker) && !isGivenTo(d)) ownMemory.set(name, d); // accounts of its own are no problem: then nothing else is taken from
+    }
+    const called = (f: ts.Node): { refs: ts.Node[]; named: boolean } => {
+      const at = up(f).parent, v = ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) ? at : undefined, name = v ? v.name : (f as ts.FunctionDeclaration).name, t = name ? symbolOf(name) : (f as unknown as { symbol?: ts.Symbol }).symbol, refs: ts.Node[] = [];
+      const is = (x: ts.Symbol | undefined): boolean => { const s = x && target(x), d = s?.declarations?.[0]; return !!s && (s === t || d === f || (!!d && ts.isExportAssignment(d) && (strip(d.expression) === f || symbolOf(strip(d.expression)) === t))); };
+      for (const file of project) walk(file, (n) => {
+        if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) { const k = n.propertyName ?? n.name; if ((ts.isIdentifier(k) || ts.isStringLiteralLike(k)) && is(checker.getPropertyOfType(checker.getTypeAtLocation(n.parent), k.text))) refs.push(n); return; } // `const { routes } = await import('./routes.js')`
+        if ((ts.isIdentifier(n) ? !isType(n) && !onlyNames(n) && !((ts.isFunctionExpression(n.parent)) && n.parent.name === n) : ts.isStringLiteralLike(n) && ts.isElementAccessExpression(n.parent)) && is(symbolOf(n))) refs.push(n);
+      });
+      return { refs, named: !!name || ts.isExportAssignment(at) || !!(ts.getCombinedModifierFlags(f as ts.Declaration) & ts.ModifierFlags.Default) };
+    };
+    const once = (store: string, from: ts.Node, been: ts.Node[] = []): void => {
+      const no = (why: string, n: ts.Node): never => stop(`\`${store}\` is made in a function, so each call of that has its own, and doesn't know what the others did. ${why} Make \`${store}\` at the top of a file, or call the function once, when the program starts. If this is only a test, name its file in the settings: "ignoreFiles"`, n);
+      for (let x = from; !ts.isSourceFile(x); x = x.parent) {
+        const p = x.parent; if (ts.isIterationStatement(p, false) && !((ts.isForStatement(p) && p.initializer === x) || ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.expression === x))) no('This is in a loop.', from);
+        if (ts.isPropertyDeclaration(p) && !(ts.getCombinedModifierFlags(p) & ts.ModifierFlags.Static)) no('This runs for each object of the class.', from); if (!ts.isFunctionLike(p)) continue;
+        if (!(ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p) || ts.isArrowFunction(p))) no('The tool can\'t see how often this runs.', from); if (been.includes(p)) no('This calls itself.', from);
+        const top = up(p), to = top.parent, { refs, named } = called(p), arg = (n: ts.Node, c: ts.Node) => ts.isCallExpression(c) && c.arguments[0] === n && ts.isPropertyAccessExpression(c.expression) && c.expression.name.text === 'register' && !bodyOf(c.expression); // `app.register(routes, { bank })` runs it once
+        if (!named && ((ts.isCallExpression(to) && to.expression === top) || arg(top, to))) continue; // `(() => { … })()`
+        if (!named) no('The tool can\'t see how often this runs.', p); if (!refs.length && p === maker) return; if (!refs.length) no(`Nothing here calls the function around it, so the tool can't see how often it runs.`, from);
+        if (refs.length > 1) no(`It is called more than once: here, and in ${where(refs[0])}.`, refs[1]);
+        const r = refs[0], e = up((ts.isPropertyAccessExpression(r.parent) && r.parent.name === r) || (ts.isElementAccessExpression(r.parent) && r.parent.argumentExpression === r) ? r.parent : r); if (!(ts.isCallExpression(e.parent) && e.parent.expression === e) && !arg(e, e.parent)) no('The function is handed on here, so the tool can\'t see how often it runs.', r);
+        return once(store, e.parent, [...been, p]);
+      }
+    };
+    for (const [name, d] of ownMemory) once(name, d);
+  }
   // "o.store.add", seeing through constants like `const add = o.store.add`
   function pathOf(n: ts.Node): string | undefined {
     const e = strip(n);
