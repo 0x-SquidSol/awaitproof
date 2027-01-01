@@ -145,8 +145,8 @@ if you try, you will see that the proof is lost.
 | `"once"` | Nothing is paid, sent or used twice |
 | `"balance"` | No balance goes below zero |
 
-With `"limit"`, `"limit"` also says which one: a number, or the name of a `const` at the top of a file or of something that your function is given once, such as `limit` in
-`makeGifts({ budget, bank, limit }: …)`. If it is given an object, take the limit out at the start, before the `return`: `const limit = o.limit`. The tool refuses `o.limit` itself,
+With `"limit"`, `"limit"` also says which one: a number, or the name of a `const` at the top of a file, such as `const LIMIT = 100`. If your function gives back the one that handles a
+request, it can also be something that it is given once, such as `limit` in `makeGifts({ budget, bank, limit }: …)`. If it is given an object, take the limit out at the start, before the `return`: `const limit = o.limit`. The tool refuses `o.limit` itself,
 because whoever made that object can still change it.
 
 ### Say what your calls are
@@ -177,11 +177,14 @@ doesn't change anything here, put it in `"harmless": ["store.log"]`.
 
 ### What the code has to look like
 
-- A function at the top of a file that is given its store and its bank, and gives back the function that handles one request: `makeRefunds({ refunds, bank })` above. All forms like
-  `make(o)`, `make({ store, bank })` and `make(store, bank)` work.
-- It is written as `function`, or as an arrow function in a `const`, with or without `return`. The function that it gives back is an arrow function.
+- A function at the top of a file, in one of two forms:
+  - It is given its store and its bank, and gives back the function that handles one request: `makeRefunds({ refunds, bank })` above. All forms like `make(o)`, `make({ store, bank })`
+    and `make(store, bank)` work. The function that it gives back is an arrow function.
+  - It handles one request itself, and its store and its bank are imported or stand at the top of the file.
+- It is written as `function`, or as an arrow function in a `const`, with or without `return`.
 - Every call that matters is awaited right where it is made.
-- The store isn't given to other functions or put into other objects. Functions inside `make…` can use it.
+- The store isn't given to other functions or put into other objects. Functions inside `make…` can use it, and so can functions next to one that handles a request itself, if they
+  aren't exported.
 - Amounts from outside are checked with `if (!(amount > 0)) return`. That also stops `NaN`. With `if (amount <= 0) return` it would go on, so the tool refuses that.
 
 This is the refund from above as an arrow function. The settings and the answer stay the same:
@@ -196,6 +199,21 @@ export const makeRefunds = ({ refunds, bank }: { refunds: Refunds; bank: Bank })
   return 'paid back';
 };
 ```
+
+And this is the refund as a function that handles one request itself. `awaitproof init` finds it, and asks the same questions:
+
+```ts
+import { bank, refunds } from './services.js';
+
+export async function refund(order: string): Promise<string> {
+  if (!(await refunds.claim(order))) return 'already paid back';
+  await bank.refund(order);
+  return 'paid back';
+}
+```
+
+Every file can import `refunds` and `bank` too. So the tool looks at the whole project, and stops at each other place that uses them, also under another name. If a call there only reads,
+it tells you what to add to the settings, such as `"harmless": ["refunds.find"]`. Say that only if it is true: nothing checks it.
 
 [`examples/shop`](examples/shop) has a small program for each claim that you can copy.
 
@@ -219,7 +237,8 @@ first, `const id = request.id`, and use that.
 ## What a proof here doesn't say
 
 - That your store and your bank do what the settings say. What is assumed about each call stands in [`Claims.lean`](lean/Awaitproof/Claims.lean).
-- Anything about other programs, or other functions, that change the same store. The tool stops if it sees one of them in the same project with the same name, but not under another name.
+- Anything about other programs, or other functions, that change the same store. The tool stops if it sees one of them in the same project. It follows a store that your function
+  imports also under another name, but for a store that your function is given, it only knows the name.
 - Anything about two copies of your function that share a store and have different limits, or about a limit that is `NaN`.
 - Anything about rounding. `number` is exact in Lean, so count in whole cents.
 - That the store keeps what it was told. One that is only in memory forgets everything when the server starts again.
