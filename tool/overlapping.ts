@@ -84,6 +84,7 @@ function settings(configPath: string, given?: Given): Config {
   } as Config;
 }
 
+const libraries = new Map<string, ts.SourceFile | undefined>();
 /** `given`: the settings, if they don't stand in a file of their own. `theorem`: for a ready-made claim, what has to be proved. `places`: where each call that matters stands. */
 export function translate(configPath: string, readSource: (file: string) => string | undefined = () => undefined, given?: Given): { lean: string; report: string[]; theorem?: string; places: { call: string; at: string }[]; inMemory: string[] } {
   const config = settings(configPath, given), ready = config.claim ? CLAIMS[config.claim] : undefined, root = path.resolve(path.dirname(configPath), config.root), abs = (f: string) => path.resolve(root, f).replace(/\\/g, '/');
@@ -91,7 +92,11 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const ignored = (config.ignoreFiles ?? []).map((f) => abs(f).replace(/\/$/, '')), isIgnored = (f: string) => ignored.some((i) => f === i || f.startsWith(`${i}/`));
   const all = config.wholeProgram.flatMap((d) => ts.sys.readDirectory(abs(d), ['.ts', '.tsx', '.mts', '.cts'])).map((f) => f.replace(/\\/g, '/')).filter((f) => !isIgnored(f));
   const host = ts.createCompilerHost(tsconfig.options), real = host.getSourceFile.bind(host);
-  host.getSourceFile = (f, v, ...r) => { const text = readSource(path.relative(root, f).replace(/\\/g, '/')); return text === undefined ? real(f, v, ...r) : ts.createSourceFile(f, text, v, true); };
+  const same = JSON.stringify({ ...tsconfig.options, configFilePath: '' }), lib = path.dirname(ts.getDefaultLibFilePath(tsconfig.options)).replace(/\\/g, '/'); // what TypeScript itself brings is read once, also for several proofs
+  host.getSourceFile = (f, v, ...r) => {
+    if (f.startsWith(`${lib}/`)) { const key = `${same} ${f}`; if (!libraries.has(key)) libraries.set(key, real(f, v, ...r)); return libraries.get(key); }
+    const text = readSource(path.relative(root, f).replace(/\\/g, '/')); return text === undefined ? real(f, v, ...r) : ts.createSourceFile(f, text, v, true);
+  };
   const program = ts.createProgram([...new Set([...all, ...(config.project && ready ? tsconfig.fileNames.map((f) => f.replace(/\\/g, '/')) : [])])].filter((f) => !isIgnored(f)), tsconfig.options, host), checker = program.getTypeChecker(), source = (f: string) => program.getSourceFile(abs(f)) ?? stop(`no such file: ${f}`);
   const report: string[] = [], seen = new Set<ts.Node>(), receipt = config.receipt ?? { field: '', type: '', optional: [] }, holders = new RegExp(`\\b(${(config.holders ?? []).join('|') || '(?!)'})\\b`);
   const sending = (n: ts.Node): boolean => !!config.sends && ts.isCallExpression(n) && new RegExp(config.sends).test(n.expression.getText());
