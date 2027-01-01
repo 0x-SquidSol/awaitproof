@@ -22,12 +22,15 @@ try {
   const first = ask(3, []); say(first.includes(only(4, 'text')), 'step 4: the first version isn\'t proved'); say(fs.readFileSync(path.join(project, 'awaitproof.json'), 'utf8') === only(3, 'json'), 'step 3: awaitproof.json');
   put('src/refunds.ts', only(5, 'ts')); const then = ask(5, ['init']); say(then.includes(`\n${only(5, 'text')}`) && then.includes('1 of 1 proved'), 'step 5: the repaired one is');
   // the same as an arrow function, with the settings that are there now
-  const [[, arrow], [, plain]] = [...guide.slice(guide.indexOf('### What the code has to look like')).matchAll(/^```ts\n([^]*?)^```$/gm)]; put('src/refunds.ts', arrow);
+  const [[, arrow], [, plain], [, route]] = [...guide.slice(guide.indexOf('### What the code has to look like')).matchAll(/^```ts\n([^]*?)^```$/gm)]; put('src/refunds.ts', arrow);
   const again = spawnSync(process.execPath, [path.join(repo, 'tool/cli.ts')], { cwd: project, encoding: 'utf8' }).stdout; say(arrow.includes(' => async (') && again.includes(only(5, 'text')) && again.includes('1 of 1 proved'), 'the arrow function is proved too'); if (bad) console.log(again);
   // and as a function that handles a request itself, with the same answers as in step 5, but for the last one: it has another name
   const [types, rest] = [only(5, 'ts').slice(0, only(5, 'ts').indexOf('export function')), part(5).replace(/^\| awaitproof\.json already .*\n/m, '')]; put('src/refunds.ts', plain); put('src/services.ts', `${types}declare function connect<T>(): T;\nexport const refunds: Refunds = connect(), bank: Bank = connect();\n`);
-  const nrs = [...rest.matchAll(/^\| .*? \| (\d+)\. /gm)].map((m) => `${m[1]}\n`), last = spawnSync(process.execPath, [path.join(repo, 'tool/cli.ts'), 'init'], { cwd: project, encoding: 'utf8', input: nrs.join('') }).stdout;
+  const nrs = [...rest.matchAll(/^\| .*? \| (\d+)\. /gm)].map((m) => `${m[1]}\n`), init = () => spawnSync(process.execPath, [path.join(repo, 'tool/cli.ts'), 'init'], { cwd: project, encoding: 'utf8', input: nrs.join('') }).stdout, last = init();
   say(plain.includes("from './services.js'") && nrs.length === 3 && last.includes('This is about refund in src/refunds.ts.') && last.includes('PROVED  refund\n') && !last.includes('NOT PROVED'), 'the function that handles a request itself is proved too'); if (bad) console.log(last);
+  // and as a route, alone in a project that has a server
+  fs.rmSync(path.join(project, 'awaitproof.json')); put('src/refunds.ts', route); put('src/server.ts', `interface Res { status(n: number): Res; send(text: string): void }\nexport declare const app: { post(path: string, h: (req: { body: any }, res: Res) => unknown): void };\n`);
+  const served = init(); say(served.includes('This is about POST /refund in src/refunds.ts.') && served.includes('PROVED  refund\n') && !served.includes('NOT PROVED') && fs.readFileSync(path.join(project, 'awaitproof.json'), 'utf8').includes('"route": "POST /refund"'), 'the route is proved too'); if (bad) console.log(served);
   // the tables name exactly the calls and the claims that there are
   const tool = fs.readFileSync(path.join(repo, 'tool/overlapping.ts'), 'utf8'), named = new Set([...guide.slice(guide.indexOf('### Say what')).split('\n').filter((l) => l.startsWith('| ')).join('\n').matchAll(/`(\w+)`/g)].map((m) => m[1]));
   const calls = [...tool.slice(tool.indexOf('const LIMIT = {'), tool.indexOf('const WORD')).matchAll(/(\w+): call\(/g)].map((m) => m[1]); for (const c of calls) say(named.has(c), `the guide explains \`${c}\``);

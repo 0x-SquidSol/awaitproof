@@ -177,11 +177,13 @@ doesn't change anything here, put it in `"harmless": ["store.log"]`.
 
 ### What the code has to look like
 
-- A function at the top of a file, in one of two forms:
-  - It is given its store and its bank, and gives back the function that handles one request: `makeRefunds({ refunds, bank })` above. All forms like `make(o)`, `make({ store, bank })`
+- One of these three forms:
+  - A function at the top of a file that is given its store and its bank, and gives back the function that handles one request: `makeRefunds({ refunds, bank })` above. All forms like `make(o)`, `make({ store, bank })`
     and `make(store, bank)` work. The function that it gives back is an arrow function.
-  - It handles one request itself, and its store and its bank are imported or stand at the top of the file.
-- It is written as `function`, or as an arrow function in a `const`, with or without `return`.
+  - A function at the top of a file that handles one request itself. Its store and its bank are imported or stand at the top of the file.
+  - A route of a web server, such as `app.post('/refund', async (req, res) => { … })`, with a store and a bank like that. Or a function that is given to a framework in the same way:
+    `export const refund = onRequest(async (req, res) => { … })`.
+- A function at the top of a file is written as `function`, or as an arrow function in a `const`, with or without `return`.
 - Every call that matters is awaited right where it is made.
 - The store isn't given to other functions or put into other objects. Functions inside `make…` can use it, and so can functions next to one that handles a request itself, if they
   aren't exported.
@@ -214,6 +216,25 @@ export async function refund(order: string): Promise<string> {
 
 Every file can import `refunds` and `bank` too. So the tool looks at the whole project, and stops at each other place that uses them, also under another name. If a call there only reads,
 it tells you what to add to the settings, such as `"harmless": ["refunds.find"]`. Say that only if it is true: nothing checks it.
+
+And this is the refund as a route. It works the same with Express, Hono, Fastify and others like them, because the tool doesn't have to know what the server does: a request can be
+anything, and come at any time.
+
+```ts
+import { app } from './server.js';
+import { bank, refunds } from './services.js';
+
+app.post('/refund', async (req, res) => {
+  const { order } = req.body;
+  if (typeof order !== 'string') { res.status(400).send('which order?'); return; }
+  if (!(await refunds.claim(order))) { res.status(409).send('already paid back'); return; }
+  await bank.refund(order);
+  res.send('paid back');
+});
+```
+
+What comes with a request can be anything, so look at it first, as with `typeof` here. For a route, the settings have `"route": "POST /refund"` in the place of `"function"`. If the route
+names a function, as in `app.post('/refund', refund)`, they have that function.
 
 [`examples/shop`](examples/shop) has a small program for each claim that you can copy.
 
