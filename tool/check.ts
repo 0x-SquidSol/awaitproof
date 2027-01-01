@@ -69,10 +69,12 @@ export async function prepare(say: (text: string) => void): Promise<{ lake: stri
   try {
     for (const f of files) { fs.mkdirSync(path.dirname(path.join(made, f)), { recursive: true }); fs.copyFileSync(path.join(from, f), path.join(made, f)); }
     say('Getting Lean ready. This happens once, and can take a few minutes.');
-    const lake = await findLake(made), r = await run(lake, ['build', 'Awaitproof.ProveClaim'], made); if (r?.code !== 0) throw new NotReady(`Lean couldn't build its side of awaitproof:\n${r?.out.trim()}`);
+    const lake = await findLake(made), build = () => run(lake, ['build', 'Awaitproof.ProveClaim'], made); let r = await build();
+    for (let i = 0; i < 3 && r?.code !== 0 && /permission denied|access is denied|resource busy/i.test(r?.out ?? ''); i++) { await new Promise((r) => setTimeout(r, 1000)); r = await build(); } // the same as below, for a file that Lean writes
+    if (r?.code !== 0) throw new NotReady(`Lean couldn't build its side of awaitproof:\n${r?.out.trim()}`);
     for (let i = 0; ; i++) try { fs.renameSync(made, lean); break; } catch (e) { if (fs.existsSync(lean)) break; if (i === 20) throw e; await new Promise((r) => setTimeout(r, 250)); } // on Windows, a virus scanner can still hold a new file
     return { lake, lean };
-  } finally { fs.rmSync(made, { recursive: true, force: true }); }
+  } finally { try { fs.rmSync(made, { recursive: true, force: true, maxRetries: 5 }); } catch { /* still held: nobody uses what is left, and what went wrong is said above */ } }
 }
 
 /** Checks one proof. `keep`: a folder that gets the Lean file, for whoever wants to read it. */
