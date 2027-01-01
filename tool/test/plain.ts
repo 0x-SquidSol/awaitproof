@@ -1,4 +1,4 @@
-// Functions that handle a request themselves, with a store that every file can import: `tool/overlapping.ts` has to find everybody who uses it, also
+// Functions that handle a request themselves, also in a route of a web server, with a store that every file can import: `tool/overlapping.ts` has to find everybody who uses it, also
 // under another name. Each case says what has to come out: proved, open (Lean has no proof) or refused, or what the refusal says.
 //   node tool/test/plain.ts
 import { execFile, execFileSync } from 'node:child_process';
@@ -172,12 +172,69 @@ L.push(
   ['made of: a connection that others use too', 'proved', ...made(`export const pool: { query(q: string): Promise<boolean> } = connect(), raw: Bank = connect();\nexport const db = { claim: (o: string) => pool.query(o) };`, 'raw.refund', `import { pool } from './things.js';\nexport const q = () => pool.query('x');`)],
 );
 
-// Each case is a project of its own. Three processes share them, and Lean looks at all that one of them has at once.
+// The routes of a web server: the function in `app.post('/refund', …)` is one that handles a request too, and has no name.
+const SERVER = `export interface Db { claim(o: string): Promise<boolean>; find(o: string): Promise<string> }\nexport interface Bank { refund(o: string): Promise<void> }\ndeclare function connect<T>(): T;\nexport const db: Db = connect(), bank: Bank = connect();\nexport interface Req { body: any; params: Record<string, string>; json(): Promise<any> }\nexport interface Res { status(n: number): Res; json(x: unknown): void; send(t: string): Res; on(e: string, f: () => void): void }\nexport type H = (req: Req, res: Res, next: (e?: unknown) => void) => unknown;\nexport interface App { post(p: string, ...h: H[]): App; get(p: string, ...h: H[]): App; get(setting: string): string; route(p: string): { post(...h: H[]): App; get(...h: H[]): { post(...h: H[]): App } } }\nexport declare function express(): App;\nexport declare const safe: (h: H, more?: unknown) => H;\nexport const auth: H = (req, res, next) => next();\n`;
+const WEB = `import { db, bank, express, safe, auth, type App, type H } from './things.js';\nexport const app = express();\n`;
+const ROUTE = `{\n  const { order } = req.params;\n  if (!(await db.claim(order))) { res.status(409).send('no'); return; }\n  await bank.refund(order);\n  res.send('yes');\n}`, ROUTE_BAD = ROUTE.replace("if (!(await db.claim(order))) { res.status(409).send('no'); return; }", 'await db.claim(order);');
+const route = (what: string, want: string, a: string, set: object = {}): C => [`route: ${what}`, want, { a, things: SERVER }, { entry: { file: 'src/a.ts', route: 'POST /refund' }, ...set }];
+const GIFT = (limit: string, check = "if (!(n > 0)) return 'no';") => `async (req, res) => {\n  const who = String(req.body.who), n = Number(req.body.n);\n  ${check}\n  if (!(await money.reserve(who, n, ${limit}))) return 'no';\n  await sender.send(who, n);\n  res.send('yes');\n}`, MONEY = `${WEB}declare const money: { reserve(p: string, n: number, l: number): Promise<boolean> }, sender: { send(p: string, n: number): Promise<void> };\nconst LIMIT = 100;\n`, UP_TO = { claim: 'limit', limit: 'LIMIT', effects: { 'money.reserve': 'tryAddFor', 'sender.send': 'sendFor' } };
+L.push(
+  route('express', 'proved', `${WEB}app.post('/refund', async (req, res) => ${ROUTE});`), route('express, wrong', 'open', `${WEB}app.post('/refund', async (req, res) => ${ROUTE_BAD});`),
+  route('function written out', 'proved', `${WEB}app.post('/refund', async function (req, res) ${ROUTE});`), route('function with a name', 'proved', `${WEB}app.post('/refund', async function refund(req, res) ${ROUTE});`),
+  route('function that calls itself', 'calls itself', `${WEB}app.post('/refund', async function refund(req, res, next) ${ROUTE.replace("res.send('yes')", 'await refund(req, res, next)')});`),
+  route('after another', 'proved', `${WEB}app.get('/', (req, res) => { res.send('hello'); });\napp.get('setting');\napp.post('/refund', auth, async (req, res) => ${ROUTE});`),
+  route('one before that pays', "isn't in the claim", `${WEB}app.post('/refund', async (req, res, next) => { await bank.refund('x'); next(); }, async (req, res) => ${ROUTE});`),
+  route('another route pays', "isn't in the claim", `${WEB}app.post('/refund', async (req, res) => ${ROUTE});\napp.post('/again', async (req, res) => { await bank.refund(req.params.order); });`),
+  route('another route reads', "isn't the only one", `${WEB}app.post('/refund', async (req, res) => ${ROUTE});\napp.get('/order', async (req, res) => { res.send(await db.find(req.params.order)); });`),
+  route('another route reads, harmless', 'proved', `${WEB}app.post('/refund', async (req, res) => ${ROUTE});\napp.get('/order', async (req, res) => { res.send(await db.find(req.params.order)); });`, { harmless: ['db.find'] }),
+  route('same path, another method', 'proved', `${WEB}app.get('/refund', (req, res) => { res.send('?'); });\napp.post('/refund', async (req, res) => ${ROUTE});`),
+  route('twice', 'there are two routes', `${WEB}app.post('/refund', async (req, res) => ${ROUTE});\napp.post('/refund', async (req, res) => ${ROUTE_BAD});`),
+  route('none', 'there is no route POST /refund in src/a.ts, only POST /refunds', `${WEB}app.post('/refunds', async (req, res) => ${ROUTE});`),
+  route('none at all', 'there is no route POST /refund in src/a.ts', `${WEB}db; bank;`),
+  route('a function with a name elsewhere', 'name that one in the settings', `${WEB}const refund: H = async (req, res) => ${ROUTE};\napp.post('/refund', refund);`),
+  route('in a chain', 'proved', `${WEB}app.get('/', (req, res) => { res.send('x'); }).post('/refund', async (req, res) => ${ROUTE}).get('/x', () => 1);`),
+  route('route()', 'proved', `${WEB}app.route('/refund').post(async (req, res) => ${ROUTE});`), route('route(), after get', 'proved', `${WEB}app.route('/refund').get(() => 1).post(async (req, res) => ${ROUTE});`),
+  route('in another function first', 'proved', `${WEB}app.post('/refund', safe(async (req, res) => ${ROUTE}));`), route('in another function first, wrong', 'open', `${WEB}app.post('/refund', safe(async (req, res) => ${ROUTE_BAD}));`),
+  route('in another function with something that pays', "isn't in the claim", `${WEB}app.post('/refund', safe(async (req, res) => ${ROUTE}, bank));`),
+  route('in another function, two', 'there is no route', `${WEB}app.post('/refund', safe(async (req, res) => ${ROUTE}, async () => { await bank.refund('x'); }));`),
+  route('in a function', 'proved', `${WEB}export function routes(app: App) { app.post('/refund', async (req, res) => ${ROUTE}); }`),
+  route('in a function that is given the bank', 'nothing in POST /refund calls `bank.refund`', `${WEB}export function routes(app: App, bank: { refund(o: string): Promise<void> }) { app.post('/refund', async (req, res) => ${ROUTE}); }`),
+  route('in a function with a bank of its own', 'POST /refund', `${WEB}declare function other(): typeof bank;\nexport function routes(app: App) { const bank = other(); app.post('/refund', async (req, res) => ${ROUTE}); }`),
+  route('a helper', 'proved', `${WEB}const pay = async (o: string) => { await bank.refund(o); };\napp.post('/refund', async (req, res) => ${ROUTE.replace('bank.refund', 'pay')});`),
+  route('a helper that two use', 'was not translated', `${WEB}const pay = async (o: string) => { await bank.refund(o); };\napp.post('/refund', async (req, res) => ${ROUTE.replace('bank.refund', 'pay')});\napp.post('/again', async (req) => { await pay(req.params.order); });`),
+  route('a helper in the function around it', 'proved', `${WEB}export function routes(app: App) { const pay = async (o: string) => { await bank.refund(o); };\napp.post('/refund', async (req, res) => ${ROUTE.replace('bank.refund', 'pay')}); }`),
+  route('a helper in the function around it, used twice', 'was not translated', `${WEB}export function routes(app: App) { const pay = async (o: string) => { await bank.refund(o); };\napp.post('/refund', async (req, res) => ${ROUTE.replace('bank.refund', 'pay')});\nvoid pay('x'); }`),
+  route('when it is done', 'outside', `${WEB}app.post('/refund', async (req, res) => ${ROUTE.replace("res.send('yes');", "res.on('finish', async () => { await bank.refund(order); });")});`),
+  route('not awaited', 'needs an `await`', `${WEB}app.post('/refund', async (req, res) => ${ROUTE.replace('await bank', 'bank')});`),
+  route('from the body', '`order` could be anything', `${WEB}app.post('/refund', async (req, res) => ${ROUTE.replace('req.params', 'req.body')});`),
+  route('from the body, directly', '`req.body.order` could be anything', `${WEB}app.post('/refund', async (req, res) => { if (await db.claim(req.body.order)) await bank.refund(req.body.order); });`),
+  route('from the body, as a text', 'proved', `${WEB}app.post('/refund', async (req, res) => ${ROUTE.replace('const { order } = req.params', 'const order = String(req.body.order)')});`),
+  route('read twice', 'open', `${WEB}app.post('/refund', async (req, res) => ${ROUTE.replace('bank.refund(order)', 'bank.refund(req.params.order)')});`),
+  route('with next', 'proved', `${WEB}app.post('/refund', async (req, res, next) => { try ${ROUTE} catch (e) { next(e); } });`),
+  route('with another try', 'open', `${WEB}app.post('/refund', async (req, res, next) => ${ROUTE.replace('await bank.refund(order);', 'try { await bank.refund(order); } catch { await bank.refund(order); }')});`),
+  route('this', 'a `this` parameter', `${WEB}app.post('/refund', async function (this: { bank: typeof bank }, req, res) ${ROUTE.replace('bank.refund', 'this.bank.refund')});`),
+  route('arguments', 'proved', `${WEB}app.post('/refund', async function (req, res) ${ROUTE.replace("res.send('yes')", 'arguments.length')});`),
+  route('a generator', 'generators', `${WEB}app.post('/refund', async function* (req, res) ${ROUTE});`),
+  route('next.js', 'proved', `import { db, bank, type Req } from './things.js';\nexport async function POST(req: Req) {\n  const { order } = (await req.json()) as { order: string };\n  if (!(await db.claim(order))) return 'no';\n  await bank.refund(order);\n  return 'yes';\n}`, { entry: { file: 'src/a.ts', function: 'POST' } }),
+  route('by a template', 'proved', `${WEB}app.post(\`/refund\`, async (req, res) => ${ROUTE});`), route('by a computed path', 'there is no route', `${WEB}const at = '/refund';\napp.post(at, async (req, res) => ${ROUTE});`),
+
+  route('a limit', 'proved', `${MONEY}app.post('/refund', ${GIFT('LIMIT')});`, UP_TO), route('a limit that is another one', 'open', `${MONEY}app.post('/refund', ${GIFT('1000')});`, UP_TO),
+  route('a limit from the request', 'could be NaN', `${MONEY}app.post('/refund', ${GIFT('Number(req.body.limit)')});`, UP_TO), route('an amount that isn\'t checked', 'could be NaN', `${MONEY}app.post('/refund', ${GIFT('LIMIT', '')});`, UP_TO),
+  route('a limit with the same name around it', 'could be NaN', `${MONEY}export function routes(app: App, LIMIT: number) { app.post('/refund', ${GIFT('LIMIT')}); }`, UP_TO),
+  route('a `const` with the same name around it', 'could be NaN', `${MONEY}export function routes(app: App) { const LIMIT = 1000; app.post('/refund', ${GIFT('LIMIT')}); }`, UP_TO),
+  route('a limit around it', 'there is no `most`', `${MONEY}export function routes(app: App, most: number) { app.post('/refund', ${GIFT('most')}); }`, { ...UP_TO, limit: 'most' }),
+  route('an amount that is the same for all', 'could be NaN', `${MONEY}export function routes(app: App, all: number) { app.post('/refund', async (req) => { if (all > 0 && (await money.reserve('x', all, LIMIT))) await sender.send('x', all); }); }`, UP_TO),
+  route('something around it that changes', 'open', `${WEB}export function routes(app: App) { let last = ''; app.post('/refund', async (req, res) => { last = String(req.body.order); if (await db.claim(last)) await bank.refund(last); }); }`),
+  route('in memory, around it', 'there is no `seen`', `${WEB}export function routes(app: App) { const seen = new Set<string>(); app.post('/refund', async (req) => { const { order } = req.params; if (seen.has(order)) return; seen.add(order); await bank.refund(order); }); }`, { effects: { 'seen.has': 'has', 'seen.add': 'mark', 'bank.refund': 'pay' } }),
+  route('a route in a route', "isn't in the claim", `${WEB}app.post('/refund', async (req, res) => ${ROUTE});\napp.post('/more', async () => { app.post('/refunds', async (req) => { await bank.refund('x'); }); });`),
+);
+
+// Each case is a project of its own. Four processes share them, and Lean looks at all that one of them has at once.
 if (!process.argv[2]) {
-  const ran = await Promise.all([0, 1, 2].map((k) => new Promise<{ code: unknown; out: string }>((done) => execFile(process.execPath, [import.meta.filename, `${k}`], { maxBuffer: 1e8 }, (e, a, b) => done({ code: e ? (e.code ?? 1) : 0, out: a + b }))))); fs.rmSync(dir, { recursive: true, force: true });
+  const ran = await Promise.all([0, 1, 2, 3].map((k) => new Promise<{ code: unknown; out: string }>((done) => execFile(process.execPath, [import.meta.filename, `${k}`], { maxBuffer: 1e8 }, (e, a, b) => done({ code: e ? (e.code ?? 1) : 0, out: a + b }))))); fs.rmSync(dir, { recursive: true, force: true });
   const out = ran.map((r) => r.out).join(''), good = (out.match(/^ok  /gm) ?? []).length, fine = ran.every((r) => r.code === 0) && good === L.length; console.log(`${out.trimEnd()}\n${fine ? `all ${good} as they should be` : `${L.length - good} of ${L.length} wrong`}`); process.exit(fine ? 0 : 1);
 }
-L.splice(0, L.length, ...L.filter((_, i) => i % 3 === Number(process.argv[2])));
+L.splice(0, L.length, ...L.filter((_, i) => i % 4 === Number(process.argv[2])));
 const lines = ['import Awaitproof.ProveClaim', 'open Awaitproof.Claims'], got: string[] = []; let bad = 0;
 try {
   L.forEach(([what, , files, set = {}], i) => {

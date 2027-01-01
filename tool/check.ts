@@ -4,11 +4,11 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CLAIMS, type Config, parse, Refused, translate } from './overlapping.ts';
+import { CLAIMS, type Config, type Given, parse, Refused, translate } from './overlapping.ts';
 
 export const FILE = 'awaitproof.json';
 /** One proof in `awaitproof.json`. */
-export type Proof = Pick<Config, 'entry' | 'effects'> & Partial<Pick<Config, 'claim' | 'limit' | 'effectArgs' | 'harmless' | 'files' | 'wholeProgram'>>;
+export type Proof = Required<Pick<Given, 'entry' | 'effects'>> & Partial<Pick<Config, 'claim' | 'limit' | 'effectArgs' | 'harmless' | 'files' | 'wholeProgram'>>;
 const KNOWN = ['claim', 'limit', 'entry', 'effects', 'effectArgs', 'harmless', 'files', 'wholeProgram'];
 /** `proved`: Lean checked the proof. `open`: there is none, and `after` are the calls after which it was lost, or none if that was at the start. `refused`: the tool can't read the
  *  code or the settings. `failed`: something else went wrong, so nothing is known. */
@@ -31,7 +31,8 @@ function wrong(p: any): string | undefined {
   if (!p || typeof p !== 'object' || Array.isArray(p)) return 'this has to be {"claim": …, "entry": …, "effects": …}';
   for (const k of Object.keys(p)) if (!KNOWN.includes(k)) return `there is no setting "${k}", only ${KNOWN.join(', ')}`;
   if (typeof p.claim !== 'string') return `"claim" has to be one of ${Object.keys(CLAIMS).join(', ')}`;
-  if (!record(p.entry, (x) => typeof x === 'string')) return '"entry" has to say the file and the function, such as {"file": "src/refunds.ts", "function": "makeRefunds"}';
+  if (!record(p.entry, (x) => typeof x === 'string')) return '"entry" has to say the file and the function, such as {"file": "src/refunds.ts", "function": "makeRefunds"}, or the route, such as {"file": "src/app.ts", "route": "POST /refund"}';
+  for (const k of Object.keys(p.entry)) if (!['file', 'function', 'route'].includes(k)) return `there is no setting "${k}" in "entry", only file, function and route`;
   if (!record(p.effects, (x) => typeof x === 'string')) return '"effects" has to say which calls matter, such as {"bank.refund": "pay"}';
   if (p.effectArgs !== undefined && !record(p.effectArgs, (x) => Array.isArray(x) && x.every((n) => Number.isInteger(n) && n >= 0))) return '"effectArgs" has to say which arguments count, from 0, such as {"bank.refund": [1]}';
   for (const k of ['harmless', 'files', 'wholeProgram']) if (p[k] !== undefined && !texts(p[k])) return `"${k}" has to be a list of texts`;

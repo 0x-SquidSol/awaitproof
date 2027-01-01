@@ -8,10 +8,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { changed, exportedElse, isWritten, onlyRead, small, topNames, WORDS } from './names.ts';
+import { routesIn } from './routes.ts';
 
 export type Config = {
   // Only `entry`, `effects` and either `claim` or `import` have to be there. `settings` below says what stands for the others.
-  root: string; files: string[]; wholeProgram: string[]; entry: { file: string; function: string }; namespace: string; out: string; import: string;
+  root: string; files: string[]; wholeProgram: string[]; entry: { file: string; function: string; route?: string }; namespace: string; out: string; import: string;
   claim?: string; // one of the ready-made claims in `lean/Awaitproof/Claims.lean`: limit, once or balance. `effects` then says which of its calls each one is.
   limit?: string | number; // for the claim `limit`: a `const` at the top or at the start of the entry, a parameter of the entry, or a number. Only for `theorem`, below.
   project?: boolean; // `wholeProgram` wasn't given, so the files that tsconfig.json names belong to it too
@@ -59,10 +60,13 @@ type Fn = { name: string; node: ts.FunctionLikeDeclaration; params: Param[]; ret
 export const parse = (text: string): unknown => JSON.parse(text, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.assign(Object.create(null), v) : v));
 /** What to do about `o.limit`: whoever made the object `o` can still change it. */
 export const once = (p: string) => { const name = p.split('.').at(-1); return `\`${p}\` could change while the program runs, so take it once: \`const ${name} = ${p}\` at the start of the function, or \`{ ${name} }\` in its parameters`; };
+/** The settings as somebody writes them: the entry has a function or a route. */
+export type Given = Partial<Omit<Config, 'entry'>> & { entry?: { file: string; function?: string; route?: string } };
 // The settings, with what stands for those that were left out.
-function settings(configPath: string, given?: Partial<Config>): Config {
-  const none = () => Object.create(null), c = given ?? parse(fs.readFileSync(configPath, 'utf8')) as Partial<Config>, bad = (what: string): never => { throw new Refused(`${path.basename(configPath)}: ${what}`); };
-  if (!c.entry?.file || !c.entry.function) return bad('"entry" has to say the file and the function, such as {"file": "src/faucet.ts", "function": "makeFaucet"}');
+function settings(configPath: string, given?: Given): Config {
+  const none = () => Object.create(null), c = given ?? parse(fs.readFileSync(configPath, 'utf8')) as Given, bad = (what: string): never => { throw new Refused(`${path.basename(configPath)}: ${what}`); };
+  const e = c.entry; if (!e?.file || !(e.function || e.route)) return bad('"entry" has to say the file and the function, such as {"file": "src/faucet.ts", "function": "makeFaucet"}, or the route, such as {"file": "src/app.ts", "route": "POST /refund"}');
+  if (e.function && e.route) return bad('"entry" has a function and a route, and it can only be one of them'); if (e.route && !c.claim) return bad('"route" is only for a ready-made claim');
   if (!c.effects || !Object.keys(c.effects).length) return bad('"effects" has to say which calls matter, such as {"o.store.add": "add"}');
   if (c.claim !== undefined && !Object.hasOwn(CLAIMS, c.claim)) return bad(`there is no claim "${c.claim}", only ${Object.keys(CLAIMS).join(', ')}`);
   if (c.claim === undefined && !c.import) return bad('"claim" or "import" has to be there');
@@ -71,15 +75,15 @@ function settings(configPath: string, given?: Partial<Config>): Config {
   if (c.claim && c.options) return bad('"options" is only for a page of your own. With a ready-made claim, take the value once, as in `const limit = o.limit` at the start of the function, and it is followed');
   if (typeof c.limit === 'string' && /^[\w$]+(\.[\w$]+)+$/.test(c.limit)) return bad(`"limit": ${once(c.limit)}, and write "limit": "${c.limit.split('.').at(-1)}"`);
   if (c.limit !== undefined && !(typeof c.limit === 'number' ? /^\d+(\.\d+)?$/ : /^[\w$]+$/).test(String(c.limit))) return bad('"limit" has to be a number, or the name of a constant or a parameter, such as "LIMIT"');
-  const first = c.entry.file.split('/');
+  const first = e.file.split('/');
   return {
-    root: '.', files: [c.entry.file], wholeProgram: [first.length > 1 ? first[0] : '.'], namespace: 'Code', out: 'Code.lean', import: 'Awaitproof.ProveClaim', types: none(), options: none(), owner: [], paid: none(), runsOnce: none(), known: none(), quiet: [],
-    guarded: Object.assign(none(), Object.fromEntries(Object.keys(c.effects).map((p) => p.split('.')).filter((p) => p.length > 1).map((p) => [p[p.length - 2], c.entry!.file]))), ...c, byType: !c.guarded, project: !c.wholeProgram,
+    root: '.', files: [e.file], wholeProgram: [first.length > 1 ? first[0] : '.'], namespace: 'Code', out: 'Code.lean', import: 'Awaitproof.ProveClaim', types: none(), options: none(), owner: [], paid: none(), runsOnce: none(), known: none(), quiet: [],
+    guarded: Object.assign(none(), Object.fromEntries(Object.keys(c.effects).map((p) => p.split('.')).filter((p) => p.length > 1).map((p) => [p[p.length - 2], e.file]))), ...c, entry: { ...e, function: e.function || e.route! }, byType: !c.guarded, project: !c.wholeProgram,
   } as Config;
 }
 
 /** `given`: the settings, if they don't stand in a file of their own. `theorem`: for a ready-made claim, what has to be proved. `places`: where each call that matters stands. */
-export function translate(configPath: string, readSource: (file: string) => string | undefined = () => undefined, given?: Partial<Config>): { lean: string; report: string[]; theorem?: string; places: { call: string; at: string }[] } {
+export function translate(configPath: string, readSource: (file: string) => string | undefined = () => undefined, given?: Given): { lean: string; report: string[]; theorem?: string; places: { call: string; at: string }[] } {
   const config = settings(configPath, given), ready = config.claim ? CLAIMS[config.claim] : undefined, root = path.resolve(path.dirname(configPath), config.root), abs = (f: string) => path.resolve(root, f).replace(/\\/g, '/');
   const tsconfig = ts.parseJsonConfigFileContent(ts.readConfigFile(abs('tsconfig.json'), ts.sys.readFile).config, ts.sys, root);
   const all = config.wholeProgram.flatMap((d) => ts.sys.readDirectory(abs(d), ['.ts', '.tsx', '.mts', '.cts'])).map((f) => f.replace(/\\/g, '/'));
@@ -102,18 +106,25 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
     return s;
   };
+  const entryFile = source(config.entry.file);
   // The entry: `function make(…) { … }`, or an arrow function in a `const`, as in `const make = (…) => …`. Anything else in that `const`, such as
   // `wrap((…) => …)`, could be another function.
-  const entryFile = source(config.entry.file), entryDecl = entryFile.statements.flatMap((s): (ts.FunctionDeclaration | ts.VariableDeclaration)[] => (ts.isFunctionDeclaration(s) ? [s] : ts.isVariableStatement(s) ? [...s.declarationList.declarations] : []))
-    .find((d) => d.name && ts.isIdentifier(d.name) && d.name.text === config.entry.function && !(ts.isFunctionDeclaration(d) && !d.body)) ?? stop(`no function ${config.entry.function}`), entryName = entryDecl.name as ts.Identifier;
-  const entryOf = (d: ts.FunctionDeclaration | ts.VariableDeclaration): ts.FunctionDeclaration | ts.ArrowFunction => {
-    if (ts.isFunctionDeclaration(d)) return d; const f = d.initializer && strip(d.initializer); if (!f || !ts.isArrowFunction(f)) return stop(`${config.entry.function} has to be a function: \`function ${config.entry.function}(…) { … }\` or \`const ${config.entry.function} = (…) => …\``, d);
-    return d.parent.flags & ts.NodeFlags.Const ? f : stop(`${config.entry.function} has to be a \`const\`: it could become another function`, d);
+  const named = (): { fn: ts.FunctionDeclaration | ts.ArrowFunction; decl: ts.FunctionDeclaration | ts.VariableDeclaration } => {
+    const d = entryFile.statements.flatMap((s): (ts.FunctionDeclaration | ts.VariableDeclaration)[] => (ts.isFunctionDeclaration(s) ? [s] : ts.isVariableStatement(s) ? [...s.declarationList.declarations] : []))
+      .find((d) => d.name && ts.isIdentifier(d.name) && d.name.text === config.entry.function && !(ts.isFunctionDeclaration(d) && !d.body)) ?? stop(`no function ${config.entry.function}`);
+    if (ts.isFunctionDeclaration(d)) return { fn: d, decl: d }; const f = d.initializer && strip(d.initializer); if (!f || !ts.isArrowFunction(f)) return stop(`${config.entry.function} has to be a function: \`function ${config.entry.function}(…) { … }\` or \`const ${config.entry.function} = (…) => …\``, d);
+    return d.parent.flags & ts.NodeFlags.Const ? { fn: f, decl: d } : stop(`${config.entry.function} has to be a \`const\`: it could become another function`, d);
   };
-  const entryFn = entryOf(entryDecl), entryBody = entryFn.body ?? stop(`${config.entry.function} is only declared here`, entryFn);
+  // Or the function that a route of a web server is given: `app.post('/refund', async (req, res) => { … })`. Nothing else can call that one, and it
+  // doesn't matter what `app` does with it: a request is anything, from anyone, at any time.
+  const routed = (): { fn: ts.ArrowFunction | ts.FunctionExpression; decl?: undefined } => {
+    const all = routesIn(entryFile), [r, other] = all.filter((x) => x.name === config.entry.route); if (!r) return stop(`there is no route ${config.entry.route} in ${config.entry.file}${all.length ? `, only ${all.map((x) => x.name).join(', ')}` : ''}`);
+    if (other) stop(`there are two routes ${r.name}`, other.handler); return r.fn ? { fn: r.fn } : stop(`${r.name} is handled by another function, so name that one in the settings: "entry": {"file": …, "function": "${r.handler.getText()}"}`, r.handler);
+  };
+  const { fn: entryFn, decl: entryDecl } = config.entry.route ? routed() : named(), entryName = (entryDecl ?? (entryFn as ts.FunctionExpression)).name as ts.Identifier | undefined, entryBody = entryFn.body ?? stop(`${config.entry.function} is only declared here`, entryFn);
   // It gives back the function that handles one request, or it handles one request itself: `async function refund(order) { … }`. Then what it is given
   // is another value each time, and its store is something at the top of a file.
-  const answer = ts.isBlock(entryBody) ? entryBody.statements.find(ts.isReturnStatement)?.expression : entryBody, back = answer && strip(answer), plain = !!ready && !(back && ts.isArrowFunction(back)), maker = plain ? undefined : entryFn;
+  const answer = ts.isBlock(entryBody) ? entryBody.statements.find(ts.isReturnStatement)?.expression : entryBody, back = answer && strip(answer), plain = !!config.entry.route || (!!ready && !(back && ts.isArrowFunction(back))), maker = plain ? undefined : entryFn;
   const handler = plain ? entryFn : back && ts.isArrowFunction(back) ? back : stop(`${config.entry.function} has to give back the function that handles one request, as in \`return (…) => …\``, entryFn);
   const inside = (n: ts.Node, of: ts.Node): boolean => { for (let x: ts.Node | undefined = n; x; x = x.parent) if (x === of) return true; return false; };
   const isConst = (d: ts.Declaration | undefined): boolean => {
@@ -647,6 +658,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const args = (keep ?? told.map((_, i) => i)).flatMap((i) => told[i] ?? []); // in the order that the settings say
       const c = ready?.calls[config.effects[p]]; if (c) {
         const types = args.map((a) => a.ty), list = (l: string[]) => l.map((x) => WORD[x] ?? 'something else').join(' and ') || 'nothing', ty = typeAt(e);
+        // `req.body` can be anything, and TypeScript lets it through
+        if (types.length === c.takes.length) (keep ?? told.map((_, i) => i)).forEach((i, k) => { const a = e.arguments[i]; if (types[k] !== c.takes[k] && a && checker.getTypeAtLocation(a).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) stop(`\`${a.getText()}\` could be anything, and not only ${WORD[c.takes[k]]}: make sure of it first, as in \`const ${ts.isIdentifier(a) ? a.text : 'id'} = ${c.takes[k] === 'Rat' ? 'Number' : 'String'}(…)\``, a); });
         if (types.join() !== c.takes.join()) stop(`\`${config.effects[p]}\` has to be told ${list(c.takes)}, and this tells it ${list(types)}: "effectArgs" can say which arguments count, such as {"${p}": [1]}`, e);
         if (c.gives !== 'Unit' && ty !== c.gives) stop(`\`${config.effects[p]}\` answers with ${WORD[c.gives]}, and this doesn't`, e);
         told.forEach((t, i) => { if (t && couldBeNaN(t, env)) stop(fromEntry(e.arguments[i]) ? once(e.arguments[i].getText()) : NAN, e.arguments[i]); });
@@ -882,8 +895,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
   for (const f of [...made.keys(), ...pures.keys()]) if (f.declarations?.length !== 1) stop(`${f.name} is declared more than once, which is outside the subset`, f.declarations?.[0]);
   changed(ownFiles, checker, new Set([...made.keys(), ...pures.keys()]), (n) => stop('this is changed after it is made', n));
   for (const s of [...made.keys(), ...pures.keys()]) { const p = s.declarations?.[0]?.parent; if (p) read(p); }
-  if (assigned.has(symbolOf(entryName)!)) stop(`${config.entry.function} is changed after it is made`, entryFn);
-  if (exportedElse(entryFile, checker, config.entry.function, symbolOf(entryName)!)) stop(`other files get something else as ${config.entry.function}`, entryFn);
+  if (entryDecl && assigned.has(symbolOf(entryName!)!)) stop(`${config.entry.function} is changed after it is made`, entryFn);
+  if (entryDecl && exportedElse(entryFile, checker, config.entry.function, symbolOf(entryName!)!)) stop(`other files get something else as ${config.entry.function}`, entryFn);
   for (const f of config.files) walk(source(f), (n) => { if (ts.isParameter(n) && n.name.getText() === 'this') stop('a `this` parameter is outside the subset', n); });
   onlyRead(ownFiles, checker, new Set(objects.keys()), (n) => stop('this object could be changed here', n));
   defs.push(`/-- ${where(handler)}: one request, of any kind, from anyone -/\ndef request (o : Options) : P Unit := do\n  let _ ← (do\n      ${show(ir, 3)} : P Val)\n  .ret ()`);
@@ -891,7 +904,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // Given to the entry itself: `makeFaucet({ store })`, `makeFaucet({ store: app.store })` or `makeFaucet(store)`
   const handedOver = (n: ts.Node): boolean => {
     const it = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, p = it.parent, call = ts.isShorthandPropertyAssignment(p) || (ts.isPropertyAssignment(p) && p.initializer === it) ? p.parent.parent : p;
-    return ts.isCallExpression(call) && call.expression !== it && symbolOf(call.expression) === symbolOf(entryName);
+    return !!entryName && ts.isCallExpression(call) && call.expression !== it && symbolOf(call.expression) === symbolOf(entryName);
   };
   // only says that there is something with this name: in a type, a class, or an import or export that doesn't rename it
   const namesOnly = (n: ts.Node): boolean => ts.isTypeElement(n.parent) || ts.isPropertyDeclaration(n.parent) || ts.isImportClause(n.parent) || ((ts.isImportSpecifier(n.parent) || ts.isExportSpecifier(n.parent)) && !n.parent.propertyName);
@@ -922,7 +935,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   };
   if (shared.size) for (const f of project) walk(f, followShared);
   if (elsewhere.size) stop(`${config.entry.function} isn't the only one that uses ${elsewhere.size > 1 ? 'these' : 'this'}: ${[...elsewhere].map(([p, n]) => `\`${p}\` (${where(n)})`).join(', ')}. If ${elsewhere.size > 1 ? 'they change' : 'it changes'} nothing that matters here, say so in the settings: "harmless": ${JSON.stringify([...(config.harmless ?? []), ...elsewhere.keys()])}`, [...elsewhere.values()][0]);
-  if (plain) for (const f of readFns) walk(f, (n) => { if (ts.isIdentifier(n) && n !== entryName && symbolOf(n) === symbolOf(entryName)) stop(`${config.entry.function} calls itself, which is outside the subset`, n); });
+  if (plain && entryName) for (const f of readFns) walk(f, (n) => { if (ts.isIdentifier(n) && n !== entryName && symbolOf(n) === symbolOf(entryName)) stop(`${config.entry.function} calls itself, which is outside the subset`, n); });
   // nothing that matters was left out, anywhere
   let count = 0;
   for (const { fileName: file } of shared.size ? project : all.map((f) => program.getSourceFile(f)!)) walk(program.getSourceFile(file)!, (n) => {

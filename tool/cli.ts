@@ -26,7 +26,7 @@ function tell(r: Result): void {
   say(`\n${is}  ${r.name}`);
   if (r.is === 'refused') return say(`${indent(r.why)}\n\n    The tool doesn't know this, and doesn't guess. Nothing was checked. If your calls have changed, \`awaitproof init\` asks again. What the code has to look like: ${GUIDE}#what-the-code-has-to-look-like`);
   if (r.is === 'failed') return say(`    Lean stopped with something unexpected, so nothing is known about this one:\n${indent(r.why.split('\n').slice(0, 20).join('\n'), '      ')}`);
-  say(`    ${p.entry.file}, ${p.entry.function}\n    ${r.is === 'open' ? 'What should hold: ' : ''}${says(p)}, however many requests come in at the same time, and however they end.`);
+  say(`    ${p.entry.file}, ${p.entry.function ?? p.entry.route}\n    ${r.is === 'open' ? 'What should hold: ' : ''}${says(p)}, however many requests come in at the same time, and however they end.`);
   if (r.is === 'proved') {
     const w = Math.max(...Object.keys(p.effects).map((c) => c.length)); say('\n    This is only true if your calls do what the settings say. Each of them does everything or nothing:');
     for (const [c, role] of Object.entries(p.effects)) say(`      ${c.padEnd(w)}  ${ROLES[p.claim!][role].does}`);
