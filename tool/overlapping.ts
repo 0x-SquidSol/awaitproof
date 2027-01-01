@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { changed, exportedElse, isWritten, onlyRead, small, topNames, WORDS } from './names.ts';
-import { routesIn } from './routes.ts';
+import { functionIn, routesIn } from './routes.ts';
 
 export type Config = {
   // Only `entry`, `effects` and either `claim` or `import` have to be there. `settings` below says what stands for the others.
@@ -106,13 +106,15 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
     return s;
   };
-  const entryFile = source(config.entry.file);
-  // The entry: `function make(…) { … }`, or an arrow function in a `const`, as in `const make = (…) => …`. Anything else in that `const`, such as
-  // `wrap((…) => …)`, could be another function.
-  const named = (): { fn: ts.FunctionDeclaration | ts.ArrowFunction; decl: ts.FunctionDeclaration | ts.VariableDeclaration } => {
+  const entryFile = source(config.entry.file), returnOf = (b: ts.ConciseBody) => (ts.isBlock(b) ? b.statements.find(ts.isReturnStatement)?.expression : b);
+  // The entry: `function make(…) { … }`, or an arrow function in a `const`, as in `const make = (…) => …`. In `const refund = onRequest(async (…) => …)`
+  // it is the function that is given there, like the one of a route below. But of `wrap((…) => async (…) => …)`, nobody knows what is given to it.
+  const named = (): { fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression; decl: ts.FunctionDeclaration | ts.VariableDeclaration } => {
     const d = entryFile.statements.flatMap((s): (ts.FunctionDeclaration | ts.VariableDeclaration)[] => (ts.isFunctionDeclaration(s) ? [s] : ts.isVariableStatement(s) ? [...s.declarationList.declarations] : []))
       .find((d) => d.name && ts.isIdentifier(d.name) && d.name.text === config.entry.function && !(ts.isFunctionDeclaration(d) && !d.body)) ?? stop(`no function ${config.entry.function}`);
-    if (ts.isFunctionDeclaration(d)) return { fn: d, decl: d }; const f = d.initializer && strip(d.initializer); if (!f || !ts.isArrowFunction(f)) return stop(`${config.entry.function} has to be a function: \`function ${config.entry.function}(…) { … }\` or \`const ${config.entry.function} = (…) => …\``, d);
+    if (ts.isFunctionDeclaration(d)) return { fn: d, decl: d }; const i = d.initializer && strip(d.initializer); let f = i && ts.isArrowFunction(i) ? i : undefined as ts.ArrowFunction | ts.FunctionExpression | undefined;
+    if (ready && i && ts.isCallExpression(i)) { const g = functionIn(i), r = g && returnOf(g.body); if (!r || !ts.isArrowFunction(strip(r))) f = g; }
+    if (!f) return stop(`${config.entry.function} has to be a function: \`function ${config.entry.function}(…) { … }\` or \`const ${config.entry.function} = (…) => …\``, d);
     return d.parent.flags & ts.NodeFlags.Const ? { fn: f, decl: d } : stop(`${config.entry.function} has to be a \`const\`: it could become another function`, d);
   };
   // Or the function that a route of a web server is given: `app.post('/refund', async (req, res) => { … })`. Nothing else can call that one, and it
@@ -124,7 +126,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const { fn: entryFn, decl: entryDecl } = config.entry.route ? routed() : named(), entryName = (entryDecl ?? (entryFn as ts.FunctionExpression)).name as ts.Identifier | undefined, entryBody = entryFn.body ?? stop(`${config.entry.function} is only declared here`, entryFn);
   // It gives back the function that handles one request, or it handles one request itself: `async function refund(order) { … }`. Then what it is given
   // is another value each time, and its store is something at the top of a file.
-  const answer = ts.isBlock(entryBody) ? entryBody.statements.find(ts.isReturnStatement)?.expression : entryBody, back = answer && strip(answer), plain = !!config.entry.route || (!!ready && !(back && ts.isArrowFunction(back))), maker = plain ? undefined : entryFn;
+  const answer = returnOf(entryBody), back = answer && strip(answer), plain = !!config.entry.route || (!!ready && !(back && ts.isArrowFunction(back))), maker = plain ? undefined : entryFn;
   const handler = plain ? entryFn : back && ts.isArrowFunction(back) ? back : stop(`${config.entry.function} has to give back the function that handles one request, as in \`return (…) => …\``, entryFn);
   const inside = (n: ts.Node, of: ts.Node): boolean => { for (let x: ts.Node | undefined = n; x; x = x.parent) if (x === of) return true; return false; };
   const isConst = (d: ts.Declaration | undefined): boolean => {
