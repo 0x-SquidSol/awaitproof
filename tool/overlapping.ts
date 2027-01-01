@@ -295,6 +295,17 @@ export function translate(configPath: string, readSource: (file: string) => stri
     for (const x of checker.getExportsOfModule(from)) { const t = target(x), at = x.valueDeclaration ?? t.valueDeclaration; if (at && !isFile(t) && !(checker.getTypeOfSymbolAtLocation(t, at).flags & PLAIN_VALUE)) siblings.set(t, [...parts.slice(0, n - 1), x.name].join('.')); }
   }
   for (const s of shared.keys()) siblings.delete(s);
+  // ---- who calls a function ----
+  const usesOf = (f: ts.Node): { refs: ts.Node[]; named: boolean } => {
+    const at = up(f).parent, v = ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) ? at : undefined, name = v ? v.name : (f as ts.FunctionDeclaration).name, t = name ? symbolOf(name) : (f as unknown as { symbol?: ts.Symbol }).symbol, refs: ts.Node[] = [];
+    const is = (x: ts.Symbol | undefined): boolean => { const s = x && target(x), d = s?.declarations?.[0]; return !!s && (s === t || d === f || (!!d && ts.isExportAssignment(d) && (strip(d.expression) === f || symbolOf(strip(d.expression)) === t))); };
+    for (const file of project) walk(file, (n) => {
+      if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) { const k = n.propertyName ?? n.name; if ((ts.isIdentifier(k) || ts.isStringLiteralLike(k)) && is(checker.getPropertyOfType(checker.getTypeAtLocation(n.parent), k.text))) refs.push(n); return; } // `const { routes } = await import('./routes.js')`
+      if ((ts.isIdentifier(n) ? !isType(n) && !onlyNames(n) && !((ts.isFunctionExpression(n.parent)) && n.parent.name === n) : ts.isStringLiteralLike(n) && ts.isElementAccessExpression(n.parent)) && is(symbolOf(n))) refs.push(n);
+    });
+    return { refs, named: !!name || ts.isExportAssignment(at) || !!(ts.getCombinedModifierFlags(f as ts.Declaration) & ts.ModifierFlags.Default) };
+  };
+  const callee = (r: ts.Node): ts.Node => up((ts.isPropertyAccessExpression(r.parent) && r.parent.name === r) || (ts.isElementAccessExpression(r.parent) && r.parent.argumentExpression === r) ? r.parent : r);
   // ---- memory that each call has for itself ----
   // `const seen = new Set()` in `routes(app, bank)`: if that is called twice, each of the two has its own `seen`, and doesn't know what the other one paid.
   // So whatever looks or remembers, and is made in there, needs a function that runs only once: nobody calls it again, in a loop, or for each request.
@@ -305,30 +316,46 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const name = p.split('.')[0], d = checker.resolveName(name, scope, ts.SymbolFlags.Value, false)?.declarations?.[0];
       if (d && !GOALS.test(role) && !(config.claim === 'balance' && oneStore) && inside(d, maker) && !isGivenTo(d)) ownMemory.set(name, d); // accounts of its own are no problem: then nothing else is taken from
     }
-    const called = (f: ts.Node): { refs: ts.Node[]; named: boolean } => {
-      const at = up(f).parent, v = ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) ? at : undefined, name = v ? v.name : (f as ts.FunctionDeclaration).name, t = name ? symbolOf(name) : (f as unknown as { symbol?: ts.Symbol }).symbol, refs: ts.Node[] = [];
-      const is = (x: ts.Symbol | undefined): boolean => { const s = x && target(x), d = s?.declarations?.[0]; return !!s && (s === t || d === f || (!!d && ts.isExportAssignment(d) && (strip(d.expression) === f || symbolOf(strip(d.expression)) === t))); };
-      for (const file of project) walk(file, (n) => {
-        if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) { const k = n.propertyName ?? n.name; if ((ts.isIdentifier(k) || ts.isStringLiteralLike(k)) && is(checker.getPropertyOfType(checker.getTypeAtLocation(n.parent), k.text))) refs.push(n); return; } // `const { routes } = await import('./routes.js')`
-        if ((ts.isIdentifier(n) ? !isType(n) && !onlyNames(n) && !((ts.isFunctionExpression(n.parent)) && n.parent.name === n) : ts.isStringLiteralLike(n) && ts.isElementAccessExpression(n.parent)) && is(symbolOf(n))) refs.push(n);
-      });
-      return { refs, named: !!name || ts.isExportAssignment(at) || !!(ts.getCombinedModifierFlags(f as ts.Declaration) & ts.ModifierFlags.Default) };
-    };
     const once = (store: string, from: ts.Node, been: ts.Node[] = []): void => {
       const no = (why: string, n: ts.Node): never => stop(`\`${store}\` is made in a function, so each call of that has its own, and doesn't know what the others did. ${why} Make \`${store}\` at the top of a file, or call the function once, when the program starts. If this is only a test, name its file in the settings: "ignoreFiles"`, n);
       for (let x = from; !ts.isSourceFile(x); x = x.parent) {
         const p = x.parent; if (ts.isIterationStatement(p, false) && !((ts.isForStatement(p) && p.initializer === x) || ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.expression === x))) no('This is in a loop.', from);
         if (ts.isPropertyDeclaration(p) && !(ts.getCombinedModifierFlags(p) & ts.ModifierFlags.Static)) no('This runs for each object of the class.', from); if (!ts.isFunctionLike(p)) continue;
         if (!(ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p) || ts.isArrowFunction(p))) no('The tool can\'t see how often this runs.', from); if (been.includes(p)) no('This calls itself.', from);
-        const top = up(p), to = top.parent, { refs, named } = called(p), arg = (n: ts.Node, c: ts.Node) => ts.isCallExpression(c) && c.arguments[0] === n && ts.isPropertyAccessExpression(c.expression) && c.expression.name.text === 'register' && !bodyOf(c.expression); // `app.register(routes, { bank })` runs it once
+        const top = up(p), to = top.parent, { refs, named } = usesOf(p), arg = (n: ts.Node, c: ts.Node) => ts.isCallExpression(c) && c.arguments[0] === n && ts.isPropertyAccessExpression(c.expression) && c.expression.name.text === 'register' && !bodyOf(c.expression); // `app.register(routes, { bank })` runs it once
         if (!named && ((ts.isCallExpression(to) && to.expression === top) || arg(top, to))) continue; // `(() => { … })()`
         if (!named) no('The tool can\'t see how often this runs.', p); if (!refs.length && p === maker) return; if (!refs.length) no(`Nothing here calls the function around it, so the tool can't see how often it runs.`, from);
         if (refs.length > 1) no(`It is called more than once: here, and in ${where(refs[0])}.`, refs[1]);
-        const r = refs[0], e = up((ts.isPropertyAccessExpression(r.parent) && r.parent.name === r) || (ts.isElementAccessExpression(r.parent) && r.parent.argumentExpression === r) ? r.parent : r); if (!(ts.isCallExpression(e.parent) && e.parent.expression === e) && !arg(e, e.parent)) no('The function is handed on here, so the tool can\'t see how often it runs.', r);
+        const r = refs[0], e = callee(r); if (!(ts.isCallExpression(e.parent) && e.parent.expression === e) && !arg(e, e.parent)) no('The function is handed on here, so the tool can\'t see how often it runs.', r);
         return once(store, e.parent, [...been, p]);
       }
     };
     for (const [name, d] of ownMemory) once(name, d);
+  }
+  // ---- where a store that is given comes from ----
+  // `routes(app, { db, bank: raw })`: `raw` is the bank. Files that the program doesn't have can import it too.
+  const sources = new Map<ts.Symbol, string>(), givenCalls = new Map<string, string>();
+  if (ready && maker) for (const p of Object.keys(config.effects)) {
+    const name = p.split('.')[0], first = checker.resolveName(name, scope, ts.SymbolFlags.Value, false)?.declarations?.[0], method = p.split('.').at(-1)!, been = new Set<ts.Node>(); if (!first || !inside(first, maker) || !isGivenTo(first)) continue;
+    givenCalls.set(method, p); const has = (e: ts.Node) => { const t = checker.getNonNullableType(checker.getTypeAtLocation(e)); return !!(t.flags & ts.TypeFlags.Any) || !!checker.getPropertyOfType(t, method); };
+    // the parameter, and which part of it: `bank` of `{ bank }`, `o.bank` or `const { bank } = o`
+    let d: ts.Node = first, part: string | undefined = undefined, param: ts.Node | undefined = undefined;
+    for (let n = 0; n < 20 && !param; n++) {
+      while (ts.isBindingElement(d) || ts.isBindingName(d)) { if (ts.isBindingElement(d)) part = d.dotDotDotToken ? undefined : (d.propertyName ?? d.name).getText(); d = d.parent; } if (ts.isParameter(d)) { param = d; break; }
+      let e = ts.isVariableDeclaration(d) && d.initializer ? strip(d.initializer) : undefined; while (e && ts.isPropertyAccessExpression(e)) { part = e.name.text; e = strip(e.expression); } const of = e && symbolOf(e)?.declarations?.[0]; if (!of) break; d = of;
+    }
+    const from = (x: ts.Node): void => { // everything in there that could be it, or gives it
+      const e = strip(x); if (been.has(e)) return; been.add(e);
+      if (ts.isIdentifier(e)) { const s = symbolOf(e), v = s?.declarations?.[0]; if (!s || !v || !ofProject.has(v.getSourceFile())) return; if (!sources.has(s)) sources.set(s, name); if (ts.isVariableDeclaration(v) && v.initializer) from(v.initializer); return; }
+      if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return from(e.expression); if (ts.isAwaitExpression(e)) return from(e.expression);
+      if (ts.isConditionalExpression(e)) { from(e.whenTrue); from(e.whenFalse); } else if (ts.isBinaryExpression(e)) { from(e.left); from(e.right); }
+      else if (ts.isCallExpression(e)) { from(e.expression); for (const a of e.arguments) if (has(a)) from(a); } else if (ts.isNewExpression(e)) { for (const a of e.arguments ?? []) if (has(a)) from(a); }
+      else if (ts.isObjectLiteralExpression(e)) for (const m of e.properties) { if (ts.isSpreadAssignment(m)) from(m.expression); else if (ts.isPropertyAssignment(m)) { if (has(m.initializer)) from(m.initializer); } else if (ts.isShorthandPropertyAssignment(m) && has(m.name)) from(m.name); }
+    };
+    for (const r of param ? usesOf(maker).refs : []) {
+      const e = callee(r), c = e.parent; if (!ts.isCallExpression(c)) continue; const a = c.expression === e ? c.arguments[maker.parameters.indexOf(param as ts.ParameterDeclaration)] : c.arguments[0] === e ? c.arguments[1] : undefined; if (!a) continue;
+      const o = strip(a), own = ts.isObjectLiteralExpression(o) && part ? o.properties.find((m) => m.name?.getText() === part) : undefined; from(own ? (ts.isPropertyAssignment(own) ? own.initializer : ts.isShorthandPropertyAssignment(own) ? own.name : a) : a);
+    }
   }
   // "o.store.add", seeing through constants like `const add = o.store.add`
   function pathOf(n: ts.Node): string | undefined {
@@ -1141,16 +1168,23 @@ export function translate(configPath: string, readSource: (file: string) => stri
   if (shared.size) for (const f of project) walk(f, (n) => { followShared(n); if (unseen.length) couldBeIt(n); });
   // ---- files that the program doesn't have ----
   // tsconfig.json may leave out a script, and JavaScript. Such a file can import the store as well, and nobody looked at it.
-  if (shared.size && config.project) {
+  if ((shared.size || givenCalls.size || ownMemory.size) && config.project) {
     const SKIP = new Set(['node_modules', '.git', '.lake', '.next', '.nuxt', '.svelte-kit', '.turbo', '.cache', '.yarn', '.vercel']), options = { ...tsconfig.options, allowJs: true }, known = new Set(program.getSourceFiles().map((f) => abs(f.fileName)));
-    const isOurs = (s: ts.Symbol) => shared.has(s) || siblings.has(s) || kept.has(s) || holdsShared(s) || (isFile(s) && checker.getExportsOfModule(s).some((x) => siblings.has(target(x)) || kept.has(target(x))));
+    // Whoever calls the function that is given a store has that store. And one with memory of its own must not be called again.
+    let pays = false; const isCalled = (s: ts.Symbol): boolean => { const d = s.declarations?.[0]; return (ownMemory.size > 0 || pays) && !!maker && (s === entrySymbol || d === maker || (!!d && ts.isExportAssignment(d) && strip(d.expression) === maker)); };
+    const isOurs = (s: ts.Symbol) => shared.has(s) || sources.has(s) || isCalled(s) || siblings.has(s) || kept.has(s) || holdsShared(s) || (isFile(s) && checker.getExportsOfModule(s).some((x) => siblings.has(target(x)) || kept.has(target(x)) || sources.has(target(x)) || isCalled(target(x))));
+    // `dist/things.js` is `src/things.ts`, also if it isn't there now
+    const made = new Map<string, string>(), outDir = tsconfig.options.outDir && abs(tsconfig.options.outDir), whole = { ...tsconfig, options: { ...tsconfig.options, configFilePath: abs('tsconfig.json') } };
+    for (const f of tsconfig.fileNames) try { for (const x of ts.getOutputFileNames(whole, f, !ts.sys.useCaseSensitiveFileNames)) if (/\.[cm]?[jt]sx?$/.test(x)) made.set(abs(x), f); } catch { /* it makes nothing of this one */ }
+    const source = (spec: string, name: string, to?: string): string | undefined => { const at = to && abs(to); if (at && !made.has(at)) return to; if (at) return made.get(at); if (!/^\.{1,2}(\/|$)/.test(spec)) return undefined; const x = path.resolve(path.dirname(name), spec).replace(/\\/g, '/'); return ['', '.js', '.mjs', '.cjs', '/index.js', '/index.mjs', '/index.cjs'].map((e) => made.get(x + e)).find(Boolean); };
     // `getFirestore()` from a package gives the same one to each file that calls it
     const makers = unseen.flatMap((u) => (u.maker ? [{ name: u.maker.name, from: u.e.getSourceFile().statements.flatMap((x) => (ts.isImportDeclaration(x) && ts.isStringLiteral(x.moduleSpecifier) && !x.moduleSpecifier.text.startsWith('.') ? [x.moduleSpecifier.text] : [])) }] : []));
-    const look = (name: string): void => {
+    const look = (name: string, inProgram = false): void => {
       const text = readSource(path.relative(root, name).replace(/\\/g, '/')) ?? ts.sys.readFile(name); if (!text) return; const f = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
-      const say = (n: ts.Node) => stop(`this file uses something that ${config.entry.function} uses, and the tool doesn't read it, because tsconfig.json leaves it out. Add it there${/\.[cm]?jsx?$/.test(name) ? ', with "allowJs"' : ''}. If it never runs together with the program, such as a test, say so in the settings: "ignoreFiles": ${JSON.stringify([...(config.ignoreFiles ?? []), path.relative(root, name).replace(/\\/g, '/')])}`, n);
-      const from = (spec: ts.Node): { file?: ts.Symbol; name?: string } => { if (!ts.isStringLiteralLike(spec)) return {}; const to = ts.resolveModuleName(spec.text, name, options, ts.sys).resolvedModule?.resolvedFileName, at = to && program.getSourceFile(to); return { ...(at ? { file: checker.getSymbolAtLocation(at) } : {}), name: spec.text }; };
-      const packages = makers.length ? ts.preProcessFile(text, true, true).importedFiles.map((x) => x.fileName) : [], again = new Set(makers.filter((m) => m.from.some((x) => packages.includes(x))).map((m) => m.name));
+      let compiled: string | undefined; const say = (n: ts.Node): never => stop(compiled ? `\`${compiled}\` is made from a file that ${config.entry.function} uses, and the tool doesn't follow that. Import that file itself, or, if this never runs together with the program, name it in the settings: "ignoreFiles"` : `this file uses something that ${config.entry.function} uses, and the tool doesn't read it, because tsconfig.json leaves it out. Add it there${/\.[cm]?jsx?$/.test(name) ? ', with "allowJs"' : ''}. If it never runs together with the program, such as a test, say so in the settings: "ignoreFiles": ${JSON.stringify([...(config.ignoreFiles ?? []), path.relative(root, name).replace(/\\/g, '/')])}`, n);
+      const from = (spec: ts.Node): { file?: ts.Symbol } => { compiled = undefined; if (!ts.isStringLiteralLike(spec)) return {}; const to = ts.resolveModuleName(spec.text, name, options, ts.sys).resolvedModule?.resolvedFileName, own = source(spec.text, name, to), at = own && program.getSourceFile(own); if (own && (!to || own !== to)) compiled = spec.text; return at && (compiled || !inProgram) ? { file: checker.getSymbolAtLocation(at) } : {}; };
+      const packages = makers.length && !inProgram ? ts.preProcessFile(text, true, true).importedFiles.map((x) => x.fileName) : [], again = new Set(makers.filter((m) => m.from.some((x) => packages.includes(x))).map((m) => m.name));
+      pays = false; walk(f, (n) => { if (ts.isCallExpression(n) && givenCalls.has((ts.isPropertyAccessExpression(n.expression) ? n.expression.name : ts.isElementAccessExpression(n.expression) ? n.expression.argumentExpression as ts.StringLiteral : n.expression as ts.Identifier).text)) pays = true; });
       walk(f, (n) => {
         if (ts.isIdentifier(n) && again.has(n.text) && !onlyNames(n)) say(n);
         if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require')) && n.arguments[0]) { const { file } = from(n.arguments[0]); if (file && isOurs(file)) say(n); }
@@ -1162,10 +1196,10 @@ export function translate(configPath: string, readSource: (file: string) => stri
       });
     };
     const go = (dir: string): void => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      const at = `${dir}/${e.name}`; if (isIgnored(at)) continue; if (e.isDirectory()) { if (!SKIP.has(e.name)) go(at); continue; }
-      if (!/(?<!\.d)\.[cm]?[jt]sx?$/.test(e.name) || known.has(at) || known.has(at.replace(/js(x?)$/, 'ts$1')) || known.has(at.replace(/js$/, 'tsx'))) continue; look(at); // `a.js` next to `a.ts` is what was made from it
+      const at = `${dir}/${e.name}`; if (isIgnored(at)) continue; if (e.isDirectory()) { if (!SKIP.has(e.name) && at !== outDir) go(at); continue; }
+      if (!/(?<!\.d)\.[cm]?[jt]sx?$/.test(e.name) || known.has(at) || made.has(at) || known.has(at.replace(/js(x?)$/, 'ts$1')) || known.has(at.replace(/js$/, 'tsx'))) continue; look(at); // `a.js` next to `a.ts` is what was made from it
     } };
-    go(abs('.'));
+    go(abs('.')); if (made.size) for (const f of project) if (!made.has(abs(f.fileName))) look(abs(f.fileName), true);
   }
   if (elsewhere.size) stop(`${config.entry.function} isn't the only one that uses ${elsewhere.size > 1 ? 'these' : 'this'}: ${[...elsewhere].map(([p, n]) => `\`${p}\` (${where(n)})`).join(', ')}. If ${elsewhere.size > 1 ? 'they change' : 'it changes'} nothing that matters here, say so in the settings: "harmless": ${JSON.stringify([...(config.harmless ?? []), ...elsewhere.keys()])}`, [...elsewhere.values()][0]);
   const itself = plain ? entryName : handlerName; if (itself) for (const f of plain ? readFns : [handler]) walk(f, (n) => { if (ts.isIdentifier(n) && n !== itself && symbolOf(n) === symbolOf(itself)) stop(`${config.entry.function} calls itself, which is outside the subset`, n); });
