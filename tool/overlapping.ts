@@ -169,7 +169,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // that it comes from, as in `getBank()`, because that gives it to others too. What can't be followed is in `unseen`: see `couldBeIt`.
   type Body = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration | ts.ClassDeclaration | ts.ClassExpression;
   type Unseen = { p: string; method?: string; e: ts.Node; holder: ts.Type; declared: ts.Node[]; maker?: ts.Symbol };
-  const madeIn: ts.Node[] = [], givers = new Set<ts.Symbol>(), kept = new Map<ts.Symbol, string>(), insideOf: ts.Node[] = [], unseen: Unseen[] = [], ofProject = new Set(project), topLevel = (d: ts.Node) => ts.isVariableDeclaration(d) && ts.isVariableStatement(d.parent.parent) && ts.isSourceFile(d.parent.parent.parent);
+  const madeIn: ts.Node[] = [], givers = new Set<ts.Symbol>(), kept = new Map<ts.Symbol, string>(), insideOf: ts.Node[] = [], unseen: Unseen[] = [], ofProject = new Set(project), topLevel = (d: ts.Node) => ts.isVariableDeclaration(d) && ts.isVariableStatement(d.parent.parent) && (ts.isSourceFile(d.parent.parent.parent) || (!!maker && d.parent.parent.parent === maker.body)); // or at the start of the entry, which makes its store there
   const isBody = (n: ts.Node): n is Body => ts.isClassLike(n) || ((ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n)) && !!n.body);
   const bodyOf = (n: ts.Node): Body | undefined => { // the function or the class of this project that `f`, `a.f` or `C` stands for
     const e = strip(n), s = symbolOf(ts.isPropertyAccessExpression(e) ? e.name : e), d = s?.declarations?.find((x) => ofProject.has(x.getSourceFile()) && (isBody(x) || (ts.isVariableDeclaration(x) && isConst(x) && x.initializer && isBody(strip(x.initializer))))); if (!d) return undefined; return isBody(d) ? d : strip((d as ts.VariableDeclaration).initializer!) as Body;
@@ -196,6 +196,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const follow = (n: ts.Node, p: string, rest: string[]): void => {
       const t = symbolOf(n), at = t?.declarations?.[0]; if (!t || !at || t === s || program.isSourceFileDefaultLibrary(at.getSourceFile())) return;
       let v: ts.Node = at; while (ts.isBindingElement(v) || ts.isBindingName(v)) v = v.parent;
+      if (ts.isParameter(v) && v.parent === maker) { followed++; if (!madeIn.includes(made || d)) madeIn.push(made || d); return share(t, p); } // given to the entry, which can use it by its own name too
       if (ts.isParameter(v) || (ts.isVariableDeclaration(v) && !topLevel(v) && ofProject.has(v.getSourceFile()))) { // of a function that gives the store
         if (looked.has(at)) return; looked.add(at); const from = ts.isParameter(v) ? given.get(t) : v === at ? (v as ts.VariableDeclaration).initializer : undefined, all = [...(from ? [from] : []), ...newValues(t)]; if (!all.length || v !== at) hide(n, p, rest); for (const x of all) values(x, p, rest); return;
       }
@@ -211,7 +212,11 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const keep = (t: ts.Symbol) => { followed++; if (!madeIn.includes(made || d)) madeIn.push(made || d); if (!shared.has(t)) kept.set(t, on); };
     const within = (x: ts.Node): void => walk(x, (n) => {
       if (!ts.isIdentifier(n) || isType(n) || (ts.isPropertyAssignment(n.parent) && n.parent.name === n)) return; const named = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n, t = symbolOf(n), v = t?.valueDeclaration; if (!t || !v || t === s) return;
-      if (!named && topLevel(v) && ofProject.has(v.getSourceFile())) { if (method && checker.getPropertyOfType(checker.getTypeAtLocation(n), method)) return follow(n, on, [method]); if (kept.has(t) || keeps(t, v as ts.VariableDeclaration)) keep(t); }
+      const has = (x: ts.Node) => !!method && !!checker.getPropertyOfType(checker.getTypeAtLocation(x), method); let from: ts.Node = v; while (ts.isBindingElement(from) || ts.isBindingName(from)) from = from.parent;
+      if (!named && (topLevel(from) || (ts.isParameter(from) && from.parent === maker)) && ofProject.has(v.getSourceFile())) {
+        if (has(n)) return follow(n, on, [method!]); if (topLevel(v) && (kept.has(t) || keeps(t, v as ts.VariableDeclaration))) keep(t);
+        for (let x: ts.Node = up(n); ts.isPropertyAccessExpression(x.parent) && x.parent.expression === x; x = up(x.parent)) if (has(x.parent)) { followed++; if (!madeIn.includes(made || d)) madeIn.push(made || d); if (!shared.has(t)) { shared.set(t, on); givers.add(t); } break; } // `all.raw.refund(o)`
+      }
       if (ts.isPropertyDeclaration(v) && ofProject.has(v.getSourceFile()) && ts.getCombinedModifierFlags(v) & ts.ModifierFlags.Static && !(ts.getCombinedModifierFlags(v) & ts.ModifierFlags.Readonly && checker.getTypeOfSymbol(t).flags & PLAIN_VALUE)) keep(t);
       const b = bodyOf(n); if (b && !inside(n, b)) enter(b, n, () => within(b));
     });
@@ -238,10 +243,20 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (of !== d && ts.isVariableDeclaration(of)) walk(of.name, (n) => { if (!ts.isBindingElement(n) || !ts.isIdentifier(n.name)) return; const t = checker.getSymbolAtLocation(n.name); if (t && t !== s && !(checker.getTypeOfSymbol(t).flags & PLAIN_VALUE)) siblings.set(t, n.name.text); });
     values(made, p, rest);
   };
+  // Whether the entry is given this: as a parameter, or a part of one, as in `const bank = o.bank`. Then only its name is known. What the entry makes itself is followed.
+  const isGivenTo = (d: ts.Node): boolean => {
+    while (ts.isBindingElement(d) || ts.isBindingName(d)) d = d.parent; if (!ts.isVariableDeclaration(d) || !d.initializer) return true; let e = strip(d.initializer); while (ts.isPropertyAccessExpression(e)) e = strip(e.expression);
+    const of = ts.isIdentifier(e) ? symbolOf(e)?.declarations?.[0] : undefined; return !!of && inside(of, maker!) && isGivenTo(of);
+  };
+  // `const bank = o.bank` or `const { bank } = o`: then `o.bank` is the same one.
+  const partsOfGiven = new Map<ts.Symbol, string>(), partOf = (s: ts.Symbol): ts.Symbol | undefined => {
+    const d = s.declarations?.[0]; if (d && ts.isBindingElement(d)) { let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent; const name = d.propertyName ?? d.name; return ts.isVariableDeclaration(of) && ts.isIdentifier(name) ? checker.getPropertyOfType(checker.getTypeAtLocation(d.parent), name.text) : undefined; }
+    const e = d && ts.isVariableDeclaration(d) && d.initializer ? strip(d.initializer) : undefined; return e && ts.isPropertyAccessExpression(e) ? checker.getSymbolAtLocation(e.name) : undefined;
+  };
   if (ready) for (const p of Object.keys(config.effects)) {
     const parts = p.split('.'), names = (n: ts.BindingName): string[] => (ts.isIdentifier(n) ? [n.text] : n.elements.flatMap((x) => (ts.isOmittedExpression(x) ? [] : names(x.name))));
     if (plain && entryFn.parameters.some((x) => names(x.name).includes(parts[0]))) stop(`${config.entry.function} is given \`${parts[0]}\`, so it has to give back the function that handles one request, as in \`return (…) => …\``, entryFn);
-    const first = checker.resolveName(parts[0], plain ? entryFile : answer!.parent, ts.SymbolFlags.Value, false); if (maker && (!first || first.declarations?.some((d) => inside(d, maker)))) continue; if (!first) return stop(`there is no \`${parts[0]}\` at the top of ${config.entry.file}, which the settings name`);
+    const first = checker.resolveName(parts[0], plain ? entryFile : answer!.parent, ts.SymbolFlags.Value, false); if (maker && (!first || first.declarations?.some((d) => inside(d, maker) && isGivenTo(d)))) { const part = first && partOf(first); if (part) partsOfGiven.set(part, parts[0]); continue; } if (!first) return stop(`there is no \`${parts[0]}\` at the top of ${config.entry.file}, which the settings name`);
     let s = target(first), n = 1; roots.set(parts[0], s);
     for (; isFile(s) && n < parts.length; n++) { const x = checker.getExportsOfModule(s).find((x) => x.name === parts[n]); if (!x) return stop(`there is no \`${parts.slice(0, n + 1).join('.')}\`, which the settings name`); s = target(x); }
     if (isFile(s)) stop(`\`${p}\` is a whole file`, entryFn); const at = parts.slice(0, n).join('.'); share(s, at); steady(s, at, parts.slice(n));
@@ -990,7 +1005,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   };
   const followShared = (n: ts.Node): void => {
     if (ts.isStringLiteralLike(n) && ts.isCallExpression(n.parent) && n.parent.arguments[0] === n) { const s = checker.getSymbolAtLocation(n); if (s && holdsShared(target(s))) stop(`this file has something that ${config.entry.function} uses, and is loaded while the program runs`, n.parent); }
-    if (!ts.isIdentifier(n) || isType(n) || onlyNames(n) || madeIn.some((m) => inside(n, m))) return; const s = symbolOf(n); if (!s) return;
+    if (!ts.isIdentifier(n) || isType(n) || onlyNames(n) || (ts.isParameter(n.parent) && n.parent.name === n) || madeIn.some((m) => inside(n, m))) return; const s = symbolOf(n); if (!s) return;
     const top = up(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n), sibling = siblings.get(s), path = shared.get(s) ?? sibling, store = kept.get(s);
     if (path === undefined) {
       if (holdsShared(s) && !(ts.isPropertyAccessExpression(top.parent) && top.parent.expression === top)) stop(`\`${n.text}\` is handed on whole, and has something that ${config.entry.function} uses`, n);
@@ -1045,6 +1060,11 @@ export function translate(configPath: string, readSource: (file: string) => stri
   };
   const mayBe = (u: Unseen, n: ts.Node) => stop(`this could be the same as \`${u.p}\`, which ${config.entry.function} uses: the tool can't see what \`${u.e.getText().replace(/\s+/g, ' ').slice(0, 60)}\` (${where(u.e)}) gives`, n);
   const sameCall = (a: ts.CallExpression, b: ts.CallExpression): boolean => { const name = (c: ts.CallExpression) => { const e = strip(c.expression); return symbolOf(ts.isPropertyAccessExpression(e) ? e.name : e); }, s = name(a); return !!s && s === name(b); }; // both call the same function
+  if (partsOfGiven.size && maker) walk(maker.body!, (n) => {
+    const s = (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && (((ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) || (ts.isElementAccessExpression(n.parent) && n.parent.argumentExpression === n)) ? checker.getSymbolAtLocation(n) : ts.isBindingElement(n.parent) && (n.parent.propertyName ?? n.parent.name) === n ? checker.getPropertyOfType(checker.getTypeAtLocation(n.parent.parent), n.text) : undefined), p = s && partsOfGiven.get(s); if (!p) return;
+    let d: ts.Node = n; while (!ts.isVariableDeclaration(d) && d !== maker.body) d = d.parent; const name = ts.isVariableDeclaration(d) ? (ts.isIdentifier(d.name) ? d.name : ts.isBindingElement(n.parent) && ts.isIdentifier(n.parent.name) ? n.parent.name : undefined) : undefined;
+    if (!(name?.text === p && atStart(d))) stop(`this is \`${p}\` under another name`, n);
+  });
   if (shared.size) for (const f of project) walk(f, (n) => { followShared(n); if (unseen.length) couldBeIt(n); });
   // ---- files that the program doesn't have ----
   // tsconfig.json may leave out a script, and JavaScript. Such a file can import the store as well, and nobody looked at it.

@@ -307,6 +307,42 @@ L.push(
   ['functions of a file, and the default', '`default.forget`', { a: 'import { claim } from \'./db.js\';\nimport { bank } from \'./things.js\';\nexport async function refund(order: string) ' + B.replace('db.claim', 'claim'), things: THINGS, db: 'const seen = new Set<string>();\nexport async function claim(o: string): Promise<boolean> { if (seen.has(o)) return false; seen.add(o); return true; }\nconst forget = (o: string) => { seen.delete(o); };\nexport default { forget };', b: 'import x from \'./db.js\';\nexport const f = () => x.forget(\'x\');' }, { effects: { claim: 'take', 'bank.refund': 'pay' } }],
   ['functions of a file, and a number', 'proved', { a: 'import { claim } from \'./db.js\';\nimport { bank } from \'./things.js\';\nexport async function refund(order: string) ' + B.replace('db.claim', 'claim'), things: THINGS, db: 'const seen = new Set<string>();\nexport async function claim(o: string): Promise<boolean> { if (seen.has(o)) return false; seen.add(o); return true; }\nconst forget = (o: string) => { seen.delete(o); };\nexport const MOST = 3;', b: 'import { MOST } from \'./db.js\';\nexport const f = () => MOST;' }, { effects: { claim: 'take', 'bank.refund': 'pay' } }],
 );
+// A store that the function makes itself, or that is made of one it is given: who else has what is inside?
+const INSIDE = HEAD + `export declare function open(a: string): Bank;\nexport const raw = open('raw'), all = { own: open('all') };\nconst one = open('one');\nexport const getBank = () => one;`;
+const inner = (what: string, want: string, given: string, start: string, b = 'export {};', again = '', top = ''): C => [`made inside: ${what}`, want, { a: `import { all, db, getBank, open, raw, type Bank } from './things.js';\n${top}export function refund(${given}) {\n  ${start}\n  return async (order: string) => ${B.replace("return 'yes'", `${again}return 'yes'`)};\n}`, things: INSIDE, b }];
+L.push(
+  inner('by a call', 'proved', '', 'const bank = open(\'a\');'),
+  inner('made by a shared function', 'uses `bank` too', '', 'const bank = getBank();', 'import { getBank } from \'./things.js\';\nexport const f = () => getBank().refund(\'x\');'),
+  inner('made of an imported one', 'uses `bank` too', '', 'const bank = { refund: (o: string) => raw.refund(o) };', 'import { raw } from \'./things.js\';\nexport const f = () => raw.refund(\'x\');'),
+  inner('made of an imported one, used in it', 'another name', '', 'const bank = { refund: (o: string) => raw.refund(o) };', 'export {};', 'await raw.refund(order); '),
+  inner('made of a given one, used in it', 'another name', 'own: Bank', 'const bank = { refund: (o: string) => own.refund(o) };', 'export {};', 'await own.refund(order); '),
+  inner('made of a local one, used in it', 'another name', '', 'const own = open(\'a\'), bank = { refund: (o: string) => own.refund(o) };', 'export {};', 'await own.refund(order); '),
+  inner('another name of a given one', 'can\'t see', 'own: Bank', 'const bank = own;', 'export {};', 'await own.refund(order); '),
+  inner('another name of a local one', 'another name', '', 'const own = open(\'a\'), bank = own;', 'export {};', 'await own.refund(order); '),
+  inner('new with a local one', 'another name', '', 'const own = open(\'a\');\nclass W { constructor(private b: Bank) {} refund(o: string) { return this.b.refund(o); } }\nconst bank = new W(own);', 'export {};', 'await own.refund(order); '),
+  inner('same call again inside', 'can\'t see', '', 'const bank = open(\'a\'), own = open(\'a\');', 'export {};', 'await own.refund(order); '),
+  inner('imported, another name', 'another name', '', 'const bank = raw;', 'import { raw } from \'./things.js\';\nexport const f = () => raw.refund(\'x\');'),
+  inner('made of a part of an imported one', 'uses `bank` too', '', 'const bank = { refund: (o: string) => all.own.refund(o) };', 'import { all } from \'./things.js\';\nexport const f = () => all.own.refund(\'x\');'),
+  inner('made of a part of an imported one', 'proved', '', 'const bank = { refund: (o: string) => all.own.refund(o) };'),
+  inner('made of a part of a given one', 'another name', 'o: { own: Bank }', 'const bank = { refund: (x: string) => o.own.refund(x) };', 'export {};', 'await o.own.refund(order); '),
+  inner('made of a given part', 'another name', '{ own }: { own: Bank }', 'const bank = { refund: (x: string) => own.refund(x) };', 'export {};', 'await own.refund(order); '),
+  inner('made of a given part', 'proved', '{ own }: { own: Bank }', 'const bank = { refund: (x: string) => own.refund(x) };'),
+  inner('made of an imported one', 'proved', '', 'const bank = { refund: (o: string) => raw.refund(o) };'),
+  inner('made by a shared function', 'proved', '', 'const bank = getBank();'),
+  inner('part of a given one', 'proved', 'o: { bank: Bank }', 'const bank = o.bank;'),
+  inner('part of a given one, again', 'another name', 'o: { bank: Bank }', 'const bank = o.bank;', 'export {};', 'await o.bank.refund(order); '),
+  inner('part of a local one', 'another name', '', 'const o = { bank: open(\'a\') }, bank = o.bank;', 'export {};', 'await o.bank.refund(order); '),
+  inner('taken apart of a top one', 'another name', '', 'const bank = { refund: (x: string) => own.refund(x) };', 'export {};', 'await own.refund(order); ', 'export const { own } = all;\n'),
+  inner('made of a given one', 'proved', 'own: Bank', 'const bank = { refund: (o: string) => own.refund(o) };'),
+  inner('made of a part of a given one', 'proved', 'o: { own: Bank }', 'const bank = { refund: (x: string) => o.own.refund(x) };'),
+  inner('part of a given one, taken apart, again', 'another name', 'o: { bank: Bank }', 'const { bank } = o;', 'export {};', 'await o.bank.refund(order); '),
+  inner('part of a given one, by its name as a text', 'another name', 'o: { bank: Bank }', 'const bank = o.bank;', 'export {};', 'await o[\'bank\'].refund(order); '),
+  inner('part of a given one, twice', 'another name', 'o: { bank: Bank }', 'const bank = o.bank, own = o.bank;', 'export {};', 'await own.refund(order); '),
+  inner('part of a given one, deeper', 'another name', 'o: { x: { bank: Bank } }', 'const bank = o.x.bank;', 'export {};', 'await o.x.bank.refund(order); '),
+  inner('part of a given one, deeper, in two steps', 'another name', 'o: { x: { bank: Bank } }', 'const bank = o.x.bank, x = o.x;', 'export {};', 'await x.bank.refund(order); '),
+  inner('two parts of a given one', 'proved', 'o: { bank: Bank; name: string; log: { info(s: string): void } }', 'const bank = o.bank, log = o.log;\n  o.log.info(o.name);', 'export {};', 'log.info(order); '),
+  ['made inside: a class at the top that uses a part', 'uses `bank` too', more(F, `import { all } from './things.js';\nexport const f = () => all.own.refund('x');`, HEAD + `export const all = { own: connect<Bank>() };\nclass W { refund(o: string) { return all.own.refund(o); } }\nexport const bank = new W();`)],
+);
 // What a store does inside is for the settings to say, and GUIDE.md says so with this example: nobody looks at who else calls that.
 L.push(['what a store does inside', 'proved', more(F, `import { stripe } from './things.js';\nexport const f = () => stripe.refunds.create('x');`, HEAD + `export const stripe: { refunds: { create(o: string): Promise<void> } } = connect();\nexport const bank = { refund: (order: string) => stripe.refunds.create(order) };`)]);
 // Files that tsconfig.json leaves out can use the store as well.
