@@ -1353,6 +1353,33 @@ export function translate(configPath: string, readSource: (file: string) => stri
   }
   if (elsewhere.size) stop(`${config.entry.function} isn't the only one that uses ${elsewhere.size > 1 ? 'these' : 'this'}: ${[...elsewhere].map(([p, n]) => `\`${p}\` (${where(n)})`).join(', ')}. If ${elsewhere.size > 1 ? 'they change' : 'it changes'} nothing that matters here, say so in the settings: "harmless": ${JSON.stringify([...(config.harmless ?? []), ...elsewhere.keys()])}`, [...elsewhere.values()][0]);
   const itself = plain ? entryName : handlerName; if (itself) for (const f of plain ? readFns : [handler]) walk(f, (n) => { if (ts.isIdentifier(n) && n !== itself && symbolOf(n) === symbolOf(itself)) stop(`${config.entry.function} calls itself, which is outside the subset`, n); });
+  // `again(order)`, which calls the function once more: that runs right here, before this request has remembered anything, and not only where it waits.
+  // So from what the function uses, and is given, nothing may lead back to it. `mine`: the function, and what holds the one that was made.
+  if (ready) {
+    const mine = new Set<ts.Symbol>(), been = new Set<ts.Node>(), add = (n: ts.Node | undefined) => { const s = n && symbolOf(n); if (s) mine.add(s); }, callsOf = (f: ts.Node) => usesOf(f).refs.map((r) => callee(r).parent).filter((c): c is ts.CallExpression => ts.isCallExpression(c)), calls = maker ? callsOf(maker) : [];
+    if (entrySymbol && !around) mine.add(entrySymbol); add(itself); // to add the routes once more runs none of them
+    const holds = (c: ts.Node, been: ts.Node[] = []): void => { // `const refund = make(…)`, also if it is made in a function: `const refund = build(…)`
+      let x: ts.Node = c; for (; !ts.isSourceFile(x) && !ts.isFunctionLike(x); x = x.parent) { if (ts.isVariableDeclaration(x)) walk(x.name, (n) => { if (ts.isIdentifier(n)) add(n); }); if (ts.isPropertyDeclaration(x) || ts.isPropertyAssignment(x)) add(x.name); }
+      if (ts.isSourceFile(x) || been.includes(x)) return; const of = up(x).parent; add((x as ts.FunctionDeclaration).name ?? (ts.isVariableDeclaration(of) ? of.name : undefined)); for (const d of callsOf(x)) holds(d, [...been, x]);
+    };
+    if (!around) for (const c of calls) holds(c);
+    // what is put into something later: `hook = …`, `hooks.start = …`, or `bus.on('again', …)`
+    const put = new Map<ts.Symbol, ts.Node[]>(), into = (to: ts.Node, what: readonly ts.Node[]) => walk(to, (n) => { const s = ts.isIdentifier(n) ? symbolOf(n) : undefined; if (s) put.set(s, [...(put.get(s) ?? []), ...what]); });
+    for (const f of project) walk(f, (n) => { if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) into(n.left, [n.right]); if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(strip(n.expression)) && !bodyOf(n.expression)) into((strip(n.expression) as ts.PropertyAccessExpression).expression, n.arguments); });
+    const isName = (n: ts.Node): boolean => (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && !isType(n), leads = (from: ts.Node): boolean => {
+      if (been.has(from)) return false; been.add(from); let yes = false;
+      walk(from, (n) => {
+        if (yes || !isName(n)) return; const s = symbolOf(n); if (!s) return; if (mine.has(s)) { yes = true; return; }
+        for (const d of s.declarations ?? []) {
+          if (!ofProject.has(d.getSourceFile()) || ts.isSourceFile(d)) continue; let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent;
+          if (ts.isParameter(of)) { const f = of.parent, i = f.parameters.indexOf(of); if (f !== handler && f !== maker) for (const c of callsOf(f)) if (c.arguments[i]) yes ||= leads(c.arguments[i]); } else if (!ts.isTypeElement(of) && !inside(n, of)) yes ||= leads(of);
+          for (const x of put.get(s) ?? []) yes ||= leads(x);
+        }
+      }); return yes;
+    };
+    for (const f of plain ? readFns : [handler]) ts.forEachChild(f, (part) => walk(part, (n) => { if (isName(n) && n !== itself && leads(n)) stop(`this can lead to ${config.entry.function} again, and then it runs once more in the middle of this request`, n); }));
+    for (const c of calls) for (const a of c.arguments) if (leads(a)) stop(`this is given to ${config.entry.function}, and can lead to it again. Then it runs once more in the middle of a request`, a);
+  }
   // nothing that matters was left out, anywhere
   let count = 0;
   for (const { fileName: file } of shared.size ? project : all.map((f) => program.getSourceFile(f)!)) walk(program.getSourceFile(file)!, (n) => {

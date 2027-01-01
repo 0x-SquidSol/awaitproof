@@ -190,6 +190,7 @@ doesn't change anything here, put it in `"harmless": ["store.log"]`.
 - Every call that matters is awaited right where it is made.
 - The store isn't given to other functions or put into other objects. Functions inside `make…` can use it, and so can functions next to one that handles a request itself, if they
   aren't exported.
+- Nothing that it calls may call the function again, also not by a detour, such as a helper, a hook or an event. That would run in the middle of a request that has looked and hasn't remembered yet.
 - Amounts from outside are checked with `if (!(amount > 0)) return`. That also stops `NaN`. With `if (amount <= 0) return` it would go on, so the tool refuses that.
 
 This is the refund from above as an arrow function. The settings and the answer stay the same:
