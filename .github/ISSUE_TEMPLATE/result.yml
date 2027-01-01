@@ -1,0 +1,55 @@
+name: I tried it on my code
+description: Tell us what awaitproof said, whatever it was.
+title: "Result: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for trying it. Everything here is public, so please send a small example and not your private code, and no keys or passwords.
+        If awaitproof found a real bug in somebody else's project, tell them privately first.
+  - type: dropdown
+    id: answer
+    attributes:
+      label: What did it say?
+      options:
+        - PROVED, and that is right
+        - PROVED, but the code is wrong
+        - NOT PROVED, and that is right
+        - NOT PROVED, but the code is right
+        - REFUSED (it can't read the code)
+        - It failed, or I couldn't install it
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What it printed
+      description: Copy all of it. Look through it first, because it can show lines of your code.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: A small example
+      description: The smallest piece of TypeScript that gives the same answer, with made-up names. If you can't share one, say in words what the code does.
+      render: typescript
+  - type: textarea
+    id: settings
+    attributes:
+      label: awaitproof.json
+      description: The settings for that example, if there are any.
+      render: json
+  - type: textarea
+    id: wrong
+    attributes:
+      label: If the answer is wrong, why?
+      description: For example, which requests come in, and in which order, so that something is paid twice.
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: "`npm ls awaitproof`, `node --version`, and your system."
+      placeholder: awaitproof 0.0.2, Node 24.19, Windows 11
+    validations:
+      required: true
