@@ -1096,7 +1096,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const x = strip(a), y = strip(b); if (fixed(x) !== undefined && fixed(y) !== undefined) return fixed(x) !== fixed(y); const env = /^process\.env\.(\w+)$/, [v, w] = [env.exec(x.getText()), env.exec(y.getText())]; if (v && w) return v[1] !== w[1]; // two addresses
     if (ts.isIdentifier(x) && ts.isIdentifier(y)) { const s = symbolOf(x), t = symbolOf(y), made = (z?: ts.Symbol) => !!z?.declarations?.some((d) => ts.isClassDeclaration(d) || (topLevel(d) && constant(z) && !!(d as ts.VariableDeclaration).initializer && ts.isNewExpression(strip((d as ts.VariableDeclaration).initializer!)))); return s !== t && made(s) && made(t); }
     if (!ts.isCallExpression(x) || !ts.isCallExpression(y)) return false; const [f, g] = [strip(x.expression), strip(y.expression)], name = (z: ts.Node) => symbolOf(ts.isPropertyAccessExpression(z) ? z.name : z); if (!name(f) || name(f) !== name(g)) return false;
-    return x.arguments.length !== y.arguments.length || x.arguments.some((v, i) => differ(v, y.arguments[i])) || (ts.isPropertyAccessExpression(f) && ts.isPropertyAccessExpression(g) && differ(f.expression, g.expression));
+    // `model('Bank', schema)` makes it, and `model('Bank')` gives the same one: what only one of them is told says nothing
+    return x.arguments.some((v, i) => i < y.arguments.length && differ(v, y.arguments[i])) || (ts.isPropertyAccessExpression(f) && ts.isPropertyAccessExpression(g) && differ(f.expression, g.expression));
   };
   const isAnother = (node: ts.Node, u: Unseen, been = new Set<ts.Node>()): boolean => {
     const e = strip(node); if (been.has(e)) return true; been.add(e); const go = (x: ts.Node) => isAnother(x, u, been);
@@ -1118,14 +1119,19 @@ export function translate(configPath: string, readSource: (file: string) => stri
     for (const u of unseen) {
       const same = ts.isCallExpression(n) && ts.isCallExpression(strip(u.e)) && sameCall(n, strip(u.e) as ts.CallExpression); if (!u.method) { if (same && !differ(n, u.e)) mayBe(u, n); continue; }
       if (u.maker && !same) { const at = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, top = up(at); if (ts.isIdentifier(n) && symbolOf(n) === u.maker && !(ts.isCallExpression(top.parent) && top.parent.expression === top)) mayBe(u, n); continue; } // handed on
+      const alike = same && !!(n as ts.CallExpression).arguments.length && !differ(n, u.e); // `container.resolve<Stripe>('bank')` is the same one, whatever it is said to be
       const t = checker.getNonNullableType(ts.isIdentifier(n) && ts.isShorthandPropertyAssignment(n.parent) ? checker.getTypeOfSymbol(symbolOf(n)!) : checker.getTypeAtLocation(n)), parts = t.isUnion() ? t.types : [t];
-      if (!parts.some((x) => { const m = checker.getPropertyOfType(x, u.method!); return !!m && (u.declared.length ? !!m.declarations?.some((d) => u.declared.includes(d)) : x === u.holder) && (checker.isTypeAssignableTo(x, u.holder) || checker.isTypeAssignableTo(u.holder, x)); }) || isAnother(n, u)) continue;
+      if (!parts.some((x) => { if (x.flags & ts.TypeFlags.Any) return alike || usedAs(up(n)).more[0] === u.method; const m = checker.getPropertyOfType(x, u.method!); return !!m && (alike || (u.declared.length ? !!m.declarations?.some((d) => u.declared.includes(d)) : x === u.holder) && (checker.isTypeAssignableTo(x, u.holder) || checker.isTypeAssignableTo(u.holder, x))); }) || isAnother(n, u)) continue;
       const at = up(n), start = ts.isAwaitExpression(at.parent) ? up(at.parent) : at, used = usedAs(start), called = [u.p, ...used.more].join('.');
       if (!used.more.length || LATER.test(used.more[0]) || !ts.isCallExpression(used.at.parent) || used.at.parent.expression !== used.at || called in config.effects) mayBe(u, n); else if (!isHarmless(called)) note(called, n);
     }
   };
   const mayBe = (u: Unseen, n: ts.Node) => stop(`this could be the same as \`${u.p}\`, which ${config.entry.function} uses: the tool can't see what \`${u.e.getText().replace(/\s+/g, ' ').slice(0, 60)}\` (${where(u.e)}) gives`, n);
-  const sameCall = (a: ts.CallExpression, b: ts.CallExpression): boolean => { const name = (c: ts.CallExpression) => { const e = strip(c.expression); return symbolOf(ts.isPropertyAccessExpression(e) ? e.name : e); }, s = name(a); return !!s && s === name(b); }; // both call the same function
+  // Both call the same function. Of a package without types, only the name is known.
+  const sameCall = (a: ts.CallExpression, b: ts.CallExpression): boolean => {
+    const at = (c: ts.CallExpression) => { const e = strip(c.expression); return ts.isPropertyAccessExpression(e) ? e.name : e; }, called = (e: ts.Node) => { const d = checker.getSymbolAtLocation(e)?.declarations?.[0]; return d && ts.isImportSpecifier(d) ? (d.propertyName ?? d.name).text : e.getText(); };
+    const [x, y] = [at(a), at(b)], [s, t] = [symbolOf(x), symbolOf(y)]; return s?.declarations?.length || t?.declarations?.length ? s === t : called(x) === called(y);
+  };
   if (partsOfGiven.size && maker) walk(maker.body!, (n) => {
     const s = (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && (((ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) || (ts.isElementAccessExpression(n.parent) && n.parent.argumentExpression === n)) ? checker.getSymbolAtLocation(n) : ts.isBindingElement(n.parent) && (n.parent.propertyName ?? n.parent.name) === n ? checker.getPropertyOfType(checker.getTypeAtLocation(n.parent.parent), n.text) : undefined), p = s && partsOfGiven.get(s), holds = s && holdsGiven.get(s);
     if (holds) { const at = up(n.parent); if (ts.isBindingElement(n.parent) || !(ts.isPropertyAccessExpression(at.parent) && at.parent.expression === at)) stop(`\`${holds}\` is in this, and what is done with it here isn't looked at`, n.parent); } if (!p) return;
