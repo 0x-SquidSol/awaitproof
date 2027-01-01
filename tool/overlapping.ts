@@ -323,8 +323,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
         if (ts.isPropertyDeclaration(p) && !(ts.getCombinedModifierFlags(p) & ts.ModifierFlags.Static)) no('This runs for each object of the class.', from); if (!ts.isFunctionLike(p)) continue;
         if (!(ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p) || ts.isArrowFunction(p))) no('The tool can\'t see how often this runs.', from); if (been.includes(p)) no('This calls itself.', from);
         const top = up(p), to = top.parent, { refs, named } = usesOf(p), arg = (n: ts.Node, c: ts.Node) => ts.isCallExpression(c) && c.arguments[0] === n && ts.isPropertyAccessExpression(c.expression) && c.expression.name.text === 'register' && !bodyOf(c.expression); // `app.register(routes, { bank })` runs it once
-        if (!named && ((ts.isCallExpression(to) && to.expression === top) || arg(top, to))) continue; // `(() => { … })()`
-        if (!named) no('The tool can\'t see how often this runs.', p); if (!refs.length && p === maker) return; if (!refs.length) no(`Nothing here calls the function around it, so the tool can't see how often it runs.`, from);
+        const inPlace = !ts.isFunctionDeclaration(p) && !ts.isVariableDeclaration(to) && !ts.isExportAssignment(to); if (inPlace && !refs.length && ((ts.isCallExpression(to) && to.expression === top) || arg(top, to))) continue; // `(() => { … })()`
+        if (!named || inPlace) no('The tool can\'t see how often this runs.', p); if (!refs.length && p === maker) return; if (!refs.length) no(`Nothing here calls the function around it, so the tool can't see how often it runs.`, from);
         if (refs.length > 1) no(`It is called more than once: here, and in ${where(refs[0])}.`, refs[1]);
         const r = refs[0], e = callee(r); if (!(ts.isCallExpression(e.parent) && e.parent.expression === e) && !arg(e, e.parent)) no('The function is handed on here, so the tool can\'t see how often it runs.', r);
         return once(store, e.parent, [...been, p]);
@@ -1205,7 +1205,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     // `dist/things.js` is `src/things.ts`, also if it isn't there now
     const made = new Map<string, string>(), outDir = tsconfig.options.outDir && abs(tsconfig.options.outDir), whole = { ...tsconfig, options: { ...tsconfig.options, configFilePath: abs('tsconfig.json') } };
     for (const f of tsconfig.fileNames) try { for (const x of ts.getOutputFileNames(whole, f, !ts.sys.useCaseSensitiveFileNames)) if (/\.[cm]?[jt]sx?$/.test(x)) made.set(abs(x), f); } catch { /* it makes nothing of this one */ }
-    const source = (spec: string, name: string, to?: string): string | undefined => { const at = to && abs(to); if (at && !made.has(at)) return to; if (at) return made.get(at); if (!/^\.{1,2}(\/|$)/.test(spec)) return undefined; const x = path.resolve(path.dirname(name), spec).replace(/\\/g, '/'); return ['', '.js', '.mjs', '.cjs', '/index.js', '/index.mjs', '/index.cjs'].map((e) => made.get(x + e)).find(Boolean); };
+    const source = (spec: string, name: string, to?: string): string | undefined => { if (outDir && name.startsWith(`${outDir}/`)) return to; const at = to && abs(to); if (at && !made.has(at)) return to; if (at) return made.get(at); if (!/^\.{1,2}(\/|$)/.test(spec)) return undefined; const x = path.resolve(path.dirname(name), spec).replace(/\\/g, '/'); return ['', '.js', '.mjs', '.cjs', '/index.js', '/index.mjs', '/index.cjs'].map((e) => made.get(x + e)).find(Boolean); };
     // `getFirestore()` from a package gives the same one to each file that calls it
     const makers = unseen.flatMap((u) => (u.maker ? [{ name: u.maker.name, from: u.e.getSourceFile().statements.flatMap((x) => (ts.isImportDeclaration(x) && ts.isStringLiteral(x.moduleSpecifier) && !x.moduleSpecifier.text.startsWith('.') ? [x.moduleSpecifier.text] : [])) }] : []));
     const look = (name: string, inProgram = false): void => {
@@ -1225,7 +1225,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       });
     };
     const go = (dir: string): void => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      const at = `${dir}/${e.name}`; if (isIgnored(at)) continue; if (e.isDirectory()) { if (!SKIP.has(e.name) && at !== outDir) go(at); continue; }
+      const at = `${dir}/${e.name}`; if (isIgnored(at)) continue; if (e.isDirectory()) { if (!SKIP.has(e.name)) go(at); continue; }
       if (!/(?<!\.d)\.[cm]?[jt]sx?$/.test(e.name) || known.has(at) || made.has(at) || known.has(at.replace(/js(x?)$/, 'ts$1')) || known.has(at.replace(/js$/, 'tsx'))) continue; look(at); // `a.js` next to `a.ts` is what was made from it
     } };
     go(abs('.')); if (made.size) for (const f of project) if (!made.has(abs(f.fileName))) look(abs(f.fileName), true);
