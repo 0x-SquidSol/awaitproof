@@ -155,7 +155,7 @@ how many run at once.
 
 On Windows, use a short folder: the dependencies have long paths.
 
-GitHub runs all of this on every change ([check](https://github.com/0x-SquidSol/awaitproof/actions/workflows/check.yml)). And every Monday it tries the
+GitHub runs all of this whenever something changes that it uses ([percolator](https://github.com/0x-SquidSol/awaitproof/actions/workflows/percolator.yml)). And every Monday it tries the
 proofs on the newest percolator-cli and percolator-lean ([latest](https://github.com/0x-SquidSol/awaitproof/actions/workflows/latest.yml)), once with only
 percolator-cli moved, and once with both. If that is red, something changed there that somebody has to look at. It doesn't have to be a mistake. The
 summary of the run says what doesn't hold any more. The proofs are about the fixed versions. On December 31, 2026, `6cd66cb` is
