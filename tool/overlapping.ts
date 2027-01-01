@@ -43,7 +43,7 @@ class Inexact extends Error {}
 class Unsure extends Inexact {} // only because a number in it could be NaN
 
 // ---- what is written out ----
-type Term = { s: string; ty: string; vars: string[]; yes?: string[]; no?: string[] }; // `yes` and `no`: the numbers that can't be NaN if this is true, or false
+type Term = { s: string; ty: string; vars: string[]; yes?: string[]; no?: string[]; onlyIf?: boolean }; // `yes` and `no`: the numbers that can't be NaN if this is true, or false; `onlyIf`: it has this type only where TypeScript says so
 type IR =
   | { k: 'ret'; t: Term } | { k: 'throw'; t: Term } | { k: 'end'; s: string }
   | { k: 'other'; ty: string; throws: boolean; waits: boolean; note: string } // code that isn't looked into
@@ -446,7 +446,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (ts.isIdentifier(e)) {
       if (e.text === 'undefined') return T(want?.startsWith('Option') ? 'none' : 'Val.undefined', want ?? 'Val');
       const s = symbolOf(e); if (!s || !constant(s)) return no();
-      const v = env.vars.get(s) ?? ownOption(s); if (v) return wrap(v, want);
+      const v = env.vars.get(s) ?? ownOption(s); if (v?.onlyIf && typeAt(e) !== v.ty) return no(); if (v) return wrap(v, want);
       const d = s.declarations![0];
       if (ts.isVariableDeclaration(d) && ts.isSourceFile(d.parent.parent.parent) && d.initializer && !fns.has(s) && !ts.isObjectLiteralExpression(d.initializer)) return wrap(moduleConst(e.text, d.initializer), want);
       return no();
@@ -574,6 +574,12 @@ export function translate(configPath: string, readSource: (file: string) => stri
     e.arguments.forEach((a, i) => { if (!k.args?.includes(i)) { b.push(...aside(a)); return; } const v = value(a, env); b.push(...v.b); args.push(v.t); });
     return { b: [...b, { x, p: { k: 'call', s: [k.lean, ...args.map((a) => a.s)].join(' '), ty: k.type, vars: args.flatMap((a) => a.vars), join: awaited || promise } }], t: T(x, k.type, [x]) };
   }
+  // A `const` that could be anything, such as `order` from `req.body`, until the code looks: `if (typeof order !== 'string') return`. Where TypeScript
+  // then knows that it is a text or a number, it is the same one each time. This says which of them, or nothing if it is never known or not always the same.
+  const laterKnown = (d: ts.Identifier): string | undefined => {
+    if (!ready || !constant(symbolOf(d)) || !(checker.getTypeAtLocation(d).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))) return undefined; const seen = new Set<string>();
+    walk(entryFile, (n) => { if (ts.isIdentifier(n) && n !== d && n.text === d.text && symbolOf(n) === symbolOf(d)) { const ty = typeAt(n); if (ty === 'String' || ty === 'Rat') seen.add(ty); } }); return seen.size === 1 ? [...seen][0] : undefined;
+  };
   // An expression, with whatever has to happen first. What isn't understood and doesn't matter becomes any value.
   function value(node: ts.Expression, env: Env, want?: string, asTest = false): { b: Bind[]; t: Term } {
     if (!matters(node)) {
@@ -659,7 +665,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const c = ready?.calls[config.effects[p]]; if (c) {
         const types = args.map((a) => a.ty), list = (l: string[]) => l.map((x) => WORD[x] ?? 'something else').join(' and ') || 'nothing', ty = typeAt(e);
         // `req.body` can be anything, and TypeScript lets it through
-        if (types.length === c.takes.length) (keep ?? told.map((_, i) => i)).forEach((i, k) => { const a = e.arguments[i]; if (types[k] !== c.takes[k] && a && checker.getTypeAtLocation(a).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) stop(`\`${a.getText()}\` could be anything, and not only ${WORD[c.takes[k]]}: make sure of it first, as in \`const ${ts.isIdentifier(a) ? a.text : 'id'} = ${c.takes[k] === 'Rat' ? 'Number' : 'String'}(…)\``, a); });
+        if (types.length === c.takes.length) (keep ?? told.map((_, i) => i)).forEach((i, k) => { const a = e.arguments[i]; if (types[k] !== c.takes[k] && a && checker.getTypeAtLocation(a).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) stop(`\`${a.getText()}\` could be anything, and not only ${WORD[c.takes[k]]}: take it into a \`const\` and look first, as in \`if (typeof ${ts.isIdentifier(a) ? a.text : 'id'} !== '${c.takes[k] === 'Rat' ? 'number' : 'string'}') return\``, a); });
         if (types.join() !== c.takes.join()) stop(`\`${config.effects[p]}\` has to be told ${list(c.takes)}, and this tells it ${list(types)}: "effectArgs" can say which arguments count, such as {"${p}": [1]}`, e);
         if (c.gives !== 'Unit' && ty !== c.gives) stop(`\`${config.effects[p]}\` answers with ${WORD[c.gives]}, and this doesn't`, e);
         told.forEach((t, i) => { if (t && couldBeNaN(t, env)) stop(fromEntry(e.arguments[i]) ? once(e.arguments[i].getText()) : NAN, e.arguments[i]); });
@@ -747,17 +753,18 @@ export function translate(configPath: string, readSource: (file: string) => stri
         if (ts.isIdentifier(d.name)) {
           const pth = pathOf(init); if (pth && isGuardedPath(pth) && !ts.isCallExpression(strip(init))) { if (pth in config.paid && !isLet) continue; stop('guarded state can\'t be given another name', d); }
           const v = value(init, env); binds.push(...v.b); if (isLet) continue;
+          const later = laterKnown(d.name); if (later) { const x = nameFor(d.name.text, env); binds.push({ x, p: { k: 'other', ty: later, throws: false, waits: false, note: '' } }); env.vars.set(sym!, { ...T(x, later, [x]), onlyIf: true }); if (taint) env.tainted.add(sym!); continue; }
           const real = !couldBeNaN(v.t, env), x = nameFor(d.name.text, env), last = binds.at(-1); // reuse the name the code uses
           if (last && last.x === v.t.s && v.b.length) { last.x = x; } else binds.push({ x, t: v.t });
           env.vars.set(sym!, { ...T(x, v.t.ty, [x]), yes: v.t.yes, no: v.t.no }); if (real) env.real.add(x); if (taint) env.tainted.add(sym!);
         } else {
           const v = value(init, env), record = Object.values(config.known).find((k) => k.type === v.t.ty); binds.push(...v.b); if (apartThrows(d.name, init)) binds.push(FAILS);
           const each = (p: ts.BindingName) => { if (ts.isIdentifier(p)) return; for (const el of p.elements) { if (ts.isOmittedExpression(el)) continue; if (!ts.isIdentifier(el.name)) { each(el.name); continue; }
-            const x = nameFor(el.name.text, env), ty = typeAt(el.name), key = (el.propertyName ?? el.name).getText(), y = symbolOf(el.name)!, plain = p === d.name && ts.isObjectBindingPattern(p) && !el.initializer && !el.dotDotDotToken;
+            const x = nameFor(el.name.text, env), later = laterKnown(el.name), ty = later ?? typeAt(el.name), key = (el.propertyName ?? el.name).getText(), y = symbolOf(el.name)!, plain = p === d.name && ts.isObjectBindingPattern(p) && !el.initializer && !el.dotDotDotToken;
             const part = plain && record && key in record.fields ? fieldOf(v.t, key, record.fields[key], false) : undefined; if (part) env.tainted.add(y);
             if (part) { binds.push({ x, t: part }); env.vars.set(y, T(x, part.ty, [x])); }
             else if (plain && v.t.ty === 'Paid' && key === receipt.field) { binds.push({ x, t: T(`${v.t.s}.${key}`, receipt.type, v.t.vars) }); env.vars.set(y, T(x, receipt.type, [x])); }
-            else { binds.push({ x, p: { k: 'other', ty, throws: false, waits: false, note: '' } }); env.vars.set(y, T(x, ty, [x])); } } };
+            else { binds.push({ x, p: { k: 'other', ty, throws: false, waits: false, note: '' } }); env.vars.set(y, { ...T(x, ty, [x]), ...(later ? { onlyIf: true } : {}) }); } } };
           each(d.name);
         }
       }
