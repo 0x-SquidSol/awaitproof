@@ -857,29 +857,84 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // Whether this could be a promise. When its type says nothing, it could.
   const maybePromise = (n: ts.Node): boolean => { const t = checker.getTypeAtLocation(n); return (t.isUnion() ? t.types : [t]).some((x) => !!(x.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) || !!checker.getPropertyOfType(checker.getApparentType(x), 'then')); };
   // `req.body.order as string` or `const order: string = req.body.order`: the type says a text, and nobody looked. If somebody sends `["x"]`, a `Set` never
-  // has that one. So what a claim is told is followed to where its type was only said. What a package or a parameter says about itself is believed.
+  // has that one. So what a claim is told is followed to where its type was only said, also through objects and lists: `at` is which part of `node` counts,
+  // and `*` any part. What a package says about itself is believed, and what a parameter says, unless it is what a server hands over: nobody checks that.
   const noType = (t: ts.Type) => !!(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)), isOf = (t: ts.Type, want: string): boolean => (t.isUnion() ? t.types : [t]).every((x) => !!(x.flags & ((want === 'Rat' ? ts.TypeFlags.NumberLike : ts.TypeFlags.StringLike) | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Never)) || (x.isIntersection() && x.types.some((y) => isOf(y, want))));
   const wasChecked = (s: ts.Symbol, use: ts.Node, want: string): boolean => { // `if (typeof order !== 'string') return` stands before it, in a block around it
     const not = (e: ts.Expression): boolean => { const x = strip(e); if (!ts.isBinaryExpression(x)) return false; if (x.operatorToken.kind === ts.SyntaxKind.BarBarToken) return not(x.left) || not(x.right); const [l, r] = [strip(x.left), strip(x.right)]; return (x.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken || x.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken) && ts.isTypeOfExpression(l) && ts.isIdentifier(strip(l.expression)) && symbolOf(strip(l.expression)) === s && ts.isStringLiteralLike(r) && r.text === (want === 'Rat' ? 'number' : 'string'); };
     const ends = (x: ts.Statement): boolean => ts.isReturnStatement(x) || ts.isThrowStatement(x) || (ts.isBlock(x) && !!x.statements.length && ends(x.statements.at(-1)!));
     if (!constant(s)) return false; for (let x = use; !ts.isSourceFile(x); x = x.parent) if (ts.isBlock(x.parent)) for (const y of x.parent.statements) { if (y === x) break; if (ts.isIfStatement(y) && not(y.expression) && ends(y.thenStatement)) return true; } return false;
   };
-  const onlySaid = (node: ts.Node, want: string, checked = true, been = new Set<ts.Node>()): ts.Node | undefined => { // `checked`: a check makes it good
-    if (been.has(node)) return undefined; been.add(node); const go = (x: ts.Node | undefined) => x && onlySaid(x, want, checked, been), type = (x: ts.Node) => checker.getTypeAtLocation(x), e = node;
-    if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isAwaitExpression(e)) return go(e.expression);
+  const ELEMENT = new Set(['at', 'find', 'findLast', 'pop', 'shift', 'get']), SAME_LIST = new Set(['filter', 'slice', 'concat', 'sort', 'reverse', 'toSorted', 'toReversed', 'values', 'flat', 'map', 'flatMap', 'entries', 'with']), PUT_IN = new Set(['push', 'unshift', 'splice', 'fill', 'set', 'add']);
+  const onlySaid = (node: ts.Node, want: string, checked = true, at: string[] = [], been = new Map<ts.Node, string[]>()): ts.Node | undefined => { // `checked`: a check makes it good
+    const key = at.join('.'), had = been.get(node) ?? []; if (had.includes(key) || at.length > 9) return undefined; been.set(node, [...had, key]);
+    const type = (x: ts.Node) => checker.getTypeAtLocation(x), go = (x: ts.Node | undefined, p = at): ts.Node | undefined => x && onlySaid(x, want, checked, p, been), e = node, or = (xs: readonly (ts.Node | undefined)[], p = at) => { for (const x of xs) { const r = x && lit(x, p); if (r) return r; } return undefined; };
+    const lit = (x: ts.Node, p = at): ts.Node | undefined => (noType(type(x)) ? (ts.isIdentifier(strip(x)) && checked && wasChecked(symbolOf(strip(x))!, x, want) ? undefined : x) : go(x, p)), fits = (n: string) => at[0] === '*' || n === '*' || at[0] === n, rest = at[0] === '*' ? at : at.slice(1), nameOf = (n: ts.Node | undefined) => (n && (ts.isIdentifier(n) || ts.isStringLiteralLike(n) || ts.isNumericLiteral(n)) ? n.text : '*'), inBrackets = (n: ts.ElementAccessExpression) => { const x = strip(n.argumentExpression); return ts.isIdentifier(x) ? '*' : nameOf(x); };
+    if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isAwaitExpression(e) || ts.isSpreadElement(e)) return go(e.expression);
     if (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) { if (ts.isConstTypeReference(e.type)) return go(e.expression); const from = type(e.expression), to = type(e); return !noType(to) && (noType(from) || (isOf(to, want) && !isOf(from, want))) ? e : go(e.expression); }
-    if (ts.isConditionalExpression(e)) return go(e.whenTrue) ?? go(e.whenFalse); if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return go(e.expression);
-    if (ts.isBinaryExpression(e)) { const k = e.operatorToken.kind; return k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.AmpersandAmpersandToken || k === ts.SyntaxKind.QuestionQuestionToken || (k === ts.SyntaxKind.PlusToken && want === 'Rat') ? go(e.left) ?? go(e.right) : undefined; }
-    if (ts.isCallExpression(e)) { // what a function of this project gives back
-      const b = bodyOf(e.expression); if (!b || ts.isClassLike(b)) return undefined; if (!ts.isBlock(b.body!)) return b.type && noType(type(b.body!)) ? b.body : go(b.body);
-      let r: ts.Node | undefined; own(b.body, (n) => { if (ts.isReturnStatement(n) && n.expression) r ??= b.type && noType(type(n.expression)) ? n.expression : go(n.expression); return !!r; }); return r;
+    if (ts.isConditionalExpression(e)) return go(e.whenTrue) ?? go(e.whenFalse);
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return noType(type(e.expression)) ? undefined : go(e.expression, [ts.isPropertyAccessExpression(e) ? e.name.text : inBrackets(e), ...at]);
+    if (ts.isBinaryExpression(e)) { const k = e.operatorToken.kind; return k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.AmpersandAmpersandToken || k === ts.SyntaxKind.QuestionQuestionToken || (k === ts.SyntaxKind.PlusToken && want === 'Rat') ? go(e.left) ?? go(e.right) : k === ts.SyntaxKind.EqualsToken || k === ts.SyntaxKind.CommaToken ? go(e.right) : undefined; }
+    if (ts.isObjectLiteralExpression(e)) { if (!at.length) return undefined; return or(e.properties.map((m) => (ts.isSpreadAssignment(m) ? undefined : ts.isPropertyAssignment(m) && fits(nameOf(m.name)) ? m.initializer : ts.isShorthandPropertyAssignment(m) && fits(m.name.text) ? m.name : undefined)), rest) ?? or(e.properties.map((m) => (ts.isSpreadAssignment(m) ? m.expression : undefined))); }
+    if (ts.isArrayLiteralExpression(e)) return at.length ? or(e.elements.map((x) => (ts.isSpreadElement(x) ? undefined : x)), rest) ?? or(e.elements.map((x) => (ts.isSpreadElement(x) ? x.expression : undefined)), ['*', ...rest.filter((x) => x !== '*')]) : undefined;
+    if (ts.isNewExpression(e)) return at.length ? or(e.arguments ?? [], ['*']) : undefined; // `new Order(req.body.order).id`
+    if (ts.isCallExpression(e)) {
+      const b = bodyOf(e.expression), c = strip(e.expression); if (b && ts.isClassLike(b)) return undefined;
+      if (!b) { // of a package, or JavaScript's own: of a list, it gives what is in there
+        if (ts.isPropertyAccessExpression(c) && (ELEMENT.has(c.name.text) || SAME_LIST.has(c.name.text))) { const r = noType(type(c.expression)) ? undefined : go(c.expression, ELEMENT.has(c.name.text) ? ['*', ...at] : ['*', ...at.slice(1)]); if (r) return r; if (/^(map|flatMap|concat|with)$/.test(c.name.text)) for (const a of e.arguments) { const f = strip(a), r = ts.isArrowFunction(f) || ts.isFunctionExpression(f) ? back(f, at.slice(1)) : lit(a, at); if (r) return r; } }
+        // `c.req.json<{ order: string }>()`: nothing that it is given has this type, so whoever calls it only says what comes out
+        const d = checker.getResolvedSignature(e)?.declaration as ts.SignatureDeclaration | undefined, all = d?.typeParameters ?? []; if (d?.type && all.some((t) => names(d.type!, t.name.text) && !d.parameters.some((q) => q.type && names(q.type, t.name.text)))) return e;
+        return all.length ? or(e.arguments.filter((a) => !ts.isArrowFunction(strip(a)) && !isOf(type(a), want)), /^(Object|Array|Promise)\./.test(c.getText()) ? ['*', ...at] : at) : undefined; // `Promise.all([…])`, `Object.values(…)`
+      }
+      return back(b as Exclude<Body, ts.ClassLikeDeclaration>, at); // what a function of this project gives back
     }
-    if (!ts.isIdentifier(e)) return undefined; const s = symbolOf(e), d = s?.declarations?.[0]; if (!s || !d || !ofProject.has(d.getSourceFile()) || (checked && wasChecked(s, e, want))) return undefined;
-    let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) { if (ts.isBindingElement(of) && of.initializer) { const r = go(of.initializer); if (r) return r; } of = of.parent; }
-    if (ts.isVariableDeclaration(of)) { if (of.type && of.initializer && noType(type(of.initializer)) && !noType(type(of.name))) return of; for (const v of newValues(s)) { const r = noType(type(v)) && !noType(checker.getTypeOfSymbol(s)) ? v : go(v); if (r) return r; } return go(of.initializer); }
-    if (!ts.isParameter(of) || of.parent === handler || of.parent === maker) return undefined; const f = of.parent, i = f.parameters.indexOf(of); // of a function here, such as `const pay = async (order: string) => …`
-    const calls: ts.Expression[] = []; walk(f.getSourceFile(), (n) => { if (ts.isCallExpression(n) && bodyOf(n.expression) === f && n.arguments[i]) calls.push(n.arguments[i]); });
-    for (const a of calls) { const r = noType(type(a)) && !noType(type(of.name)) ? a : go(a); if (r) return r; } return undefined;
+    if (!ts.isIdentifier(e)) return undefined; const s = symbolOf(e), d = s?.declarations?.[0]; if (!s || !d || !ofProject.has(d.getSourceFile()) || (checked && !at.length && wasChecked(s, e, want))) return undefined;
+    // `o.id = req.body.order` and `ids.push(req.body.order)`
+    if (at.length) for (const f of project) { let r: ts.Node | undefined; walk(f, (n) => {
+      if (r || !ts.isIdentifier(n) || n.text !== e.text || symbolOf(n) !== s) return; let x: ts.Node = up(n), i = 0, same = true; while ((ts.isPropertyAccessExpression(x.parent) || ts.isElementAccessExpression(x.parent)) && x.parent.expression === x) {
+        const y = x.parent, k = ts.isPropertyAccessExpression(y) ? y.name.text : inBrackets(y); if (ts.isPropertyAccessExpression(y) && PUT_IN.has(k) && ts.isCallExpression(y.parent) && y.parent.expression === y && same) { r ??= or([...y.parent.arguments], at.slice(i + 1)); return; }
+        same &&= i >= at.length || at[i] === '*' || k === '*' || at[i] === k; i++; x = up(y);
+      }
+      if (i && same && ts.isBinaryExpression(x.parent) && x.parent.left === x && x.parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && x.parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment) r ??= lit(x.parent.right, at.slice(i));
+    }); if (r) return r; }
+    let of: ts.Node = d, p = at; while (ts.isBindingElement(of) || ts.isBindingName(of)) { if (ts.isBindingElement(of)) { if (of.initializer) { const r = lit(of.initializer, p); if (r) return r; } p = [of.dotDotDotToken ? '*' : ts.isObjectBindingPattern(of.parent) ? nameOf(of.propertyName ?? of.name) : '*', ...p]; } of = of.parent; }
+    if (ts.isVariableDeclaration(of)) {
+      const each = of.parent.parent; if (ts.isForOfStatement(each) && each.initializer === of.parent) return noType(type(each.expression)) && !noType(type(of.name)) ? each.expression : go(each.expression, ['*', ...p]);
+      if (of.type && of.initializer && noType(type(of.initializer)) && !noType(type(of.name))) return of; for (const v of newValues(s)) { const r = noType(type(v)) && !noType(checker.getTypeOfSymbol(s)) ? v : go(v, at); if (r) return r; } return go(of.initializer, p);
+    }
+    if (!ts.isParameter(of) || of.parent === maker) return undefined; if (of.parent === handler) return handedOverBy(of, p, want); const f = of.parent, i = f.parameters.indexOf(of); // of a function here, such as `const pay = async (order: string) => …`
+    const on = up(f).parent; if (ts.isCallExpression(on) && on.arguments.some((a) => strip(a) === f) && ts.isPropertyAccessExpression(strip(on.expression)) && !bodyOf(on.expression)) return noType(type((strip(on.expression) as ts.PropertyAccessExpression).expression)) ? undefined : go((strip(on.expression) as ts.PropertyAccessExpression).expression, ['*', ...p]); // `ids.map((id) => …)`
+    const calls: ts.Expression[] = []; for (const x of project) walk(x, (n) => { if (ts.isCallExpression(n) && n.arguments[i] && bodyOf(n.expression) === f) calls.push(n.arguments[i]); });
+    for (const a of calls) { const r = noType(type(a)) && !noType(type(of.name)) ? a : go(a, p); if (r) return r; } return undefined;
+    function back(b: Exclude<Body, ts.ClassLikeDeclaration>, p: string[]): ts.Node | undefined {
+      if (!ts.isBlock(b.body!)) return b.type && noType(type(b.body!)) ? b.body : go(b.body, p);
+      let r: ts.Node | undefined; own(b.body, (n) => { if (ts.isReturnStatement(n) && n.expression) r ??= b.type && noType(type(n.expression)) ? n.expression : go(n.expression, p); return !!r; }); return r;
+    }
+  };
+  const names = (n: ts.Node, name: string): boolean => { let yes = false; walk(n, (x) => { if (ts.isIdentifier(x) && x.text === name) yes = true; }); return yes; };
+  // What a server hands over: `(req: { body: { order: string } }) => …`, `(req: Request<{}, {}, { order: string }>) => …` or `app.post<{ Body: { order: string } }>(…)`. If the
+  // type of that part stands in this project, it was only said. But a part of the path, such as `:order`, is always a text, and the server looks itself
+  // if there is a schema that says so: `{ schema: { body: { type: 'object', properties: { order: { type: 'string' } } } } }`.
+  const handedOverBy = (of: ts.ParameterDeclaration, at: string[], want: string): ts.Node | undefined => {
+    const f = up(of.parent), c = f.parent, written = (x: ts.Node | undefined): ts.ObjectLiteralExpression | undefined => { const o = x && strip(x), t = o && ts.isIdentifier(o) ? symbolOf(o) : undefined, d = t?.declarations?.[0]; return o && ts.isObjectLiteralExpression(o) ? o : d && constant(t) && ts.isVariableDeclaration(d) && d.initializer ? written(d.initializer) : undefined; };
+    // the calls that are given the handler, here or by its name, and the route that each of them is for
+    const given = ts.isCallExpression(c) && c.expression !== f ? [f] : usesOf(of.parent).refs.map(callee).filter((e) => ts.isCallExpression(e.parent) && e.parent.expression !== e), routes = given.map((e) => { for (let x: ts.Node = e; !ts.isSourceFile(x); x = x.parent) if (ts.isCallExpression(x) && x.arguments[0] && ts.isStringLiteralLike(x.arguments[0])) return x; return e.parent as ts.CallExpression; });
+    const inIt = (o: ts.ObjectLiteralExpression | undefined, n: string): ts.Node | undefined => { if (!o || o.properties.some((m) => !m.name || ts.isComputedPropertyName(m.name))) return undefined; const m = o.properties.filter((m) => (m.name as ts.Identifier).text === n).at(-1); return m && ts.isPropertyAssignment(m) ? m.initializer : m && ts.isShorthandPropertyAssignment(m) ? m.name : undefined; };
+    const inPath = (r: ts.CallExpression) => { const p = r.arguments[0]; return at.length > 1 && at.includes('params') && !!p && ts.isStringLiteralLike(p) && new RegExp(`[:{]${at.at(-1)!.replace(/\W/g, '\\$&')}\\b`).test(p.text); };
+    const inSchema = (r: ts.CallExpression) => at.length > 1 && r.arguments.some((a) => {
+      const o = written(a), all = written(inIt(o, 'schema')); if (!o || !all || inIt(o, 'attachValidation') || inIt(o, 'validatorCompiler')) return false;
+      let of = written(inIt(all, at[0]) ?? (at[0] === 'query' ? inIt(all, 'querystring') : undefined)); for (const n of at.slice(1)) of = written(inIt(written(inIt(of, 'properties')), n)); const t = inIt(of, 'type'); return !!t && ts.isStringLiteralLike(strip(t)) && (want === 'Rat' ? /^(number|integer)$/ : /^string$/).test((strip(t) as ts.StringLiteral).text);
+    });
+    if (routes.length ? routes.every((r) => inPath(r) || inSchema(r)) : at[0] === 'params') return undefined; // a route that isn't in sight most likely has it in its path
+    const part = (t: ts.Type | undefined, each: (m: ts.Symbol) => void): ts.Type | undefined => { for (const n of at) { if (!t || noType(t)) return t; const m: ts.Symbol | undefined = checker.getPropertyOfType(checker.getNonNullableType(t), n); if (!m) return undefined; each(m); t = checker.getTypeOfSymbol(m); } return t; };
+    let last: ts.Node | undefined; part(checker.getTypeAtLocation(of), (m) => { const d = m.declarations?.[0]; last = d && ofProject.has(d.getSourceFile()) && (ts.isPropertySignature(d) || ts.isPropertyDeclaration(d)) ? d : undefined; });
+    const i = of.parent.parameters.indexOf(of), anything = given.some((e) => { const q = checker.getContextualType(e as ts.Expression)?.getCallSignatures()[0]?.parameters[i], t = q && part(checker.getTypeOfSymbolAtLocation(q, of), () => {}); return !!t && noType(t); });
+    if (of.type && anything && (last || !at.length)) return of; if (!last) return undefined;
+    const said = (n: ts.Node, been: ts.Node[] = []): boolean => { let yes = false; walk(n, (x) => { if ((ts.isTypeLiteralNode(x) && inside(last!, x)) || (ts.isIdentifier(x) && symbolOf(x)?.declarations?.some((d) => inside(last!, d) || (ts.isTypeAliasDeclaration(d) && ofProject.has(d.getSourceFile()) && !been.includes(d) && said(d.type, [...been, d]))))) yes = true; }); return yes; };
+    // `Request<…>` of a package, also as `type Req = Request<…>`
+    const ofPackage = (n: ts.Node, been: ts.Node[] = []): boolean => { let yes = false; walk(n, (x) => { if (ts.isIdentifier(x)) for (const d of symbolOf(x)?.declarations ?? []) { const file = d.getSourceFile(); if (program.isSourceFileDefaultLibrary(file) || been.includes(d)) continue; if (!ofProject.has(file)) yes = true; else if (ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d)) yes ||= ofPackage(d, [...been, d]); } }); return yes; };
+    const byPackage = routes.some((r) => { const d = checker.getResolvedSignature(r)?.declaration; return !!d && !ofProject.has(d.getSourceFile()); }), v = ts.isVariableDeclaration(c) ? c.type : undefined;
+    return [of.type, v].some((n) => n && said(n) && (byPackage || ofPackage(n))) || routes.some((r) => r.typeArguments?.some((t) => said(t))) ? last : undefined;
   };
   // A call that matters. JavaScript doesn't wait for a promise by itself: what stands behind the call runs before the call has ended. There is
   // no translation for that, so a promise has to be awaited where it is made. An `await` lets others run even if there is no promise.
