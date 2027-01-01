@@ -139,11 +139,38 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // If it is a function, the other functions of that file belong to the same store: `siblings`.
   const roots = new Map<string, ts.Symbol>(), shared = new Map<ts.Symbol, string>(), siblings = new Map<ts.Symbol, string>(), isFile = (s: ts.Symbol) => !!(s.flags & ts.SymbolFlags.ValueModule);
   const target = (s: ts.Symbol) => (s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s);
-  const steady = (s: ts.Symbol, p: string): void => {
+  const share = (s: ts.Symbol, p: string): void => { const had = shared.get(s); if (had !== undefined && had !== p) stop(`\`${had}\` and \`${p}\` are the same`, entryFn); shared.set(s, p); };
+  const madeIn: ts.Node[] = []; // where a store is made, of something that is then shared too
+  // `p` must always be the same thing, and `rest` is what is called on it. It can be made of another thing, which others can use by its own name:
+  // `{ bank: raw }`, `live ? raw : test`, `withLog(raw)`. Then that is shared as well. What a store does inside is for the settings to say.
+  const steady = (s: ts.Symbol, p: string, rest: string[]): void => {
     const d = s.declarations?.find((x) => isVariable(x) || ts.isFunctionDeclaration(x) || ts.isClassDeclaration(x)); if (!d) return stop(`the tool can't see what \`${p}\` is`, entryFn);
     if (assigned.has(s) || !(ts.isClassDeclaration(d) || constant(s))) stop(`\`${p}\` has to be a \`const\`: it could become another one`, d);
     let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent; const made = ts.isVariableDeclaration(of) && of.initializer && strip(of.initializer);
-    if (made && (ts.isIdentifier(made) || ts.isPropertyAccessExpression(made))) stop(`\`${p}\` is another name for \`${made.getText()}\`, and what is done with that isn't looked at`, d);
+    const another = (e: ts.Node) => stop(`\`${p}\` is another name for \`${e.getText()}\`, and what is done with that isn't looked at`, d), whole = [p, ...rest].join('.'), method = rest.at(-1);
+    const follow = (n: ts.Node, p: string, rest: string[]): void => {
+      const t = symbolOf(n), at = t?.declarations?.[0]; if (!t || !at || t === s || program.isSourceFileDefaultLibrary(at.getSourceFile())) return;
+      if (!madeIn.includes(made || d)) madeIn.push(made || d); if (shared.get(t) === p) return; share(t, p); steady(t, p, rest);
+    };
+    // Anything in `x` that is called the same way, such as `withLog(raw)` if `raw` has a `refund` too.
+    const alike = (x: ts.Node): void => { if (method) walk(x, (n) => {
+      if (!ts.isIdentifier(n) || ((ts.isPropertyAccessExpression(n.parent) || ts.isPropertyAssignment(n.parent)) && n.parent.name === n)) return; const v = symbolOf(n)?.valueDeclaration;
+      if (v && ts.isVariableDeclaration(v) && ts.isSourceFile(v.parent.parent.parent) && checker.getPropertyOfType(checker.getTypeAtLocation(n), method)) follow(n, whole.slice(0, -method.length - 1), [method]);
+    }); };
+    const values = (x: ts.Node, p: string, rest: string[]): void => { // what `x` can be, which is `p`, and then `rest` of it
+      const e = strip(x); if (ts.isIdentifier(e)) return follow(e, p, rest); if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) another(e);
+      if (ts.isConditionalExpression(e)) { values(e.whenTrue, p, rest); values(e.whenFalse, p, rest); } else if (ts.isAwaitExpression(e)) values(e.expression, p, rest);
+      else if (ts.isBinaryExpression(e)) { values(e.left, p, rest); values(e.right, p, rest); }
+      else if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === 'bind') values(e.expression.expression, p, rest);
+      else if (ts.isCallExpression(e) && /^Object\.\w+$/.test(e.expression.getText())) for (const a of e.arguments) values(a, p, rest);
+      else if (ts.isObjectLiteralExpression(e) && rest.length) for (const m of e.properties) {
+        if (ts.isSpreadAssignment(m)) { values(m.expression, p, rest); continue; } if (!ts.isComputedPropertyName(m.name) && (m.name as ts.Identifier).text !== rest[0]) continue;
+        if (ts.isShorthandPropertyAssignment(m)) follow(m.name, `${p}.${rest[0]}`, rest.slice(1)); else if (ts.isPropertyAssignment(m)) values(m.initializer, `${p}.${rest[0]}`, rest.slice(1)); else alike(m);
+      } else alike(e);
+    };
+    if (!made) { if (ts.isClassDeclaration(d)) alike(d); return; } if (ts.isIdentifier(made)) another(made);
+    if (of !== d && (ts.isObjectLiteralExpression(made) || ts.isArrayLiteralExpression(made))) stop(`\`${p}\` has to be made in a \`const\` of its own`, d);
+    values(made, p, rest);
   };
   if (ready) for (const p of Object.keys(config.effects)) {
     const parts = p.split('.'), names = (n: ts.BindingName): string[] => (ts.isIdentifier(n) ? [n.text] : n.elements.flatMap((x) => (ts.isOmittedExpression(x) ? [] : names(x.name))));
@@ -151,7 +178,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const first = checker.resolveName(parts[0], plain ? entryFile : answer!.parent, ts.SymbolFlags.Value, false); if (maker && (!first || first.declarations?.some((d) => inside(d, maker)))) continue; if (!first) return stop(`there is no \`${parts[0]}\` at the top of ${config.entry.file}, which the settings name`);
     let s = target(first), n = 1; roots.set(parts[0], s);
     for (; isFile(s) && n < parts.length; n++) { const x = checker.getExportsOfModule(s).find((x) => x.name === parts[n]); if (!x) return stop(`there is no \`${parts.slice(0, n + 1).join('.')}\`, which the settings name`); s = target(x); }
-    if (isFile(s)) stop(`\`${p}\` is a whole file`, entryFn); steady(s, parts.slice(0, n).join('.')); const had = shared.get(s), at = parts.slice(0, n).join('.'); if (had !== undefined && had !== at) stop(`\`${had}\` and \`${at}\` are the same`, entryFn); shared.set(s, at);
+    if (isFile(s)) stop(`\`${p}\` is a whole file`, entryFn); const at = parts.slice(0, n).join('.'); share(s, at); steady(s, at, parts.slice(n));
     if (n < parts.length) continue; let from: ts.Symbol | undefined = undefined, d: ts.Node | undefined = first.declarations?.[0]; for (let x = target(first), i = 1; isFile(x) && i < n; i++) { from = x; x = target(checker.getExportsOfModule(x).find((y) => y.name === parts[i])!); }
     if (!from) { while (d && !ts.isImportDeclaration(d)) d = d.parent; from = d && checker.getSymbolAtLocation(d.moduleSpecifier); } if (!from) continue;
     for (const x of checker.getExportsOfModule(from)) { const t = target(x), at = x.valueDeclaration ?? t.valueDeclaration; if (at && checker.getTypeOfSymbolAtLocation(t, at).getCallSignatures().length) siblings.set(t, [...parts.slice(0, n - 1), x.name].join('.')); }
@@ -883,7 +910,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const holdsShared = (s: ts.Symbol) => isFile(s) && checker.getExportsOfModule(s).some((x) => shared.has(target(x)));
   const elsewhere = new Map<string, ts.Node>(), followShared = (n: ts.Node): void => {
     if (ts.isStringLiteralLike(n) && ts.isCallExpression(n.parent) && n.parent.arguments[0] === n) { const s = checker.getSymbolAtLocation(n); if (s && holdsShared(target(s))) stop(`this file has something that ${config.entry.function} uses, and is loaded while the program runs`, n.parent); }
-    if (!ts.isIdentifier(n) || isType(n) || onlyNames(n)) return; const s = symbolOf(n); if (!s) return;
+    if (!ts.isIdentifier(n) || isType(n) || onlyNames(n) || madeIn.some((m) => inside(n, m))) return; const s = symbolOf(n); if (!s) return;
     let at = up(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n); const sibling = siblings.get(s), path = shared.get(s) ?? sibling, more: string[] = [];
     if (path === undefined) { if (holdsShared(s) && !(ts.isPropertyAccessExpression(at.parent) && at.parent.expression === at)) stop(`\`${n.text}\` is handed on whole, and has something that ${config.entry.function} uses`, n); return; }
     const top = at; while (ts.isPropertyAccessExpression(at.parent) && at.parent.expression === at) { more.push(at.parent.name.text); at = up(at.parent); }

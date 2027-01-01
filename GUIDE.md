@@ -238,7 +238,8 @@ first, `const id = request.id`, and use that.
 
 - That your store and your bank do what the settings say. What is assumed about each call stands in [`Claims.lean`](lean/Awaitproof/Claims.lean).
 - Anything about other programs, or other functions, that change the same store. The tool stops if it sees one of them in the same project. It follows a store that your function
-  imports also under another name, but for a store that your function is given, it only knows the name.
+  imports also under another name, but for a store that your function is given, it only knows the name. And it doesn't know whether two different
+  objects stand for the same database.
 - Anything about two copies of your function that share a store and have different limits, or about a limit that is `NaN`.
 - Anything about rounding. `number` is exact in Lean, so count in whole cents.
 - That the store keeps what it was told. One that is only in memory forgets everything when the server starts again.

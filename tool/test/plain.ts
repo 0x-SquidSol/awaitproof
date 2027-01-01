@@ -8,7 +8,7 @@ import path from 'node:path';
 import { Refused, translate } from '../overlapping.ts';
 
 const lean = path.join(import.meta.dirname, '../../lean'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awaitproof-'));
-execFileSync('lake', ['build', 'Awaitproof.ProveClaim'], { cwd: lean, stdio: 'ignore' }); // what the tests import
+if (!process.argv[2]) execFileSync('lake', ['build', 'Awaitproof.ProveClaim'], { cwd: lean, stdio: 'ignore' }); // what the tests import
 const THINGS = `export interface Db { claim(o: string): Promise<boolean>; find(o: string): Promise<string>; log(t: string): Promise<void> }\nexport interface Bank { refund(o: string): Promise<void> }\ndeclare function connect<T>(): T;\nexport const db: Db = connect(), bank: Bank = connect();\n`;
 const I = `import { db, bank } from './things.js';\n`, B = `{\n  if (!(await db.claim(order))) return 'no';\n  await bank.refund(order);\n  return 'yes';\n}`, BAD = `{\n  await db.claim(order);\n  await bank.refund(order);\n  return 'yes';\n}`;
 const F = `export async function refund(order: string) ${B}\n`, E1 = { 'db.claim': 'take', 'bank.refund': 'pay' };
@@ -143,7 +143,41 @@ L.push(
   ['`import … = require`', 'handed on whole', more(F, `import t = require('./things.js');\nexport const again = () => t.bank.refund('x');`)],
 );
 
-// Each case is a project of its own. Lean looks at all of them at once.
+// A store can be made of another thing, which other files can use by its own name.
+const PARTS = `export interface Db { claim(o: string): Promise<boolean>; find(o: string): Promise<string> }\nexport interface Bank { refund(o: string): Promise<void> }\ndeclare function connect<T>(): T;\ndeclare function wrap(b: Bank): Bank;\ndeclare const live: boolean;\n`, DB = 'export const db: Db = connect();\n', RAW = `${DB}export const raw: Bank = connect();\n`;
+const using = (names: string, pay: string, claim = 'db.claim') => `import { ${names} } from './things.js';\nexport async function refund(order: string) ${B.replace('db.claim', claim).replace('bank.refund', pay)}\n`, AGAIN = `import { raw as x } from './things.js';\nexport const again = () => x.refund('x');\n`;
+const made = (things: string, pay: string, other = AGAIN, claim = 'db.claim', names = [...new Set([claim, pay].map((x) => x.split('.')[0]))].join(', ')): [Record<string, string>, object] => [{ a: using(names, pay, claim), things: PARTS + things, b: other || 'export {};' }, { effects: { [claim]: 'take', [pay]: 'pay' } }];
+const PAY = `async function pay(o: string): Promise<void> { o; }\nexport const bank = { pay };`, USES = (path: string) => `refund uses \`${path}\` too`;
+L.push(
+  ['made of: in an object', USES('all.bank'), ...made(`const db: Db = connect();\nexport const raw: Bank = connect(), all = { db, bank: raw };`, 'all.bank.refund', AGAIN, 'all.db.claim')],
+  ['made of: in an object, nobody else', 'proved', ...made(`const db: Db = connect(), raw: Bank = connect();\nexport const all = { db, bank: raw };`, 'all.bank.refund', '', 'all.db.claim')],
+  ['made of: an object of functions', USES('bank.pay'), ...made(`${DB}export ${PAY}`, 'bank.pay', `import { pay as p } from './things.js';\nexport const again = () => p('x');`)],
+  ['made of: an object of functions, nobody else', 'proved', ...made(DB + PAY, 'bank.pay', '')],
+  ['made of: one of two', USES('bank'), ...made(`${RAW}export const test: Bank = connect(), bank = live ? raw : test;`, 'bank.refund')],
+  ['made of: one or the other', USES('bank'), ...made(`${RAW}export const test: Bank | undefined = connect(), bank = test ?? raw;`, 'bank.refund')],
+  ['made of: a copy', USES('bank'), ...made(`${RAW}export const bank = { ...raw };`, 'bank.refund')],
+  ['made of: awaited', USES('bank'), ...made(`${RAW}export const bank = await raw;`, 'bank.refund')],
+  ['made of: a list', 'has to be made in a `const` of its own', ...made(`${RAW}export const [bank] = [raw];`, 'bank.refund')],
+  ['made of: taken apart', 'has to be made in a `const` of its own', ...made(`${RAW}export const { bank } = { bank: raw };`, 'bank.refund')],
+  ['made of: bound', 'is another name for `raw.refund`', ...made(`${RAW}export const pay = raw.refund.bind(raw);`, 'pay')],
+  ['made of: frozen', USES('all.bank'), ...made(`${RAW}export const all = Object.freeze({ bank: raw });`, 'all.bank.refund')],
+  ['made of: a function around it', USES('bank'), ...made(`${RAW}export const bank = { refund: (o: string) => raw.refund(o) };`, 'bank.refund')],
+  ['made of: a method around it', USES('bank'), ...made(`${RAW}export const bank = { async refund(o: string) { await raw.refund(o); } };`, 'bank.refund')],
+  ['made of: a class around it', 'src/b.ts:2: refund uses `bank` too', ...made(`${RAW}export class bank { static async refund(o: string) { await raw.refund(o); } }`, 'bank.refund')],
+  ['made of: given to a function', USES('bank'), ...made(`${RAW}export const bank = wrap(raw);`, 'bank.refund')],
+  ['made of: given to a function, nobody else', 'proved', ...made(`${RAW}export const bank = wrap(raw);`, 'bank.refund', '')],
+  ['made of: two of them', USES('bank'), ...made(`${RAW}export const bank = wrap(raw), other = wrap(raw);`, 'bank.refund', '')],
+  ['made of: two levels', USES('all.one.bank'), ...made(`${RAW}const one = { bank: raw };\nexport const all = { one };`, 'all.one.bank.refund')],
+  ['made of: by a computed name', USES('all.bank'), ...made(`${RAW}const k = 'bank' as const;\nexport const all = { [k]: raw };`, 'all.bank.refund')],
+  ['made of: a connection that others use too', 'proved', ...made(`export const pool: { query(q: string): Promise<boolean> } = connect(), raw: Bank = connect();\nexport const db = { claim: (o: string) => pool.query(o) };`, 'raw.refund', `import { pool } from './things.js';\nexport const q = () => pool.query('x');`)],
+);
+
+// Each case is a project of its own. Three processes share them, and Lean looks at all that one of them has at once.
+if (!process.argv[2]) {
+  const ran = await Promise.all([0, 1, 2].map((k) => new Promise<{ code: unknown; out: string }>((done) => execFile(process.execPath, [import.meta.filename, `${k}`], { maxBuffer: 1e8 }, (e, a, b) => done({ code: e ? (e.code ?? 1) : 0, out: a + b }))))); fs.rmSync(dir, { recursive: true, force: true });
+  const out = ran.map((r) => r.out).join(''), good = (out.match(/^ok  /gm) ?? []).length, fine = ran.every((r) => r.code === 0) && good === L.length; console.log(`${out.trimEnd()}\n${fine ? `all ${good} as they should be` : `${L.length - good} of ${L.length} wrong`}`); process.exit(fine ? 0 : 1);
+}
+L.splice(0, L.length, ...L.filter((_, i) => i % 3 === Number(process.argv[2])));
 const lines = ['import Awaitproof.ProveClaim', 'open Awaitproof.Claims'], got: string[] = []; let bad = 0;
 try {
   L.forEach(([what, , files, set = {}], i) => {
@@ -164,4 +198,4 @@ try {
   });
   const other = [...out.matchAll(/error: ?(.*)/g)].filter((m) => !m[1].startsWith("This claim isn't proved")); if (other.length) { bad++; console.log(`BAD Lean: ${other[0][1].slice(0, 300)}`); }
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-console.log(bad ? `${bad} wrong` : `all ${L.length} as they should be`); process.exit(bad ? 1 : 0);
+process.exit(bad ? 1 : 0);
