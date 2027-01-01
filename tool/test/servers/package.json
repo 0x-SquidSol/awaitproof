@@ -1,0 +1,12 @@
+{
+  "name": "servers",
+  "private": true,
+  "description": "The servers that tool/test/servers.ts tries",
+  "type": "module",
+  "dependencies": {
+    "@types/express": "5.0.6",
+    "express": "5.3.0",
+    "fastify": "5.12.10",
+    "hono": "5.0.8"
+  }
+}

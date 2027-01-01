@@ -46,6 +46,7 @@ Open an issue first if it is more than a small repair. These are the tests for w
 npm run types
 node tool/test/overlapping.ts
 node tool/test/plain.ts
+npm ci --prefix tool/test/servers && node tool/test/servers.ts
 node tool/test/cli.ts
 node tool/test/guide.ts
 ```
