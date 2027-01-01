@@ -272,6 +272,12 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const d = s.declarations?.[0]; if (d && ts.isBindingElement(d)) { let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent; const name = d.propertyName ?? d.name; return ts.isVariableDeclaration(of) && ts.isIdentifier(name) ? checker.getPropertyOfType(checker.getTypeAtLocation(d.parent), name.text) : undefined; }
     const e = d && ts.isVariableDeclaration(d) && d.initializer ? strip(d.initializer) : undefined; return e && ts.isPropertyAccessExpression(e) ? checker.getSymbolAtLocation(e.name) : undefined;
   };
+  // Given, and by this name only: not with a default that somebody else can have too, and not through `arguments`.
+  const onlyGiven = (s: ts.Symbol): void => {
+    const other = (e: ts.Expression | undefined, d: ts.Node) => { if (e) walk(e, (n) => { if (ts.isIdentifier(n) && !isType(n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && symbolOf(n)?.declarations?.some((x) => ofProject.has(x.getSourceFile()))) stop(`\`${s.name}\` can also be \`${e.getText()}\`, and what is done with that isn't looked at`, d); }); };
+    for (let d: ts.Node = s.declarations![0]; ts.isBindingElement(d) || ts.isBindingName(d) || ts.isParameter(d); d = d.parent) { if (!ts.isBindingName(d)) other(d.initializer, d); if (ts.isParameter(d)) break; }
+    walk(maker!, (n) => { if (!ts.isIdentifier(n) || n.text !== 'arguments' || !ts.isExpression(n) || ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) return; let f: ts.Node = n.parent; while (f !== maker && (ts.isArrowFunction(f) || !ts.isFunctionLike(f))) f = f.parent; if (f === maker) stop(`\`${s.name}\` is in \`arguments\` too, and what is done with that isn't looked at`, n); });
+  };
   // What such a store was taken out of: `o`, and `x` in `o.x.bank`. Whoever gets that has the store too.
   const holdsGiven = new Map<ts.Symbol, string>(), holdersOf = (s: ts.Symbol): void => {
     let d: ts.Node = s.declarations![0]; while (ts.isBindingElement(d) || ts.isBindingName(d)) d = d.parent; let e = ts.isVariableDeclaration(d) && d.initializer ? strip(d.initializer) : undefined; if (e && !ts.isBindingElement(s.declarations![0]) && ts.isPropertyAccessExpression(e)) e = strip(e.expression);
@@ -280,7 +286,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   if (ready) for (const p of Object.keys(config.effects)) {
     const parts = p.split('.'), names = (n: ts.BindingName): string[] => (ts.isIdentifier(n) ? [n.text] : n.elements.flatMap((x) => (ts.isOmittedExpression(x) ? [] : names(x.name))));
     if (plain && entryFn.parameters.some((x) => names(x.name).includes(parts[0]))) stop(`${config.entry.function} is given \`${parts[0]}\`, so it has to give back the function that handles one request, as in \`return (…) => …\``, entryFn);
-    const first = checker.resolveName(parts[0], scope, ts.SymbolFlags.Value, false); if (maker && (!first || first.declarations?.some((d) => inside(d, maker) && isGivenTo(d)))) { const part = first && partOf(first); if (part) { partsOfGiven.set(part, parts[0]); holdersOf(first!); } continue; } if (!first) return stop(`there is no \`${parts[0]}\` at the top of ${config.entry.file}, which the settings name`);
+    const first = checker.resolveName(parts[0], scope, ts.SymbolFlags.Value, false); if (maker && (!first || first.declarations?.some((d) => inside(d, maker) && isGivenTo(d)))) { if (first) onlyGiven(first); const part = first && partOf(first); if (part) { partsOfGiven.set(part, parts[0]); holdersOf(first!); } continue; } if (!first) return stop(`there is no \`${parts[0]}\` at the top of ${config.entry.file}, which the settings name`);
     let s = target(first), n = 1; roots.set(parts[0], s);
     for (; isFile(s) && n < parts.length; n++) { const x = checker.getExportsOfModule(s).find((x) => x.name === parts[n]); if (!x) return stop(`there is no \`${parts.slice(0, n + 1).join('.')}\`, which the settings name`); s = target(x); }
     if (isFile(s)) stop(`\`${p}\` is a whole file`, entryFn); const at = parts.slice(0, n).join('.'); share(s, at); steady(s, at, parts.slice(n));
