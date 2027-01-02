@@ -44,6 +44,7 @@ export function asFunction({ program, project, file, root, entry, effects, harml
   const fields = members.filter(ts.isPropertyDeclaration), methods = members.filter(ts.isMethodDeclaration), getters = members.filter(ts.isGetAccessor), setters = members.filter(ts.isSetAccessor), maker = members.find(ts.isConstructorDeclaration);
   const given = (maker?.parameters ?? []).filter((p) => ts.isParameterPropertyDeclaration(p, p.parent)), known = new Set([...fields, ...methods, ...getters, ...setters, ...given].map((m) => nameOf(m.name)!));
   if (/\bthis_/.test(text)) stop('a name here starts with `this_`, which the tool uses itself', file); if (known.size < fields.length + methods.length + given.length) no('two things have the same name', cls);
+  { const all = [...[...fields, ...methods, ...given].map((m) => local(nameOf(m.name)!)), ...getters.map((m) => `${local(nameOf(m.name)!)}_`), ...setters.map((m) => `${local(nameOf(m.name)!)}_set`)]; if (new Set(all).size < all.length || [...known].some((n) => n.startsWith('$'))) no('two things have nearly the same name, or one starts with `$`', cls); }
   // `this` is always the object itself, and only to get one thing of it: then it is a name like any other
   const uses: { name: string; n: ts.PropertyAccessExpression }[] = [], owner = (n: ts.Node): ts.Node => { let x = n.parent; while (x.parent !== cls && (ts.isArrowFunction(x) || !(ts.isFunctionLike(x) || ts.isClassLike(x)))) x = x.parent; return x; };
   const binds = (s: ts.Node): boolean => ts.isExpressionStatement(s) && s.parent === maker?.body && new RegExp(`^this\\.([\\w$]+) = this\\.\\1\\.bind\\(this\\);?$`).test(s.getText()); // `this.refund = this.refund.bind(this)`
@@ -95,26 +96,91 @@ export function asFunction({ program, project, file, root, entry, effects, harml
   // what the method uses of the object, also by way of another one
   const used = new Set([method]); for (const x of used) for (const m of members) if (nameOf(m.name) === x) for (const u of uses) if (u.n.pos >= m.pos && u.n.end <= m.end) used.add(u.name);
   // Nobody else gets at those, or changes them: not by name, and not by first calling the object something else, `any` for example.
-  const shop = checker.getDeclaredTypeOfSymbol(self), loose = (t: ts.Type) => !!(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)), isOurs = (s: ts.Symbol | undefined) => !!s?.declarations?.some((d) => ours.has(d));
-  const isOne = (t: ts.Type): boolean => { const of = checker.getBaseConstraintOfType(t) ?? t; return of.isUnionOrIntersection() ? of.types.some(isOne) : of.symbol === self; }, shows = (t: ts.Type) => [...hidden].some((n) => { const s = checker.getPropertyOfType(t, n); return s && !isOurs(s); });
-  const couldBe = (t: ts.Type) => loose(t) || isOne(t) || !!cls.typeParameters || checker.isTypeAssignableTo(shop, checker.getNonNullableType(checker.getBaseConstraintOfType(t) ?? t));
-  const foreign = (n: ts.Node) => { const c = ts.isCallExpression(n.parent) || ts.isNewExpression(n.parent) ? checker.getResolvedSignature(n.parent)?.declaration?.getSourceFile() : undefined; return !!c && !project.includes(c); };
+  const shop = checker.getDeclaredTypeOfSymbol(self), F = ts.TypeFlags, loose = (t: ts.Type) => !!(t.flags & (F.Any | F.Unknown)), isOurs = (s: ts.Symbol | undefined) => !!s?.declarations?.some((d) => ours.has(d)), based = (t: ts.Type) => checker.getBaseConstraintOfType(t) ?? t, outside = (d: ts.Node | undefined) => !!d && !project.includes(d.getSourceFile());
+  const isOne = (t: ts.Type): boolean => { const of = based(t); return of.isUnionOrIntersection() ? of.types.some(isOne) : of.symbol === self; }, shows = (t: ts.Type) => [...hidden].some((n) => { const s = checker.getPropertyOfType(t, n); return s && !isOurs(s); });
+  const couldBe = (t: ts.Type) => loose(t) || isOne(t) || !!cls.typeParameters || checker.isTypeAssignableTo(shop, checker.getNonNullableType(based(t)));
+  // Nor do they take it apart without a name, as `Object.values(x)`, `{ ...x }` and `x[key]` do. There, `x` must not be one of these objects, whatever its type says. So it is followed
+  // to where it comes from: `mayBeOne`.
+  const vague = (t: ts.Type): boolean => { const of = checker.getNonNullableType(based(t)), by = of.getStringIndexType(); return couldBe(of) || (!!by && loose(by)) || (of.isUnion() && of.types.some(vague)); };
+  const containing = (t: ts.Type, been = new Set<ts.Type>(), orAny = false): boolean => { // is one of them in there? With `orAny`, also something that could be anything
+    if (isOne(t) || (orAny && loose(t))) return true; if (been.has(t) || !(t.flags & (F.Object | F.Union | F.Intersection))) return false; been.add(t); const go = (x: ts.Type | undefined) => !!x && containing(x, been, orAny); if (t.isUnionOrIntersection()) return t.types.some(go);
+    return ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference && checker.getTypeArguments(t as ts.TypeReference).some(go)) || t.getCallSignatures().some((c) => go(c.getReturnType())) || checker.getIndexInfosOfType(t).some((x) => go(x.type)) || (!(t.symbol && program.isSourceFileDefaultLibrary(t.symbol.declarations?.[0]?.getSourceFile() ?? file) && !((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped)) && t.getProperties().some((x) => go(checker.getTypeOfSymbol(x))));
+  };
+  const typeAt = (n: ts.Node) => checker.getTypeAtLocation(n), calls = new Map<ts.Symbol, ts.Node[]>(); for (const of of project) walk(of, (n) => { const s = ts.isIdentifier(n) && !ts.isPartOfTypeNode(n) ? symbolOf(n) : undefined; if (s) calls.set(s, [...(calls.get(s) ?? []), n]); });
+  const plain = (n: ts.Node): ts.Node => (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) || ts.isAwaitExpression(n) ? plain(n.expression) : n);
+  // The name of a function of `Object`, `Reflect`, `JSON` or `Proxy` itself, however it is called
+  const library = (n: ts.Node, of: RegExp): string | undefined => { if (!ts.isCallExpression(n) && !ts.isNewExpression(n)) return undefined; const d = checker.getResolvedSignature(n)?.declaration; return d && program.isSourceFileDefaultLibrary(d.getSourceFile()) && [d.parent, d.parent?.parent].some((x) => of.test((x as { name?: ts.Node } | undefined)?.name?.getText() ?? '')) ? (d as { name?: ts.Node }).name?.getText() ?? 'new' : undefined; };
+  // `away`: one of them was given to a package, or to a function that isn't seen here, or thrown, or put where no type says what it is. Then it can come back from there as anything.
+  // `lies`: what one of them was called though it isn't that, as in `shop as unknown as Record<string, Set<string>>`. A type like that says nothing anymore.
+  let away = false; const lies: ts.Type[] = [], asked = new Set<ts.Node>(), within = new Set<ts.Node>(), fresh = (): void => { asked.clear(); within.clear(); };
+  const isLie = (t: ts.Type): boolean => { const of = checker.getNonNullableType(based(t)); return !!(of.flags & (F.Object | F.Union | F.Intersection)) && lies.some((l) => checker.isTypeAssignableTo(l, of) || checker.isTypeAssignableTo(of, l)); };
+  const isList = (n: ts.Node): n is ts.ObjectLiteralExpression | ts.ArrayLiteralExpression => ts.isObjectLiteralExpression(n) || ts.isArrayLiteralExpression(n);
+  const mayBeOne = (e: ts.Node): boolean => { // is it one of them?
+    const x = plain(e), t = typeAt(x); if (isOne(t) || isOne(typeAt(e))) return true; if ((!vague(t) && !isLie(t) && !isLie(typeAt(e))) || asked.has(x)) return false; asked.add(x); return mayCome(x, mayBeOne);
+  };
+  const mayHold = (e: ts.Node): boolean => { // is one of them in there? For `x.it`, where it doesn't say what `it` is
+    const x = plain(e), t = typeAt(x); if (away || isOne(t)) return true; if (within.has(x)) return false; within.add(x);
+    if (ts.isArrayLiteralExpression(x)) return x.elements.some((q) => mayHold(ts.isSpreadElement(q) ? q.expression : q));
+    if (ts.isObjectLiteralExpression(x)) return x.properties.some((q) => (ts.isPropertyAssignment(q) ? mayHold(q.initializer) : ts.isShorthandPropertyAssignment(q) ? mayHold(q.name) : ts.isSpreadAssignment(q) ? mayHold(q.expression) : ts.isMethodDeclaration(q) ? containing(typeAt(q), undefined, true) : true));
+    if (loose(t) || ts.isCallExpression(x)) return mayCome(x, mayHold); if (!(t.flags & (F.Object | F.Union | F.Intersection | F.TypeParameter | F.NonPrimitive))) return false; if ((ts.isIdentifier(x) || ts.isPropertyAccessExpression(x)) && outside(symbolOf(ts.isIdentifier(x) ? x : x.name)?.declarations?.[0])) return false; return isLie(t) || containing(t) || (containing(t, undefined, true) && mayCome(x, mayHold));
+  };
+  const isMap = (t: ts.Type) => /^(Weak)?(Map|Set)$/.test(t.symbol?.name ?? '') && outside(t.symbol.declarations?.[0]); // what is put into one of these is given to a function that isn't seen here
+  const mayCome = (x: ts.Node, ask: (e: ts.Node) => boolean): boolean => { // the same for what it was made from
+    if (isList(x) || ts.isFunctionLike(x) || ts.isLiteralExpression(x)) return false; if (ts.isConditionalExpression(x)) return ask(x.whenTrue) || ask(x.whenFalse); if (ts.isBinaryExpression(x)) return ask(x.left) || ask(x.right);
+    if (ts.isNewExpression(x)) return outside(checker.getResolvedSignature(x)?.declaration) ? away : ask === mayHold ? containing(typeAt(x), undefined, true) : isOne(typeAt(x));
+    if (ts.isCallExpression(x)) {
+      const on = ts.isPropertyAccessExpression(x.expression) ? x.expression.expression : undefined, d = checker.getResolvedSignature(x)?.declaration as ts.FunctionLikeDeclaration | undefined; if (on && loose(typeAt(on))) return mayHold(on);
+      if (d && outside(d)) return away || (!!on && program.isSourceFileDefaultLibrary(d.getSourceFile()) && !library(x, /^JSON$/) && !/^(json|text|formData)$/.test(d.name?.getText() ?? '') && (isMap(typeAt(on)) ? containing(typeAt(on)) : mayHold(on) || x.arguments.some((a) => mayHold(ts.isSpreadElement(a) ? a.expression : a)))); // also `Object.values(x)`
+      if (!d?.body) return true; if (!ts.isBlock(d.body)) return ask(d.body); let yes = false; walk(d.body, (n) => { if ((ts.isReturnStatement(n) && n.expression && ask(n.expression)) || (ts.isYieldExpression(n) && n.expression && mayHold(n.expression))) yes = true; }); return yes;
+    }
+    if (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) { if (loose(typeAt(x.expression))) return mayHold(x.expression); return outside(ts.isPropertyAccessExpression(x) ? symbolOf(x.name)?.declarations?.[0] : undefined) ? away : true; }
+    const s = ts.isIdentifier(x) ? symbolOf(x) : undefined, d = s?.declarations?.[0]; if (!s || !d) return true; let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent; if (outside(d)) return away; const uses = calls.get(s) ?? [];
+    if (ts.isVariableDeclaration(of)) { if (ts.isCatchClause(of.parent)) return away; if (ts.isForOfStatement(of.parent.parent)) return mayHold(of.parent.parent.expression); if (!of.initializer || uses.some((n) => isSet(n) && n !== d && (n.parent as { name?: ts.Node }).name !== n)) return true; if (of !== d) return mayHold(of.initializer); return ask(of.initializer); }
+    if (!ts.isParameter(of) || of.dotDotDotToken) return true; const f = of.parent, i = f.parameters.indexOf(of), at = f.parent, fromList = (c: ts.Node): boolean | undefined => { // `list.map((x) => …)`, and `list.map(f)`
+      const g = ts.isCallExpression(c) && ts.isPropertyAccessExpression(c.expression) && outside(checker.getResolvedSignature(c)?.declaration) && program.isSourceFileDefaultLibrary(checker.getResolvedSignature(c)!.declaration!.getSourceFile()) ? c.expression.expression : undefined; return g && (mayHold(g) || (c as ts.CallExpression).arguments.some((a) => !typeAt(a).getCallSignatures().length && mayHold(a)));
+    };
+    const listed = ts.isCallExpression(at) && at.arguments.includes(f as ts.Expression) ? fromList(at) : undefined; if (listed !== undefined) return listed; if (of !== d) return true; const name = (f as ts.FunctionDeclaration).name ?? (ts.isVariableDeclaration(at) ? at.name : undefined);
+    if (ts.isCallExpression(at) && at.arguments.includes(f as ts.Expression)) { const by = checker.getResolvedSignature(at)?.declaration; return (!!by && (!outside(by) || program.isSourceFileDefaultLibrary(by.getSourceFile()))) || away; } // what a package gives
+    const by = name && ts.isIdentifier(name) && (ts.isFunctionDeclaration(f) || (ts.isVariableDeclaration(at) && !!(ts.getCombinedNodeFlags(at) & ts.NodeFlags.Const))) ? symbolOf(name) : undefined; if (!by) return true; if (of.initializer && ask(of.initializer)) return true;
+    return (calls.get(by) ?? []).some((n) => { if (n === name || ts.isImportSpecifier(n.parent) || ts.isExportSpecifier(n.parent)) return false; let c: ts.Node = n; if (ts.isPropertyAccessExpression(c.parent) && c.parent.name === c) c = c.parent; if (ts.isCallExpression(c.parent) && c.parent.arguments.includes(c as ts.Expression)) return fromList(c.parent) ?? true; if (!ts.isCallExpression(c.parent) || c.parent.expression !== c || c.parent.arguments.slice(0, i + 1).some(ts.isSpreadElement)) return true; const a = c.parent.arguments[i]; return !!a && ask(a); });
+  };
+  const handsOver = (e: ts.Node): boolean => { const x = plain(e); fresh(); return containing(typeAt(x)) || ((loose(typeAt(x)) || isList(x)) && mayHold(x)); }; // is one of them in what is given away here?
+  const calledElse = (e: ts.Node, t: ts.Type): void => { const to = t.flags & F.TypeParameter ? t : checker.getNonNullableType(based(t)); if (lies.some((l) => l === to || (checker.isTypeAssignableTo(l, to) && checker.isTypeAssignableTo(to, l))) || vague(to) || !(to.flags & (F.Object | F.Union | F.Intersection)) || containing(to)) return; fresh(); if (mayBeOne(e)) lies.push(to); };
+  for (let before = ''; before !== `${away} ${lies.length}`;) { // each of them can show more of the others
+    before = `${away} ${lies.length}`; for (const of of project) walk(of, (n) => {
+      if (ts.isAsExpression(n) || ts.isTypeAssertionExpression(n)) calledElse(n.expression, typeAt(n)); else if (ts.isExpression(n) && !ts.isPartOfTypeNode(n) && typeAt(n).flags & F.Any) { const to = checker.getContextualType(n); if (to) calledElse(n, to); }
+      if (ts.isCallExpression(n)) { const by = checker.getResolvedSignature(n), is = by && checker.getTypePredicateOfSignature(by); if (is?.type && is.parameterIndex !== undefined && is.parameterIndex >= 0 && n.arguments[is.parameterIndex]) calledElse(n.arguments[is.parameterIndex], is.type); }
+      if (away) return; if (ts.isThrowStatement(n) && handsOver(n.expression)) away = true;
+      if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && isSet(n) && (loose(typeAt(n.expression)) || loose(typeAt(n)) || (ts.isPropertyAccessExpression(n) && outside(symbolOf(n.name)?.declarations?.[0])))) { const p = n.parent; if (!(ts.isBinaryExpression(p) && p.left === n) || handsOver(p.right)) { if (ts.isBinaryExpression(p) ? true : !ts.isPrefixUnaryExpression(p) && !ts.isPostfixUnaryExpression(p) && !ts.isDeleteExpression(p)) away = true; } } // `x.it = shop`
+      if (!(ts.isCallExpression(n) || ts.isNewExpression(n)) || /^console\.\w+$|\.(bind|call)$/.test(n.expression.getText()) || library(n, /^JSON$/)) return; const by = checker.getResolvedSignature(n), d = by?.declaration;
+      if (by && d && !outside(d) && (ts.isConstructorDeclaration(d) || ts.isConstructSignatureDeclaration(d) || (d as ts.FunctionLikeDeclaration).body || isOne(checker.getReturnTypeOfSignature(by)))) return; const on = ts.isPropertyAccessExpression(n.expression) ? typeAt(n.expression.expression) : undefined;
+      if (!(on && containing(on)) && (n.arguments ?? []).some((a) => handsOver(ts.isSpreadElement(a) ? a.expression : a))) away = true; // but for a list or a map that says so itself: `shops.set('a', shop)`
+    });
+  }
+  const TAKES = /^(values|entries|assign|create|getOwnPropertyDescriptors?|defineProperty|defineProperties|setPrototypeOf|getPrototypeOf|groupBy|apply|construct|get|set|deleteProperty)$/, byNoName = (n: ts.Node): never => stop(`this can take an object of ${name} apart, or change what is in it, without saying a name. Give what is used here a type that says what it is`, n), apart = (e: ts.Node, n: ts.Node): void => { fresh(); if (mayBeOne(e)) byNoName(n); };
   for (const of of project) walk(of, (n) => {
     const p = n.parent, t = nameOf(n);
     if (t !== undefined) {
       const on = ts.isPropertyAccessExpression(p) && p.name === n ? p : ts.isElementAccessExpression(p) && p.argumentExpression === n ? p : undefined, part = ts.isBindingElement(p) && ts.isObjectBindingPattern(p.parent) && (p.propertyName ?? p.name) === n ? p.parent : (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && p.name === n && isSet(p.parent) ? p.parent : undefined;
       if ((on && on.expression.kind !== ts.SyntaxKind.ThisKeyword) || part) { // `this.pay` is known already
-        const of = checker.getTypeAtLocation(on?.expression ?? part!);
+        const of = typeAt(on?.expression ?? part!), near = (): boolean => { if (couldBe(of)) return true; fresh(); return !!on && isLie(of) && mayBeOne(on.expression); };
         if (isOurs(on && symbolOf(n)) || isOurs(checker.getPropertyOfType(checker.getNonNullableType(of), t)) || (hidden.has(t) && (loose(of) || part?.kind === ts.SyntaxKind.ObjectLiteralExpression))) stop(`\`${t}\` belongs to ${name}, and what is done with it here isn't in the claim`, n);
-        if (isOne(of) && /^(constructor|__proto__)$/.test(t)) stop(`this can be anything of ${name}`, n); if (used.has(t) && on && isSet(on) && couldBe(of)) stop(`\`${t}\` gets another value here, and ${entry} uses it`, n);
-        if (t === method && !fixed(t) && (part || !isCalled(on!)) && couldBe(of)) taken(n, t);
+        if (/^(constructor|__proto__)$/.test(t) && couldBe(of)) apart(on?.expression ?? part!, n); if (used.has(t) && on && isSet(on) && near()) stop(`\`${t}\` gets another value here, and ${entry} uses it`, n);
+        if (t === method && !fixed(t) && (part || !isCalled(on!)) && near()) taken(n, t);
       }
+      if (t === '__proto__' && ts.isPropertyAssignment(p) && p.name === n) apart(p.initializer, n);
     }
-    if (ts.isElementAccessExpression(n) && isOne(checker.getTypeAtLocation(n.expression)) && !ts.isStringLiteralLike(n.argumentExpression)) stop(`this can be anything of ${name}`, n);
-    if (!ts.isExpression(n) || ts.isPartOfTypeNode(n) || n.kind === ts.SyntaxKind.ThisKeyword) return; const from = checker.getTypeAtLocation(n), one = isOne(from);
-    if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression !== n && /^(Object|Reflect|Proxy)\b/.test(p.expression.getText()) && (one || (!loose(from) && [...used].some((x) => checker.getPropertyOfType(from, x)) && couldBe(from)))) stop(`this can change what is in an object of ${name}`, n);
-    if (!one && !(hidden.size && loose(from))) return; const said = ts.isAsExpression(p) || ts.isTypeAssertionExpression(p) ? checker.getTypeAtLocation(p) : checker.getContextualType(n); if (!said || (one && isOne(said))) return;
-    if (shows(said) || (one && loose(said) && !foreign(n))) stop(`an object of ${name} is called something else here, and then the tool can't see what is done with it`, n);
+    if (ts.isElementAccessExpression(n) && !ts.isStringLiteralLike(n.argumentExpression) && !(based(checker.getTypeAtLocation(n.argumentExpression)).flags & F.NumberLike)) apart(n.expression, n);
+    if (ts.isSpreadAssignment(n) || ts.isJsxSpreadAttribute(n)) { if (isSet(n.parent)) { let to: ts.Node = n.parent; while (ts.isParenthesizedExpression(to.parent)) to = to.parent; if (ts.isBinaryExpression(to.parent)) apart(to.parent.right, n); else stop(`this can take an object of ${name} apart`, n); } else apart(n.expression, n); } if (ts.isForInStatement(n)) apart(n.expression, n);
+    // `const { [key]: part, ...rest } = x`
+    if (ts.isBindingElement(n) && ts.isObjectBindingPattern(p) && (n.dotDotDotToken || (n.propertyName && ts.isComputedPropertyName(n.propertyName)))) { const of = p.parent, t = typeAt(p); if (isOne(t) || ((vague(t) || isLie(t)) && !(ts.isVariableDeclaration(of) && of.initializer))) stop(`this can take an object of ${name} apart, without saying a name`, n); if (ts.isVariableDeclaration(of) && of.initializer) apart(of.initializer, n); }
+    if (ts.isComputedPropertyName(n) && ts.isPropertyAssignment(p) && isSet(p.parent)) { let to: ts.Node = p.parent; while (ts.isParenthesizedExpression(to.parent)) to = to.parent; if (ts.isBinaryExpression(to.parent)) apart(to.parent.right, n); else byNoName(n); }
+    const by = library(n, /^(ObjectConstructor|Reflect)$/), l = (n as ts.CallExpression).arguments; if (by && TAKES.test(by)) for (const a of by === 'assign' ? l : l.slice(0, 1)) apart(ts.isSpreadElement(a) ? a.expression : a, n);
+    if (library(n, /^JSON$/) === 'stringify' && l[1] && typeAt(l[1]).getCallSignatures().length && handsOver(l[0])) byNoName(n); if (library(n, /^ProxyConstructor$/) && l?.[0]) apart(l[0], n);
+    if (ts.isIdentifier(n) && /^(Object|Reflect)$/.test(n.text) && !ts.isPartOfTypeNode(n) && outside(symbolOf(n)?.declarations?.[0]) && !(ts.isPropertyAccessExpression(p) && (p.expression === n ? ts.isCallExpression(p.parent) && p.parent.expression === p : true)) && !ts.isBinaryExpression(p) && nameOf((p as { name?: ts.Node }).name) !== n.text) stop(`the tool can't see what is done with \`${n.text}\` here, and it can take an object of ${name} apart`, n);
+    // `(shop as unknown as { pay(o: string): void }).pay`
+    if (!hidden.size || !ts.isExpression(n) || ts.isPartOfTypeNode(n) || n.kind === ts.SyntaxKind.ThisKeyword) return; const from = checker.getTypeAtLocation(n), said = ts.isAsExpression(p) || ts.isTypeAssertionExpression(p) ? checker.getTypeAtLocation(p) : checker.getContextualType(n);
+    if (said && couldBe(from) && !loose(said) && shows(said) && !shows(from)) stop(`an object of ${name} is called something else here, and then the tool can't see what is done with it`, n);
   });
 
   // ---- writing it down ----
