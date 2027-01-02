@@ -192,6 +192,7 @@ doesn't change anything here, put it in `"harmless": ["store.log"]`.
 - The store isn't given to other functions or put into other objects. Functions inside `make…` can use it, and so can functions next to one that handles a request itself, if they
   aren't exported.
 - Nothing that it calls may call the function again, also not by a detour, such as a helper, a hook or an event. That would run in the middle of a request that has looked and hasn't remembered yet.
+  The tool looks for every function that could run there. If one of them leads back, it says by way of which line. A call that stands in the settings, also as `"harmless"`, isn't followed: what you say about it has to be true.
 - Amounts from outside are checked with `if (!(amount > 0)) return`. That also stops `NaN`. With `if (amount <= 0) return` it would go on, so the tool refuses that.
 
 This is the refund from above as an arrow function. The settings and the answer stay the same:
@@ -303,7 +304,9 @@ In the settings, the function is `"Shop.refund"`, and the calls are `"this.refun
 
 - What else pays, such as `pay` here, is `private`. Otherwise others can call it without the claim.
 - Nobody takes the method out of its object, as in `app.post('/refund', shop.refund)`: it could be called for another one. Write `(order) => shop.refund(order)`, or make it an arrow function: `refund = async (order: string) => { … }`.
-- `this` is only used for its parts, such as `this.bank`. The tool can't follow an object that is given away as a whole, or that is called `any`.
+- Inside the class, `this` is only used for its parts, such as `this.bank`.
+- Nobody takes an object of the class apart without saying a name, as `{ ...shop }`, `Object.values(shop)` and `shop[key]` do. If a helper does that with an `object` or an `any` that could be a `Shop`, the tool stops there.
+  Give it a type that says what it is.
 - It doesn't use `extends`, `static`, or a decorator such as `@Injectable()`. The tool doesn't know those yet.
 
 [`examples/shop`](examples/shop) has a small program for each claim that you can copy.
@@ -336,7 +339,9 @@ first, `const id = request.id`, and use that.
 - Anything about what a store does inside. With `export const bank = { refund: (order: string) => stripe.refunds.create(order) }`, the tool knows that `bank.refund` pays, because your settings say so.
   It doesn't look for other files that call `stripe.refunds.create` themselves. So let everything that pays go through `bank`.
   The same goes for what a store remembers. A `Set`, a map, a list or an object in your project is followed. But if it keeps an object of your own class or the cache of a package, a file that empties that one, as with `cache.clear()`, isn't seen.
-- Anything about code outside this folder, such as another package, or in files that are neither TypeScript nor JavaScript, such as `.vue` and `.svelte`.
+- Anything about code outside this folder, such as another package, or what that does with an object that you give it. Nor anything in files that are neither TypeScript nor JavaScript, such as `.vue` and `.svelte`.
+- Anything about code that hides on purpose what it does. TypeScript lets you call an object something that it isn't, as in `shop as unknown as Other`. The tool looks for that and for many other detours, and stops where it finds one,
+  but it can't promise to find every one.
 - Anything about two copies of your function that share a store and have different limits. If it makes its store itself, it has to be called once: see above. Nor anything about a limit that is `NaN`.
 - Anything about rounding. `number` is exact in Lean, so count in whole cents.
 - That the store keeps what it was told. One that is only in memory, such as a `Set` or a `Map`, forgets everything when the server starts again, and a second running server has one of its own. Then both can pay. The answer says so if the tool sees that it is one.
