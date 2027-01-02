@@ -1426,8 +1426,14 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const t = (n as ts.Identifier).text, p = n.parent, on = ts.isBindingElement(p) && ts.isObjectBindingPattern(p.parent) ? p.parent : ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) ? p.expression : undefined; if (!turned || !entrySymbol || !on || n === on || t !== turned.called.split('.').slice(1).join('.') || isKnown(n)) return false;
       return canBe(checker.getNonNullableType(checker.getTypeAtLocation(on)), checker.getDeclaredTypeOfSymbol(entrySymbol), t);
     };
-    // what the settings explain: a store, and what is harmless
-    const isKnown = (n: ts.Node): boolean => { let x = n; while (ts.isPropertyAccessExpression(x.parent) || ts.isNonNullExpression(x.parent)) x = x.parent; const p = ts.isCallExpression(x.parent) && x.parent.expression === x ? pathOf(x) : undefined; return !!p && (p in config.effects || p in config.paid || !!isHarmless(p)); };
+    // The call that `n` is the name of, or a part of the name, such as `events` and `emit` in `events.emit(order)`: how the settings would call it. Something else can have the same name in
+    // another file, or in a function, and that isn't what they mean.
+    const calledBy = (n: ts.Node): string | undefined => {
+      let x = n; while (ts.isPropertyAccessExpression(x.parent) || ts.isNonNullExpression(x.parent)) x = x.parent; const p = ts.isCallExpression(x.parent) && x.parent.expression === x ? pathOf(x) : undefined; if (!p) return undefined;
+      let on = strip(x); while (ts.isPropertyAccessExpression(on)) on = strip(on.expression); const first = checker.resolveName(p.split('.')[0], scope, ts.SymbolFlags.Value, false), s = symbolOf(on); return roots.has(p.split('.')[0]) || (first && s && target(first) === target(s)) ? p : undefined;
+    };
+    // what the settings explain: a store, and what is harmless. Nothing that is harmless is followed
+    const isSaid = (n: ts.Node): boolean => { const p = calledBy(n); return !!p && !!isHarmless(p); }, isKnown = (n: ts.Node): boolean => { const p = calledBy(n); return !!p && (p in config.effects || p in config.paid || !!isHarmless(p)); };
     const isOdd = (n: ts.Node): n is ts.CallExpression | ts.NewExpression => { const e = ts.isCallExpression(n) || ts.isNewExpression(n) ? strip(n.expression) : undefined; return !!e && !(ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || isBody(e) || ts.isClassExpression(e) || (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression)) || e.kind === ts.SyntaxKind.SuperKeyword || e.kind === ts.SyntaxKind.ImportKeyword); };
     // `import * as all from './refund.js'` has the function too, if more is done with it than `all.name`. And so has `await import('./refund.js')`.
     const isWhole = (n: ts.Node, on: (f: ts.Node) => void): boolean => {
@@ -1440,7 +1446,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const next: { from: ts.Node; by?: ts.Node }[] = [{ from: start, by: called }], put = new Set([start]), add = (x: ts.Node, by: ts.Node | undefined): void => { if (!been.has(x) && !put.has(x)) { put.add(x); next.push({ from: x, by }); } }; for (const { from, by: via } of next) {
         if (been.has(from)) continue; been.add(from); let yes = false; const then = (l: ts.Node[]): void => { for (const x of l) add(x, x); }, on = (x: ts.Node): void => add(x, via);
         walk(from, (n) => {
-          if (yes) return; if (isOdd(n)) then(couldRun(strip(n.expression))); then(takenOut(n)); if (!isName(n)) return; const s = symbolOf(n); if ((turned && (n as ts.Identifier).text === turned.self) || (s && mine.has(s)) || isMethod(n)) { yes = true; return; }
+          if (yes) return; if (isOdd(n)) then(couldRun(strip(n.expression))); then(takenOut(n)); if (!isName(n)) return; const s = symbolOf(n); if ((turned && (n as ts.Identifier).text === turned.self) || (s && mine.has(s)) || isMethod(n)) { yes = true; return; } if (isSaid(n)) return;
           const own = ownOf(n, s); if (own.some((d) => (d as ts.FunctionDeclaration).name!.text === turned!.self)) { yes = true; return; } then(own); if (!isKnown(n)) then(couldRun(n)); if (isWhole(n, on)) { yes = true; return; }
           for (const d of s?.declarations ?? []) {
             if (!ofEvery.has(d.getSourceFile()) || ts.isSourceFile(d)) continue; let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent;
@@ -1449,7 +1455,10 @@ export function translate(configPath: string, readSource: (file: string) => stri
         }); if (yes) { by ??= via; return true; }
       } return false;
     };
-    const again = (n: ts.Node) => stop(`this can lead to ${theEntry} again${by && by.getSourceFile() !== n.getSourceFile() ? `, by way of ${where(by)}` : ''}, and then it runs once more in the middle of this request${isLeftOut(by) && !isLeftOut(n) ? `. tsconfig.json leaves out ${path.relative(root, by!.getSourceFile().fileName).replace(/\\/g, '/')}. ${orIgnore(by!.getSourceFile().fileName)}` : ''}`, n);
+    const again = (n: ts.Node) => {
+      const on = by && calledBy(n), file = by && path.relative(root, by.getSourceFile().fileName).replace(/\\/g, '/'); // without a function that is only kept somewhere, there is no doubt
+      stop(`this can lead to ${theEntry} again${by && by.getSourceFile() !== n.getSourceFile() ? `, by way of ${where(by)}` : ''}, and then it runs once more in the middle of this request${isLeftOut(by) && !isLeftOut(n) ? `. tsconfig.json leaves out ${file}. ${orIgnore(by!.getSourceFile().fileName)}` : on && !(on in config.effects) && !(on in config.paid) ? `. If you know that it never does, say so in the settings: "harmless": ${JSON.stringify([...(config.harmless ?? []), on])}` : ''}`, n);
+    };
     for (const f of plain ? readFns : [handler]) ts.forEachChild(f, (part) => walk(part, (n) => { if ((isOdd(n) && some(couldRun(strip(n.expression)))) || some(takenOut(n)) || (isName(n) && n !== itself && leads(n))) again(n); })); for (const n of byItself) if (leads(n)) again(n);
   }
   // nothing that matters was left out, anywhere
