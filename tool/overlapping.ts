@@ -326,14 +326,20 @@ export function translate(configPath: string, readSource: (file: string) => stri
   }
   for (const s of shared.keys()) siblings.delete(s);
   // ---- who calls a function ----
-  const usesOf = (f: ts.Node, files = project): { refs: ts.Node[]; named: boolean } => {
-    const at = up(f).parent, v = ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) ? at : undefined, name = v ? v.name : (f as ts.FunctionDeclaration).name, t = name ? symbolOf(name) : (f as unknown as { symbol?: ts.Symbol }).symbol, refs: ts.Node[] = [];
-    const is = (x: ts.Symbol | undefined): boolean => { const s = x && target(x), d = s?.declarations?.[0]; return !!s && (s === t || d === f || (!!d && ts.isExportAssignment(d) && (strip(d.expression) === f || symbolOf(strip(d.expression)) === t))); };
-    for (const file of files) walk(file, (n) => {
-      if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) { const k = n.propertyName ?? n.name; if ((ts.isIdentifier(k) || ts.isStringLiteralLike(k)) && is(checker.getPropertyOfType(checker.getTypeAtLocation(n.parent), k.text))) refs.push(n); return; } // `const { routes } = await import('./routes.js')`
-      if ((ts.isIdentifier(n) ? !isType(n) && !onlyNames(n) && !((ts.isFunctionExpression(n.parent)) && n.parent.name === n) : ts.isStringLiteralLike(n) && ts.isElementAccessExpression(n.parent)) && is(symbolOf(n))) refs.push(n);
-    });
-    return { refs, named: !!name || ts.isExportAssignment(at) || !!(ts.getCombinedModifierFlags(f as ts.Declaration) & ts.ModifierFlags.Default) };
+  // Each place that names something, by what it names: its symbol, where that is made, and for `export default f` also what stands for `f`. In the order of the files, and made once.
+  type Index = Map<ts.Symbol | ts.Node, { n: ts.Node; i: number }[]>; let index: Index | undefined; const keys = new Map<ts.Symbol, (ts.Symbol | ts.Node)[]>();
+  const keysOf = (s: ts.Symbol): (ts.Symbol | ts.Node)[] => { let k = keys.get(s); if (!k) { const d = s.declarations?.[0], e = d && ts.isExportAssignment(d) ? strip(d.expression) : undefined, of = e && symbolOf(e); keys.set(s, k = [s, ...(d ? [d] : []), ...(e ? [e] : []), ...(of && of !== s ? [of] : [])]); } return k; };
+  const namesAt = (): Index => {
+    if (index) return index; const all: Index = index = new Map(); let i = 0; const put = (n: ts.Node, s: ts.Symbol | undefined): void => { if (s) for (const k of keysOf(target(s))) { const l = all.get(k); if (l) l.push({ n, i }); else all.set(k, [{ n, i }]); } i++; };
+    for (const file of everyFile) walk(file, (n) => {
+      if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) { const k = n.propertyName ?? n.name; if (ts.isIdentifier(k) || ts.isStringLiteralLike(k)) put(n, checker.getPropertyOfType(checker.getTypeAtLocation(n.parent), k.text)); return; } // `const { routes } = await import('./routes.js')`
+      if (ts.isIdentifier(n) ? !isType(n) && !onlyNames(n) && !((ts.isFunctionExpression(n.parent)) && n.parent.name === n) : ts.isStringLiteralLike(n) && ts.isElementAccessExpression(n.parent)) put(n, symbolOf(n));
+    }); return all;
+  };
+  // `all`: also in the files that only use the program
+  const usesOf = (f: ts.Node, all = false): { refs: ts.Node[]; named: boolean } => {
+    const at = up(f).parent, v = ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) ? at : undefined, name = v ? v.name : (f as ts.FunctionDeclaration).name, t = name ? symbolOf(name) : (f as unknown as { symbol?: ts.Symbol }).symbol, found = new Map([t, f].flatMap((k) => (k && namesAt().get(k)) ?? []).map((x) => [x.i, x.n]));
+    return { refs: [...found].sort((a, b) => a[0] - b[0]).map(([, n]) => n).filter((n) => all || !isLeftOut(n)), named: !!name || ts.isExportAssignment(at) || !!(ts.getCombinedModifierFlags(f as ts.Declaration) & ts.ModifierFlags.Default) };
   };
   const callee = (r: ts.Node): ts.Node => up((ts.isPropertyAccessExpression(r.parent) && r.parent.name === r) || (ts.isElementAccessExpression(r.parent) && r.parent.argumentExpression === r) ? r.parent : r);
   // ---- memory that each call has for itself ----
@@ -1395,7 +1401,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // `again(order)`, which calls the function once more: that runs right here, before this request has remembered anything, and not only where it waits.
   // So from what the function uses, and is given, nothing may lead back to it. `mine`: the function, and what holds the one that was made.
   if (ready) {
-    const mine = new Set<ts.Symbol>(), been = new Set<ts.Node>(), add = (n: ts.Node | undefined) => { const s = n && symbolOf(n); if (s) mine.add(s); }, ofEvery = new Set(everyFile), callsOf = (f: ts.Node) => usesOf(f, everyFile).refs.map((r) => callee(r).parent).filter((c): c is ts.CallExpression => ts.isCallExpression(c)), calls = maker ? callsOf(maker) : [];
+    const mine = new Set<ts.Symbol>(), been = new Set<ts.Node>(), add = (n: ts.Node | undefined) => { const s = n && symbolOf(n); if (s) mine.add(s); }, ofEvery = new Set(everyFile), callsOf = (f: ts.Node) => usesOf(f, true).refs.map((r) => callee(r).parent).filter((c): c is ts.CallExpression => ts.isCallExpression(c)), calls = maker ? callsOf(maker) : [];
     if (entrySymbol && !around) mine.add(entrySymbol); add(itself); // to add the routes once more runs none of them
     const holds = (c: ts.Node, been: ts.Node[] = []): void => { // `const refund = make(…)`, also if it is made in a function: `const refund = build(…)`
       let x: ts.Node = c; for (; !ts.isSourceFile(x) && !ts.isFunctionLike(x); x = x.parent) { if (ts.isVariableDeclaration(x)) walk(x.name, (n) => { if (ts.isIdentifier(n)) add(n); }); if (ts.isPropertyDeclaration(x) || ts.isPropertyAssignment(x)) add(x.name); if (ts.isBinaryExpression(x) && x.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && x.operatorToken.kind <= ts.SyntaxKind.LastAssignment) { const to = strip(x.left); add(ts.isPropertyAccessExpression(to) ? to.name : ts.isElementAccessExpression(to) ? to.argumentExpression : to); } }
@@ -1417,22 +1423,24 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const isKnown = (n: ts.Node): boolean => { let x = n; while (ts.isPropertyAccessExpression(x.parent) || ts.isNonNullExpression(x.parent)) x = x.parent; const p = ts.isCallExpression(x.parent) && x.parent.expression === x ? pathOf(x) : undefined; return !!p && (p in config.effects || p in config.paid || !!isHarmless(p)); };
     const isOdd = (n: ts.Node): n is ts.CallExpression | ts.NewExpression => { const e = ts.isCallExpression(n) || ts.isNewExpression(n) ? strip(n.expression) : undefined; return !!e && !(ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || isBody(e) || ts.isClassExpression(e) || (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression)) || e.kind === ts.SyntaxKind.SuperKeyword || e.kind === ts.SyntaxKind.ImportKeyword); };
     // `import * as all from './refund.js'` has the function too, if more is done with it than `all.name`. And so has `await import('./refund.js')`.
-    const isWhole = (n: ts.Node): boolean => {
+    const isWhole = (n: ts.Node, on: (f: ts.Node) => void): boolean => {
       const t = ts.isIdentifier(n) ? checker.getTypeAtLocation(n).symbol : undefined, p = n.parent; if (!t || !isFile(t) || (ts.isPropertyAccessExpression(p) && p.expression === n)) return false;
-      if (ts.isVariableDeclaration(p) && ts.isObjectBindingPattern(p.name) && p.name.elements.every((x) => !x.dotDotDotToken && !(x.propertyName && ts.isComputedPropertyName(x.propertyName)))) return false; return hasIt(t, []); // its names are followed on their own
-    }, hasIt = (file: ts.Symbol, been: ts.Symbol[]): boolean => !been.includes(file) && checker.getExportsOfModule(file).map(target).some((x) => mine.has(x) || (isFile(x) ? hasIt(x, [...been, file]) : (x.declarations ?? []).some((d) => ofEvery.has(d.getSourceFile()) && ts.isFunctionLike(d) && leads(d))));
-    let by: ts.Node | undefined; const some = (l: ts.Node[]): boolean => l.some((x) => { const yes = leads(x); if (yes) by ??= x; return yes; });
-    const isName = (n: ts.Node): boolean => (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && !isType(n), leads = (from: ts.Node): boolean => {
-      if (been.has(from)) return false; been.add(from); let yes = false;
-      walk(from, (n) => {
-        if (yes) return; yes = (isOdd(n) && some(couldRun(strip(n.expression)))) || some(takenOut(n)); if (yes || !isName(n)) return; const s = symbolOf(n); if (turned && (n as ts.Identifier).text === turned.self) yes = true;
-        if (!yes && ((s && mine.has(s)) || isMethod(n))) yes = true; if (yes) return; const own = ownOf(n, s); if (own.some((d) => (d as ts.FunctionDeclaration).name!.text === turned!.self)) { yes = true; return; } yes = some(own) || (!isKnown(n) && some(couldRun(n)));
-        if (!yes && isWhole(n)) yes = true;
-        for (const d of s?.declarations ?? []) {
-          if (yes || !ofEvery.has(d.getSourceFile()) || ts.isSourceFile(d)) continue; let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent;
-          if (ts.isParameter(of)) { const f = of.parent, i = f.parameters.indexOf(of); if (f !== handler && f !== maker && !isClear(of)) for (const c of callsOf(f)) for (const a of c.arguments.some(ts.isSpreadElement) ? c.arguments : of.dotDotDotToken ? c.arguments.slice(i) : c.arguments.slice(i, i + 1)) yes ||= some([a]); } else if (!ts.isTypeElement(of) && !inside(n, of)) yes ||= leads(of);
-        }
-      }); return yes;
+      if (ts.isVariableDeclaration(p) && ts.isObjectBindingPattern(p.name) && p.name.elements.every((x) => !x.dotDotDotToken && !(x.propertyName && ts.isComputedPropertyName(x.propertyName)))) return false; return hasIt(t, [], on); // its names are followed on their own
+    }, hasIt = (file: ts.Symbol, been: ts.Symbol[], on: (f: ts.Node) => void): boolean => !been.includes(file) && checker.getExportsOfModule(file).map(target).some((x) => mine.has(x) || (isFile(x) ? hasIt(x, [...been, file], on) : void (x.declarations ?? []).forEach((d) => { if (ofEvery.has(d.getSourceFile()) && ts.isFunctionLike(d)) on(d); })));
+    let by: ts.Node | undefined; const some = (l: ts.Node[]): boolean => l.some((x) => leads(x, x)), isName = (n: ts.Node): boolean => (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && !isType(n);
+    // Everything that `start` uses, and what that uses. `by`: the function that is called without its name on the way there, if there is one
+    const leads = (start: ts.Node, called?: ts.Node): boolean => {
+      const next: { from: ts.Node; by?: ts.Node }[] = [{ from: start, by: called }], put = new Set([start]), add = (x: ts.Node, by: ts.Node | undefined): void => { if (!been.has(x) && !put.has(x)) { put.add(x); next.push({ from: x, by }); } }; for (const { from, by: via } of next) {
+        if (been.has(from)) continue; been.add(from); let yes = false; const then = (l: ts.Node[]): void => { for (const x of l) add(x, x); }, on = (x: ts.Node): void => add(x, via);
+        walk(from, (n) => {
+          if (yes) return; if (isOdd(n)) then(couldRun(strip(n.expression))); then(takenOut(n)); if (!isName(n)) return; const s = symbolOf(n); if ((turned && (n as ts.Identifier).text === turned.self) || (s && mine.has(s)) || isMethod(n)) { yes = true; return; }
+          const own = ownOf(n, s); if (own.some((d) => (d as ts.FunctionDeclaration).name!.text === turned!.self)) { yes = true; return; } then(own); if (!isKnown(n)) then(couldRun(n)); if (isWhole(n, on)) { yes = true; return; }
+          for (const d of s?.declarations ?? []) {
+            if (!ofEvery.has(d.getSourceFile()) || ts.isSourceFile(d)) continue; let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent;
+            if (ts.isParameter(of)) { const f = of.parent, i = f.parameters.indexOf(of); if (f !== handler && f !== maker && !isClear(of)) for (const c of callsOf(f)) then(c.arguments.some(ts.isSpreadElement) ? [...c.arguments] : of.dotDotDotToken ? c.arguments.slice(i) : c.arguments.slice(i, i + 1)); } else if (!ts.isTypeElement(of) && !inside(n, of)) on(of);
+          }
+        }); if (yes) { by ??= via; return true; }
+      } return false;
     };
     const again = (n: ts.Node) => stop(`this can lead to ${theEntry} again${by && by.getSourceFile() !== n.getSourceFile() ? `, by way of ${where(by)}` : ''}, and then it runs once more in the middle of this request${isLeftOut(by) && !isLeftOut(n) ? `. tsconfig.json leaves out ${path.relative(root, by!.getSourceFile().fileName).replace(/\\/g, '/')}. ${orIgnore(by!.getSourceFile().fileName)}` : ''}`, n);
     for (const f of plain ? readFns : [handler]) ts.forEachChild(f, (part) => walk(part, (n) => { if ((isOdd(n) && some(couldRun(strip(n.expression)))) || some(takenOut(n)) || (isName(n) && n !== itself && leads(n))) again(n); })); for (const n of byItself) if (leads(n)) again(n);
