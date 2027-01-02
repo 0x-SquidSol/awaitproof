@@ -8,7 +8,7 @@ import ts from 'typescript';
 
 type Ask = {
   checker: ts.TypeChecker; project: ts.SourceFile[]; isType: (n: ts.Node) => boolean; strip: (n: ts.Node) => ts.Node; signatures: (t: ts.Type, made?: boolean) => readonly ts.Signature[];
-  fitsCall: (f: ts.Type, called: ts.Type, made: boolean, open: boolean) => boolean; shapeOf: (f: ts.Type) => string;
+  fitsCall: (f: ts.Type, called: ts.Type, made: boolean, open: boolean) => boolean; shapeOf: (f: ts.Type) => string; loaded: ts.Type[]; // what comes out of an `import(p)`, which is `any`
 };
 /** `isFree`: can a function of this type turn up under another one? `open`: also if its type says `X`, which stands for any type. `isFreeObject`: the same for an object, and what it has. */
 export type Hidden = { isFree: (f: ts.Type, open: boolean) => boolean; isFreeObject: (t: ts.Type) => boolean };
@@ -23,7 +23,7 @@ export function isVague(t: ts.Type): boolean {
   const each = t.getStringIndexType(); return each ? isVague(each) : !t.getProperties().length && !t.getCallSignatures().length && !t.getConstructSignatures().length && !t.getNumberIndexType();
 }
 
-export function hidden({ checker, project, isType, strip, signatures, fitsCall, shapeOf }: Ask): Hidden {
+export function hidden({ checker, project, isType, strip, signatures, fitsCall, shapeOf, loaded }: Ask): Hidden {
   const mine = new Set(project), bare = (t: ts.Type) => checker.getNonNullableType(t), at = (n: ts.Node) => bare(checker.getTypeAtLocation(n)), of = (s: ts.Symbol) => bare(checker.getTypeOfSymbol(s)), fits = (a: ts.Type, b: ts.Type) => checker.isTypeAssignableTo(a, b), isOutside = (t: ts.Type) => checker.isTupleType(t) || (!((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) && !!t.symbol?.declarations?.length && t.symbol.declarations.every((d) => !mine.has(d.getSourceFile())));
   // `isOutside`: the type of a package, and not one that is made of others, such as `Partial<Box>`
   const argsOf = (t: ts.Type): readonly ts.Type[] => ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference ? checker.getTypeArguments(t as ts.TypeReference) : []), result = (g: ts.Signature) => bare(checker.getReturnTypeOfSignature(g));
@@ -96,7 +96,7 @@ export function hidden({ checker, project, isType, strip, signatures, fitsCall, 
   });
   // `const named: Named = x`, and then `named as any`: the type `Named` is what was hidden, and with it all that went there
   const holds = [...passed].filter((t) => [...namesOf(t).values()].some((p) => of(p).flags & ~(F.StringLike | F.NumberLike | F.BigIntLike | F.BooleanLike | F.ESSymbolLike | F.Void | F.Undefined | F.Null | F.Never)));
-  for (let size = -1; size !== lost.size;) { size = lost.size; for (const s of holds) if (!lost.has(s) && objects.some((o) => isOne(s, o))) hide(s); }
+  loaded.forEach(hide); for (let size = -1; size !== lost.size;) { size = lost.size; for (const s of holds) if (!lost.has(s) && objects.some((o) => isOne(s, o))) hide(s); }
 
   const shapes = [...new Map(functions.map((f) => [shapeOf(f), f])).values()];
   const known = [0, 1, 2].map(() => new Map<ts.Type, boolean>()), once = (k: number, t: ts.Type, f: () => boolean): boolean => { let x = known[k].get(t); if (x === undefined) known[k].set(t, x = f()); return x; };

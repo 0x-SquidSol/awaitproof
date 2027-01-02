@@ -12,7 +12,7 @@ type Kept = { e: ts.Node; from: string[]; unnamed?: boolean };
 type Member = { e: ts.Node; of: ts.Type; loose: boolean };
 type Ask = {
   checker: ts.TypeChecker; program: ts.Program; project: ts.SourceFile[]; symbolOf: (n: ts.Node) => ts.Symbol | undefined; strip: (n: ts.Node) => ts.Node; up: (n: ts.Node) => ts.Node;
-  isType: (n: ts.Node) => boolean; hasBody: (n: ts.Node) => boolean; fileOf: (t: ts.Type) => ts.Symbol | undefined;
+  isType: (n: ts.Node) => boolean; hasBody: (n: ts.Node) => boolean; fileOf: (t: ts.Type) => ts.Symbol | undefined; loadAt: (n: ts.Node) => { files: ts.Symbol[]; parts?: string[] } | undefined; // `import(p)`: each file that it can be, and what is taken out of it, if that is known
   entry: ts.Node[]; // the function itself, and the one around it: what is given to those is always kept
 };
 /** `couldRun`: for a name, or for what is called without one. `takenOut`: for what comes out of something without a name, as in `const h = hooks[0]`. `unseen`: what runs without a call in the code. `isClear`: each call that gives this parameter its value is seen, and what it gives is only called. */
@@ -29,7 +29,7 @@ const DEFINES = /^(create|defineProperty|defineProperties|setPrototypeOf)$/;
 /** `{ refund }` or `{ refund: again }`, and not `{ ...all }` or `{ [name]: again }`. */
 export const isNamed = (e: ts.BindingElement): boolean => { const k = e.propertyName ?? e.name; return !e.dotDotDotToken && (ts.isIdentifier(k) || ts.isStringLiteralLike(k)); };
 
-export function hooks({ checker, program, project, symbolOf, strip, up, isType, hasBody, fileOf, entry }: Ask): Hooks {
+export function hooks({ checker, program, project, symbolOf, strip, up, isType, hasBody, fileOf, loadAt, entry }: Ask): Hooks {
   const mine = new Set(project), typeAt = new Map<ts.Node, ts.Type>(), typeOf = (n: ts.Node): ts.Type => { let t = typeAt.get(n); if (!t) { const all = checker.getTypeAtLocation(n); typeAt.set(n, t = all.flags & F.Unknown ? all : checker.getNonNullableType(all)); } return t; }, isOutside = (d: ts.Node | undefined) => !!d && !mine.has(d.getSourceFile());
   const signatures = (t: ts.Type, made = false): readonly ts.Signature[] => (t.isUnionOrIntersection() ? t.types.flatMap((x) => signatures(x, made)) : checker.getSignaturesOfType(checker.getBaseConstraintOfType(t) ?? t, made ? ts.SignatureKind.Construct : ts.SignatureKind.Call)), isFunction = (t: ts.Type): boolean => signatures(t).length > 0 || signatures(t, true).length > 0 || (t.symbol?.name === 'Function' && isOutside(t.symbol.declarations?.[0]));
   // The package that something comes from. Of Node, the file, such as `node:events`. Of JavaScript and the browser, only what listens or tells.
@@ -128,16 +128,18 @@ export function hooks({ checker, program, project, symbolOf, strip, up, isType, 
   const isObjects = (n: ts.Node): string | undefined => { if (!ts.isCallExpression(n) && !ts.isNewExpression(n)) return undefined; const d = checker.getResolvedSignature(n)?.declaration; if (!d || !program.isSourceFileDefaultLibrary(d.getSourceFile())) return undefined; const of = [d.parent, d.parent?.parent].map((x) => (x as { name?: ts.Node } | undefined)?.name?.getText() ?? '').find((x) => /^(ObjectConstructor|Reflect|ProxyConstructor)$/.test(x)); return of && (of === 'ProxyConstructor' ? 'Proxy' : (d as { name?: ts.Node }).name?.getText() ?? ''); };
   const isPackages = (d: ts.Node | undefined): boolean => isOutside(d) || (!!d && isDeclared(d)); // also if its types are written down here: `declare module 'bus' { … }`
   const isPlace = (n: ts.Node): boolean => { const p = n.parent as { name?: ts.Node; propertyName?: ts.Node; label?: ts.Node }; return (p.name === n && !ts.isShorthandPropertyAssignment(n.parent)) || p.propertyName === n || p.label === n || isType(n); };
-  // `Object.values(all)`, after `import * as all`: that hands on each function of the file, and none of them is named. Only `all.name` is followed by its name.
+  // `Object.values(all)`, after `import * as all`: that hands on each function of the file, and none of them is named. Only `all.name` is followed by its name. And what comes out of `import(p)` is `any`: for those there are `parts`, and nothing is left of their type.
   const isHandedOn = (n: ts.Node): boolean => {
     const at = up(n), q = at.parent; if (at !== n) return true; if (ts.isPropertyAccessExpression(q) || ts.isExpressionStatement(q) || ts.isExportAssignment(q)) return false; if (ts.isElementAccessExpression(q) && q.expression === at) return !ts.isStringLiteralLike(q.argumentExpression);
     return ts.isVariableDeclaration(q) ? (ts.isObjectBindingPattern(q.name) ? !q.name.elements.every(isNamed) : !fileOf(typeOf(q.name))) : !(ts.isBinaryExpression(q) && q.right === at && fileOf(typeOf(q.left)));
   };
-  const handOn = (file: ts.Symbol, n: ts.Node, been: ts.Symbol[] = []): void => { if (!been.includes(file)) for (const x of checker.getExportsOfModule(file)) {
-    const s = x.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(x) : x; if (s.flags & ts.SymbolFlags.ValueModule) { handOn(s, n, [...been, file]); continue; }
-    for (const d of s.declarations ?? []) { const e = ts.isExportAssignment(d) ? d.expression : (d as { name?: ts.Node }).name ?? d; if (ts.isClassDeclaration(d)) typeAt.set(e, checker.getTypeOfSymbol(s)); if (s.flags & ts.SymbolFlags.Value && !isOutside(d) && isFunction(typeOf(e))) { kept.push({ e, from: [] }); member(x.name, e, n); } }
+  const loaded: ts.Type[] = [], handOn = (file: ts.Symbol, n: ts.Node, parts?: string[] | 'all', been: ts.Symbol[] = []): void => { if (!been.includes(file)) for (const x of checker.getExportsOfModule(file)) {
+    if (Array.isArray(parts) && !parts.includes(x.name)) continue;
+    const s = x.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(x) : x; if (s.flags & ts.SymbolFlags.ValueModule) { handOn(s, n, parts && 'all', [...been, file]); continue; } if (parts) loaded.push(checker.getTypeOfSymbol(s));
+    for (const d of s.declarations ?? []) { const e = ts.isExportAssignment(d) ? d.expression : (d as { name?: ts.Node }).name ?? d; if (ts.isClassDeclaration(d)) typeAt.set(e, checker.getTypeOfSymbol(s)); if (s.flags & ts.SymbolFlags.Value && !isOutside(d) && isFunction(typeOf(e))) { kept.push({ e, from: [] }); if (parts) members.set(x.name, [...(members.get(x.name) ?? []), { e, of: typeOf(n), loose: true }]); else member(x.name, e, n); } }
   } };
   for (const file of project) walk(file, (n) => {
+    const load = loadAt(n); if (load) for (const x of load.files) handOn(x, n, load.parts ?? 'all');
     if (ts.isClassLike(n)) for (const m of n.members) { const e = ts.isPropertyDeclaration(m) ? m.initializer : ts.isMethodDeclaration(m) || ts.isGetAccessor(m) || ts.isSetAccessor(m) ? m : undefined, from = e ? replaces(n, nameOf(m.name)) : []; if (e && from.length) kept.push({ e, from }); }
     if (ts.isMethodDeclaration(n) || ts.isGetAccessor(n) || ts.isSetAccessor(n)) member(nameOf(n.name), n, n.parent);
     if ((ts.isMethodDeclaration(n) || ts.isPropertyAssignment(n) || ts.isPropertyDeclaration(n)) && (BY_ITSELF.test(nameOf(n.name) ?? '') || (ts.isComputedPropertyName(n.name) && nameOf(n.name) === undefined))) unseen.push(n);
@@ -174,7 +176,7 @@ export function hooks({ checker, program, project, symbolOf, strip, up, isType, 
   const ids = new Map<ts.Type, number>(), id = (t: ts.Type): number => ids.get(t) ?? (ids.set(t, ids.size), ids.size - 1), shapes = new Map<ts.Type, string>(), answers = new Map<string, boolean>();
   const shapeOf = (t: ts.Type): string => { let k = shapes.get(t); if (k === undefined) shapes.set(t, k = [false, true].map((made) => signatures(t, made).map((g) => `(${g.parameters.map((p) => { const d = p.valueDeclaration; return `${id(checker.getTypeOfSymbol(p))}${d && ts.isParameter(d) ? (d.dotDotDotToken ? '*' : d.questionToken || d.initializer ? '?' : '') : '!'}`; }).join()})`).join('')).join('/')); return k; };
   const fitsCall = (f: ts.Type, called: ts.Type, made: boolean, open: boolean): boolean => { const k = `${shapeOf(f)}>${shapeOf(called)}>${made}${open}`; let yes = answers.get(k); if (yes === undefined) answers.set(k, yes = fitting(f, called, made, open)); return yes; };
-  const once = <X,>(make: () => X): (() => X) => { let x: { made: X } | undefined; return () => (x ??= { made: make() }).made; }, free = once(() => hidden({ checker, project, isType, strip, signatures, fitsCall, shapeOf }));
+  const once = <X,>(make: () => X): (() => X) => { let x: { made: X } | undefined; return () => (x ??= { made: make() }).made; }, free = once(() => hidden({ checker, project, isType, strip, signatures, fitsCall, shapeOf, loaded }));
   const isFree = (e: ts.Node): boolean => free().isFree(typeOf(e), !isPassed(e));
   const canCall = (e: ts.Node, called: ts.Type, made: boolean): boolean => fitsCall(typeOf(e), called, made, !isPassed(e)) || (signatures(typeOf(e), made).length > 0 && isFree(e));
   // `get<Mailer>('mailer')`, which gives back what it has as whatever is asked for: then an interface of the project can be anything with such a method

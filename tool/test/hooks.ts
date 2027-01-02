@@ -239,5 +239,23 @@ const CASES: Record<string, One> = {
   'not named: right: another part by the whole file': loads(`const all = await import('./e.js');\nhooks.push((o) => { all.trim(o); });`, AGAINS, 'proved', { e: `export { refund } from './a.js';\nexport const trim = (o: string): string => o.trim();\n` }),
   'not named: right: all values of a harmless file': loads(`import * as all from './d.js';\nhooks.push(...Object.values(all));`, `export const show = (o: string): void => { void o.trim(); };\n`, 'proved'),
   'not named: right: only its names': loads(`import * as all from './d.js';\nhooks.push((o) => { void [o, Object.keys(all)]; });`, `export const show = (o: string): void => { void o.trim(); };\n`, 'proved'),
+  // `import(p)`: what comes out of it is `any`
+  'loaded by a name: a part': loads(`const p = './d.js';\nconst { again } = await import(p);\nhooks.push((o) => again(o));`),
+  'loaded by a name: in place': loads(`const p = './d.js';\nhooks.push((await import(p)).again);`),
+  'loaded by a name: in a then': loads(`const p = './d.js';\nvoid import(p).then((m) => hooks.push(m.again));`),
+  'loaded by a name: in two thens': loads(`const p = './d.js';\nvoid import(p).then((m) => m.again).then((f) => hooks.push(f));`),
+  'loaded by a name: into an object, in a then': loads(`const p = './d.js';\nconst on: { f?: Hook } = {};\nvoid import(p).then((m) => { on.f = m.again; });\nhooks.push((o) => on.f!(o));`),
+  'loaded by a name: in a field': loads(`const p = './d.js';\nclass Box { all: any; async load(): Promise<void> { this.all = await import(p); } }\nconst box = new Box();\nawait box.load();\nhooks.push((o) => box.all.again(o));`),
+  'loaded by a name: all values': loads(`const p = './d.js';\nhooks.push(...(Object.values(await import(p)) as any[]));`),
+  'loaded by a name: an object in it': loads(`const p = './d.js';\nvoid import(p).then((m) => hooks.push(m.api.run));`, `${R}let n = 0;\nexport const api = { run: (k: number): void => { if (n++ === 0) void refund(String(k)); } };\n`),
+  'loaded by a name: the function itself': loads(`const p = './a.js';\nlet n = 0;\nhooks.push(async (o) => { if (n++ === 0) { const { refund } = await import(p); void refund(o); } });`),
+  'loaded by a name: each file of a list': loads('const mods = await Promise.all([\'d\'].map((f) => import(`./${f}.js`)));\nmods.forEach((m) => hooks.push(m.again));'),
+  'loaded by a name: by a function': loads(`const load = async (f: string) => (await import(f)).default as { run: Hook };\nvoid load('./d.js').then((x) => hooks.push(x.run));`, `${AGAINS}export default { run: again };\n`),
+  'loaded by a name: one that is passed on': loads(`const p = './d.js';\nconst all = await import(p);\nexport { all };`, AGAINS, undefined, { e: `${IH}import { all } from './b.js';\nhooks.push((all as any).again);\n` }),
+  'loaded by a name: in JavaScript': js(`const p = './a.js', q = './hooks.js';\nconst { refund } = await import(p), { hooks } = await import(q);\n${JS_AGAIN}hooks.push(again);\n`),
+  'loaded by a name: right: a harmless file': loads(`const p = './d.js';\nconst { show } = await import(p);\nhooks.push(show);`, `export const show = (o: string): void => { void o.trim(); };\n`, 'proved'),
+  'loaded by a name: right: another part of the file with the function': loads(`const p = './e.js';\nconst { trim } = await import(p);\nhooks.push((o) => { trim(o); });`, AGAINS, 'proved', { e: `export { refund } from './a.js';\nexport const trim = (o: string): string => o.trim();\n` }),
+  'loaded by a name: right: a folder without the function': loads('export const say = async (k: string): Promise<string> => (await import(`./texts/${k}.js`)).hello;\nhooks.push(async (o) => { void [o, await say(\'en\')]; });', AGAINS, 'proved', { 'texts/en': `export const hello = 'hi';\n` }),
+  'loaded by a name: right: settings from a file': loads(`export const load = async (f: string) => (await import(f)).default as { name: string };`, AGAINS, 'proved'),
 };
 await runCases(Object.entries(CASES).map(([what, [want, files, settings]]): Case => [what, want, files, settings]));

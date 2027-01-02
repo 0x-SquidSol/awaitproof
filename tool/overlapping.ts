@@ -10,7 +10,7 @@ import ts from 'typescript';
 import { changed, exportedElse, isWritten, onlyRead, small, topNames, WORDS } from './names.ts';
 import { asFunction, classIn, inClass, inFunction, onlyAsks, type Turned } from './classes.ts';
 import { hooks, isNamed } from './hooks.ts';
-import { leftOut } from './leftout.ts';
+import { leftOut, type Loaded } from './leftout.ts';
 import { functionIn, routesIn } from './routes.ts';
 
 export type Config = {
@@ -1297,6 +1297,23 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const justHarmless = (path: string, n: ts.Node, start: ts.Node): void => { // only what the settings call harmless
     const { at, more } = usedAs(start), called = [path, ...more].join('.'); if (!more.length || LATER.test(more[0]) || !ts.isCallExpression(at.parent) || at.parent.expression !== at || (called in config.effects && !looks(called))) return usesToo(path, n); if (!isHarmless(called) && !looks(called)) note(called, n);
   };
+  // `import(p)`, and what that can be
+  const loads = left?.loads ?? new Map<string, Loaded[]>(), fileAt = (x: string): ts.Symbol | undefined => { const at = program.getSourceFile(x); return at && checker.getSymbolAtLocation(at); };
+  const loadOf = (n: ts.Node): Loaded | undefined => { const l = loads.size ? loads.get(abs(n.getSourceFile().fileName)) : undefined; return l?.find((x) => x.end === n.end && x.at === n.getStart()); };
+  // What is taken out of it, if nothing else can be: `(await import(p)).default`, or `const { run } = await import(p)`
+  const partsOf = (n: ts.Node): string[] | undefined => {
+    let at = up(ts.isCallExpression(n.parent) && n.parent.expression.kind === ts.SyntaxKind.ImportKeyword ? n.parent : n); if (ts.isAwaitExpression(at.parent)) at = up(at.parent);
+    const named = (e: ts.Node, deep: boolean): string[] | undefined => {
+      const q = e.parent; if (ts.isExpressionStatement(q)) return []; if (ts.isPropertyAccessExpression(q) && q.expression === e) return LATER.test(q.name.text) ? undefined : [q.name.text]; if (ts.isElementAccessExpression(q) && q.expression === e && ts.isStringLiteralLike(q.argumentExpression)) return [q.argumentExpression.text];
+      if (!ts.isVariableDeclaration(q) || q.initializer !== e) return undefined; if (ts.isObjectBindingPattern(q.name)) return q.name.elements.every(isNamed) ? q.name.elements.map((x) => ((x.propertyName ?? x.name) as ts.Identifier).text) : undefined; const name = ts.isIdentifier(q.name) ? q.name.text : ''; if (!name || !deep || isExported(q)) return undefined;
+      const all: (string[] | undefined)[] = []; walk(q.getSourceFile(), (x) => { if (ts.isIdentifier(x) && x !== q.name && x.text === name && !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x)) all.push(named(up(x), false)); }); return all.every((x) => !!x) ? all.flat() as string[] : undefined;
+    }; return named(at, true);
+  }, isExported = (d: ts.VariableDeclaration): boolean => !!(ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Export);
+  // Does it load something that is ours? If it isn't one file, it only counts if a name stands there that matters, or if something is taken by a name that isn't known, as in `all[name]` and `Object.values(all)`.
+  const couldTake = (f: ts.SourceFile, l: Loaded, isOurs: (s: ts.Symbol) => boolean, parts?: string[]): boolean => {
+    const of = l.files.map(fileAt).filter((s): s is ts.Symbol => !!s && isOurs(s)), names = new Set(of.flatMap((s) => checker.getExportsOfModule(s).filter((x) => isOurs(target(x))).map((x) => x.name))); if (!of.length || parts) return !!parts?.some((x) => names.has(x)); if (l.whole) return true;
+    let yes = false; walk(f, (n) => { yes ||= ts.isIdentifier(n) || ts.isStringLiteralLike(n) ? names.has(n.text) : ts.isElementAccessExpression(n) ? !ts.isStringLiteralLike(n.argumentExpression) && !ts.isNumericLiteral(n.argumentExpression) && !/^process\b/.test(n.expression.getText(f)) : ts.isCallExpression(n) && /^Object\.(values|entries)$/.test(n.expression.getText(f)); }); return yes;
+  };
   const followShared = (n: ts.Node): void => {
     if (ts.isStringLiteralLike(n) && ts.isCallExpression(n.parent) && n.parent.arguments[0] === n) { const s = checker.getSymbolAtLocation(n); if (s && holdsShared(target(s))) stop(`this file has something that ${theEntry} uses, and is loaded while the program runs`, n.parent); }
     if (!ts.isIdentifier(n) || isType(n) || onlyNames(n) || (ts.isParameter(n.parent) && n.parent.name === n) || madeIn.some((m) => inside(n, m))) return; const s = symbolOf(n); if (!s) return;
@@ -1366,7 +1383,10 @@ export function translate(configPath: string, readSource: (file: string) => stri
     let d: ts.Node = n; while (!ts.isVariableDeclaration(d) && d !== maker.body) d = d.parent; const name = ts.isVariableDeclaration(d) ? (ts.isIdentifier(d.name) ? d.name : ts.isBindingElement(n.parent) && ts.isIdentifier(n.parent.name) ? n.parent.name : undefined) : undefined;
     if (!(name?.text === p && atStart(d))) stop(`this is \`${p}\` under another name`, n);
   });
-  if (shared.size) for (const f of project) walk(f, (n) => { followShared(n); if (unseen.length) couldBeIt(n); });
+  if (shared.size) for (const f of project) {
+    if (loads.has(abs(f.fileName))) walk(f, (n) => { const l = loadOf(n); if (l && couldTake(f, l, holdsShared, partsOf(n))) stop(`this can load a file that has something that ${theEntry} uses`, n); });
+    walk(f, (n) => { followShared(n); if (unseen.length) couldBeIt(n); });
+  }
   // ---- files that the program doesn't have ----
   // tsconfig.json may leave out a script, and JavaScript. Such a file can import the store as well, and nobody looked at it.
   if ((shared.size || givenCalls.size || ownMemory.size) && config.project) {
@@ -1392,6 +1412,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       // nothing here says which store it is given: then a file that uses this project, and calls something the same way, can have it
       const blind = inProgram ? [] : givenBy.filter(([name, m]) => !(m in Set.prototype || m in Map.prototype || m in Array.prototype) && ![...sources.values()].includes(name)).map(([, m]) => m);
       if (blind.length && f.statements.some((x) => (ts.isImportDeclaration(x) || ts.isVariableStatement(x)) && ts.preProcessFile(x.getText(), true, true).importedFiles.some((i) => /^\.{1,2}\//.test(i.fileName)))) walk(f, (n) => { if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && blind.includes(n.expression.name.text)) say(n); });
+      if (!inProgram && loads.has(name)) walk(f, (n) => { const l = loads.get(name)!.find((x) => x.to === n.end && x.from === n.getStart()); if (l && couldTake(f, l, isOurs, partsOf(n))) say(n); });
       walk(f, (n) => {
         if (ts.isIdentifier(n) && again.has(n.text) && !onlyNames(n)) say(n);
         if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require')) && n.arguments[0]) { const { file } = from(n.arguments[0]); if (file && isOurs(file)) say(n); }
@@ -1419,7 +1440,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (!around) for (const c of calls) holds(c);
     // The file that this type stands for, as of `all` after `import * as all`. TypeScript can add a `default` to it, for a CommonJS file.
     const fileOf = (t: ts.Type): ts.Symbol | undefined => { const d = t.symbol && !isFile(t.symbol) ? t.getProperty('default') : undefined, s = d ? checker.getTypeOfSymbol(d).symbol : t.symbol; return s && isFile(s) ? s : undefined; };
-    const { couldRun, takenOut, unseen: byItself, isClear, canBe } = hooks({ checker, program, project: everyFile, symbolOf, strip, up, isType, fileOf, hasBody: isBody, entry: [plain ? entryFn : handler, ...(maker ? [maker] : [])] });
+    const { couldRun, takenOut, unseen: byItself, isClear, canBe } = hooks({ checker, program, project: everyFile, symbolOf, strip, up, isType, fileOf, loadAt: (n) => { const l = loadOf(n), parts = l && partsOf(n); return l && { files: l.files.map(fileAt).filter((s) => !!s), ...(parts && { parts }) }; }, hasBody: isBody, entry: [plain ? entryFn : handler, ...(maker ? [maker] : [])] });
     // What belongs to an object of the class is a function of its own here: `shop.on` is `this_on`
     const ownOf = (n: ts.Node, s: ts.Symbol | undefined): ts.Node[] => {
       const t = (n as ts.Identifier).text; if (!turned || !maker || !turned.known.has(t) || !(ts.isPropertyAccessExpression(n.parent) || ts.isElementAccessExpression(n.parent) || ts.isBindingElement(n.parent))) return []; const type = entrySymbol && checker.getDeclaredTypeOfSymbol(entrySymbol), of = checker.getNonNullableType(checker.getTypeAtLocation(ts.isBindingElement(n.parent) ? n.parent.parent : n.parent.expression));
@@ -1440,7 +1461,8 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const isSaid = (n: ts.Node): boolean => { const p = calledBy(n); return !!p && !!isHarmless(p); }, isKnown = (n: ts.Node): boolean => { const p = calledBy(n); return !!p && (p in config.effects || p in config.paid || !!isHarmless(p)); };
     const isOdd = (n: ts.Node): n is ts.CallExpression | ts.NewExpression => { const e = ts.isCallExpression(n) || ts.isNewExpression(n) ? strip(n.expression) : undefined; return !!e && !(ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || isBody(e) || ts.isClassExpression(e) || (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression)) || e.kind === ts.SyntaxKind.SuperKeyword || e.kind === ts.SyntaxKind.ImportKeyword); };
     // `import * as all from './refund.js'` has the function too, if more is done with it than `all.name`. And so has `await import('./refund.js')`.
-    const hasIt = (file: ts.Symbol, on: (f: ts.Node) => void, been: ts.Symbol[] = []): boolean => !been.includes(file) && checker.getExportsOfModule(file).map(target).some((x) => mine.has(x) || (isFile(x) ? hasIt(x, on, [...been, file]) : void (x.declarations ?? []).forEach((d) => { if (ofEvery.has(d.getSourceFile()) && ts.isFunctionLike(d)) on(d); })));
+    // `every`: nothing is known about what is taken out of it, so an object in there counts too. `parts`: only those names.
+    const hasIt = (file: ts.Symbol, on: (f: ts.Node) => void, every = false, parts?: string[], been: ts.Symbol[] = []): boolean => !been.includes(file) && checker.getExportsOfModule(file).filter((x) => !parts || parts.includes(x.name)).map(target).some((x) => mine.has(x) || (isFile(x) ? hasIt(x, on, every, undefined, [...been, file]) : void (x.declarations ?? []).forEach((d) => { if (ofEvery.has(d.getSourceFile()) && (every || ts.isFunctionLike(d))) on(d); })));
     const isWhole = (n: ts.Node, on: (f: ts.Node) => void): boolean => {
       const t = ts.isIdentifier(n) ? fileOf(checker.getTypeAtLocation(n)) : undefined, p = n.parent; if (!t || (ts.isPropertyAccessExpression(p) && p.expression === n) || (ts.isVariableDeclaration(p) && (p.name === n || (ts.isObjectBindingPattern(p.name) && p.name.elements.every(isNamed))))) return false; return hasIt(t, on); // its names are followed on their own
     };
@@ -1451,13 +1473,14 @@ export function translate(configPath: string, readSource: (file: string) => stri
         if (!s || isFile(s) ? hasIt(s ?? file, on) : mine.has(s)) return true; for (const d of s?.declarations ?? []) if (ofEvery.has(d.getSourceFile()) && !ts.isSourceFile(d)) on(d);
       } return false;
     };
+    const isLoaded = (n: ts.Node, on: (f: ts.Node) => void): boolean => { const l = loadOf(n); if (!l) return false; const parts = partsOf(n); return l.files.map(fileAt).some((s) => !!s && hasIt(s, on, true, parts)); };
     let by: ts.Node | undefined; const some = (l: ts.Node[]): boolean => l.some((x) => leads(x, x)), isName = (n: ts.Node): boolean => (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && !isType(n);
     // Everything that `start` uses, and what that uses. `by`: the function that is called without its name on the way there, if there is one
     const leads = (start: ts.Node, called?: ts.Node): boolean => {
       const next: { from: ts.Node; by?: ts.Node }[] = [{ from: start, by: called }], put = new Set([start]), add = (x: ts.Node, by: ts.Node | undefined): void => { if (!been.has(x) && !put.has(x)) { put.add(x); next.push({ from: x, by }); } }; for (const { from, by: via } of next) {
         if (been.has(from)) continue; been.add(from); let yes = false; const then = (l: ts.Node[]): void => { for (const x of l) add(x, x); }, on = (x: ts.Node): void => add(x, via);
         walk(from, (n) => {
-          if (yes) return; if (isOdd(n)) then(couldRun(strip(n.expression))); then(takenOut(n)); if (!isName(n)) return; const s = symbolOf(n); if ((turned && (n as ts.Identifier).text === turned.self) || (s && mine.has(s)) || isMethod(n)) { yes = true; return; } if (isSaid(n)) return;
+          if (yes) return; if (isLoaded(n, on)) { yes = true; return; } if (isOdd(n)) then(couldRun(strip(n.expression))); then(takenOut(n)); if (!isName(n)) return; const s = symbolOf(n); if ((turned && (n as ts.Identifier).text === turned.self) || (s && mine.has(s)) || isMethod(n)) { yes = true; return; } if (isSaid(n)) return;
           const own = ownOf(n, s); if (own.some((d) => (d as ts.FunctionDeclaration).name!.text === turned!.self)) { yes = true; return; } then(own); if (!isKnown(n)) then(couldRun(n)); if (isWhole(n, on)) { yes = true; return; }
           for (const d of s?.declarations ?? []) {
             if (!ofEvery.has(d.getSourceFile()) || ts.isSourceFile(d)) continue; if (isPart(d, on)) { yes = true; return; } let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent;
