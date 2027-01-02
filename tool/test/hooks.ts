@@ -46,6 +46,8 @@ const EM = (mid: string): string => `import type { Bank } from './things.js';\ni
 // A function that gets another type on the way: `h(order)` gives a text, and the one that leads back says that it takes a number. In `on`, `F` stands for that one. `free`: by a list of functions, `freed`: by a list of objects with `run`
 const NUM = '(k: number) => { if (n++ === 0) void refund(String(k)); }', HOOK = `type Hook = ${F}; type N = (k: number) => void;\n`, RUNS = 'export const hooks: { run(o: string): void }[] = [];\n', free = (on: string, want?: string): One => f(RUN, IH, LIST, `${IH}let n = 0;\n${HOOK}${on.replaceAll('F!', NUM)}\n`, undefined, {}, want), freed = (on: string, want?: string): One => f(RUN.replace('h(order)', 'h.run(order)'), IH, RUNS, `${IH}let n = 0;\n${HOOK}interface Both { run(o: string | number): void }\n${on.replaceAll('F!', NUM)}\n`, undefined, {}, want);
 const QUEUE = 'class Queue<X> { private f?: (x: X) => unknown; process(f: (x: X) => unknown): void { this.f = f; } push(x: X): void { this.f?.(x); } }\nexport const q = new Queue<{ id: string }>();\nq.process((x) => refund(x.id));\nvoid [hooks, n];\n', kept = (more: string): One => free(QUEUE + more, 'proved');
+// A function that gets out of its file, `d.ts`, and nobody says its name on the way, or only there
+const AGAINS = `${R}let n = 0;\nexport const again = (o: string): void => { if (n++ === 0) void refund(o); };\n`, loads = (b: string, d = AGAINS, want?: string, more: Files = {}): One => f(RUN, IH, LIST, `${IH}type Hook = ${F};\n${b}\nexport type { Hook };\n`, undefined, { d, ...more }, want);
 const CASES: Record<string, One> = {
   'made later: a let': late(`let shop: Shop;\n${back('shop.refund(o)')}shop = new Shop(bank, log);`),
   'made later: in an object': late(`const box: { shop?: Shop } = {};\n${back('box.shop?.refund(o)')}box.shop = new Shop(bank, log);`),
@@ -217,5 +219,25 @@ const CASES: Record<string, One> = {
   'hidden type: right: a list that gives back anything': kept('const jobs: ((k: number) => unknown)[] = [];\njobs.push((k) => refund(String(k)), async (k: number): Promise<void> => { await refund(String(k)); });\n'),
   'hidden type: right: a map of anything': kept("class Cache { private readonly m = new Map<string, unknown>(); set(k: string, v: unknown): void { this.m.set(k, v); } get<X>(k: string): X { return this.m.get(k) as X; } }\nexport const cache = new Cache();\ncache.set('a', { id: 1 });\n"),
   'hidden type: right: another class with such a method': kept('class Log { private readonly l: string[] = []; push(o: string): void { this.l.push(o); } }\nexport const level = (new Log() as unknown as { level: string }).level;\n'),
+  'not named: a part of a loaded file': loads(`const { again: f } = await import('./d.js');\nhooks.push((o) => f(o));`),
+  'not named: in a then': loads(`void import('./d.js').then(({ again: f }) => hooks.push((o) => f(o)));`),
+  'not named: a part of a part': loads(`const { api: { again: f } } = await import('./d.js');\nhooks.push(f);`, `${AGAINS}export const api = { again };\n`),
+  'not named: the default of a loaded file': loads(`const { default: f } = await import('./d.js');\nhooks.push(f);`, `${AGAINS}export default again;\n`),
+  'not named: what is left of a loaded file': loads(`const { ...all } = await import('./d.js');\nhooks.push((o) => all.again(o));`),
+  'not named: a part, set later': loads(`let f: Hook = () => {};\n({ again: f } = await import('./d.js'));\nhooks.push((o) => f(o));`),
+  'not named: a part of the whole file': loads(`import * as all from './d.js';\nconst { again: f } = all;\nhooks.push((o) => f(o));`),
+  'not named: all values of a loaded file': loads(`hooks.push(...Object.values(await import('./d.js')));`),
+  'not named: all values of the whole file': loads(`import * as all from './d.js';\nhooks.push(...Object.values(all));`),
+  'not named: by a key': loads(`import * as all from './d.js';\nfor (const k of Object.keys(all) as 'again'[]) hooks.push(all[k]);`),
+  'not named: as a record': loads(`import * as all from './d.js';\nconst by: Record<string, Hook> = all;\nfor (const k in by) hooks.push(by[k]!);`),
+  'not named: by a cast': loads(`import * as all from './d.js';\nhooks.push(...(Object.values(all) as any[]));`, AGAINS.replace('(o: string)', '(k: number)').replace('refund(o)', 'refund(String(k))')),
+  'not named: assigned to an object': loads(`import * as all from './d.js';\nconst on: { again?: Hook } = {};\nObject.assign(on, all);\nhooks.push((o) => on.again!(o));`),
+  'not named: given to a function': loads(`import * as all from './d.js';\nconst each = (m: object): void => { for (const f of Object.values(m)) hooks.push(f); };\neach(all);`),
+  'not named: a file in a file': loads(`import * as all from './e.js';\nfor (const m of Object.values(all)) for (const f of Object.values(m)) hooks.push(f);`, AGAINS, undefined, { e: `export * as d from './d.js';\n` }),
+  'not named: a function that was made': loads(`import * as all from './d.js';\nhooks.push(...Object.values(all));`, `${R}let n = 0;\nconst make = (): ${F} => (o) => { if (n++ === 0) void refund(o); };\nexport const again = make();\n`),
+  'not named: right: another part of the file with the function': loads(`const { trim } = await import('./e.js');\nhooks.push((o) => { trim(o); });`, AGAINS, 'proved', { e: `export { refund } from './a.js';\nexport const trim = (o: string): string => o.trim();\n` }),
+  'not named: right: another part by the whole file': loads(`const all = await import('./e.js');\nhooks.push((o) => { all.trim(o); });`, AGAINS, 'proved', { e: `export { refund } from './a.js';\nexport const trim = (o: string): string => o.trim();\n` }),
+  'not named: right: all values of a harmless file': loads(`import * as all from './d.js';\nhooks.push(...Object.values(all));`, `export const show = (o: string): void => { void o.trim(); };\n`, 'proved'),
+  'not named: right: only its names': loads(`import * as all from './d.js';\nhooks.push((o) => { void [o, Object.keys(all)]; });`, `export const show = (o: string): void => { void o.trim(); };\n`, 'proved'),
 };
 await runCases(Object.entries(CASES).map(([what, [want, files, settings]]): Case => [what, want, files, settings]));
