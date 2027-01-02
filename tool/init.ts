@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import ts from 'typescript';
 import { FILE, NotReady, type Proof, read } from './check.ts';
+import { unfit } from './classes.ts';
 import { CLAIMS, once, readTsconfig } from './overlapping.ts';
 import { functionIn, routesIn } from './routes.ts';
 import { ROLES } from './words.ts';
@@ -132,6 +133,9 @@ export async function init(project: string, only: string | undefined, say: (text
   try {
     if (found.length === 1) say(`This is about ${found[0].name} in ${found[0].file}.`);
     const it = found.length === 1 ? found[0] : await pick(`Which function is it about?${found.length > 15 && !only ? ' (To see fewer, name a file: `awaitproof init src/refunds.ts`)' : ''}`, found.map((f) => [`${f.name}  (${f.file})`, f] as const)), { file, name: called, fn, plain, route } = it, sets = plain ? (it.around ?? []) : [fn]; // what is set before there is any request
+    if (it.of) { // before any other question: there is a class that can't be checked, whatever is answered
+      const no = unfit({ program, project: program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f) && !program.isSourceFileFromExternalLibrary(f)), file: it.of.getSourceFile(), root: project, entry: called }); if (no) { const f = no.n.getSourceFile(), { line } = f.getLineAndCharacterOfPosition(no.n.getStart()); throw new NotReady(`\n${called} can't be checked like this. Nothing was written.\n${path.relative(project, f.fileName).replace(/\\/g, '/')}:${line + 1}: ${no.why}`); }
+    }
     const claim = await pick('What has to hold, however many requests come in at the same time?', [['Never more than a limit leaves, such as money or messages', 'limit'], ['Nothing is paid, sent or used twice', 'once'], ['No balance goes below zero', 'balance']] as const);
     const each = claim === 'limit' && (await pick('Is it one limit for all together?', [['Yes, one for all together', false], ['No, each person, day or other thing has its own', true]] as const));
 

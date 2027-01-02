@@ -28,6 +28,11 @@ export const onlyAsks = (n: ts.Node): boolean => {
   const on = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, p = on.parent; return (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === on) || (ts.isPropertyAccessExpression(p) && p.expression === on && p.name.text === 'name');
 };
 
+/** Why this method can't be checked, whatever the settings say, and where. `init` looks at this before it asks anything. */
+export function unfit(a: Pick<Ask, 'program' | 'project' | 'file' | 'root' | 'entry'>): { why: string; n: ts.Node } | undefined {
+  const found: { why: string; n: ts.Node }[] = [], stopped = new Error(); try { asFunction({ ...a, others: [], effects: [], looks: [], harmless: [], stop: (why, n) => { found.push({ why, n: n ?? a.file }); throw stopped; } }); } catch (e) { if (e !== stopped) throw e; } return found[0];
+}
+
 export function asFunction({ program, project, others, file, root, entry, effects, looks, harmless, stop }: Ask): Turned {
   const checker = program.getTypeChecker(), cls = classIn(file, entry)!, name = cls.name!.text, method = entry.split('.').slice(1).join('.'), text = file.text;
   const symbolOf = (n: ts.Node): ts.Symbol | undefined => { const s = ts.isIdentifier(n) && ts.isShorthandPropertyAssignment(n.parent) ? checker.getShorthandAssignmentValueSymbol(n.parent) : checker.getSymbolAtLocation(n); return s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s; };
