@@ -26,6 +26,17 @@ const SERVERS: Server[] = [
 ];
 const LOOK = (s: Server) => `if (typeof order !== 'string') ${s.no}`, ONE = (s: Server) => `if (!(await refunds.claim(order))) ${s.no}`, SEES = (s: Server) => `if (seen.has(order)) ${s.no}\n  seen.add(order);`;
 const route = (s: Server, lines: string[], at = '/refund', open = s.open) => `app.post('${at}', ${open}\n  ${[...lines, 'await bank.refund(order);', s.yes].join('\n  ')}\n});`;
+// a method of a class that a route calls. Node.js leaves out types, and nothing else, so the constructor says each field
+const SHOP = `type Refunds = { claim(order: string): Promise<boolean> }; type Bank = { refund(order: string): Promise<void> };
+class Shop {
+  private readonly refunds: Refunds; private readonly bank: Bank;
+  constructor(refunds: Refunds, bank: Bank) { this.refunds = refunds; this.bank = bank; }
+  async refund(order: string): Promise<boolean> { if (!(await this.refunds.claim(order))) return false; await this.pay(order); return true; }
+  private async pay(order: string): Promise<void> { await this.bank.refund(order); }
+}
+const shop = new Shop(refunds, bank);\n`, METHOD = { effects: { 'this.refunds.claim': 'take', 'this.bank.refund': 'pay' } };
+// the same object, put into the server and taken out again, where no type says what it is
+const PUT: Record<string, [put: string, take: string]> = { express: [`app.set('shop', shop);\n`, `app.get('shop')`], hono: [`app.use(async (c, next) => { c.set('shop' as never, shop as never); await next(); });\n`, `(c.get('shop' as never) as any)`], fastify: [`app.decorate('shop', shop);\n`, '(app as any).shop'] };
 type Case = { what: string; want: string; code: string; set: object; to?: string[]; order: unknown; pays: number; route?: string; fn?: string };
 const cases = SERVERS.filter((s) => !only || s.name === only).flatMap((s): Case[] => {
   const within = (params: string, inner: string, calls: string) => `${s.app}function routes(app: ${s.type}, ${params}) {\n  ${inner}\n}\n${calls}\n`, good = route(s, [s.body, LOOK(s), ONE(s)]), x = s.name, DEPS = '{ refunds, bank }: { refunds: { claim(order: string): Promise<boolean> }; bank: { refund(order: string): Promise<void> } }', twice = ['/v1/refund', '/v2/refund'];
@@ -42,6 +53,7 @@ const cases = SERVERS.filter((s) => !only || s.name === only).flatMap((s): Case[
     { what: `${x}: only the type says it, and a list comes`, want: 'refused', code: s.app + `const seen = new Set<string>();\n` + route(s, [s.said ? 'const { order } = req.body;' : 'const body: { order: string } = await c.req.json(), { order } = body;', SEES(s)], '/refund', s.said || s.open), set: MEMORY, order: ['a'], pays: 2 },
     ...(s.name === 'fastify' ? [true, false].map((named): Case => ({ what: `${x}: a schema that ${named ? 'says it, and a list comes' : 'forgets it, and a list comes'}`, want: named ? 'proved' : 'refused', code: s.app + `const seen = new Set<string>();\n` + route(s, ['const { order } = req.body;', SEES(s)], '/refund', `{ schema: { body: { type: 'object', properties: { ${named ? 'order' : 'note'}: { type: 'string' } } } } }, ${s.said}`), set: MEMORY, order: ['a'], pays: named ? 1 : 2 })) : []),
     ...(s.said ? [false, true].map((looks): Case => ({ what: `${x}: a function of its own, ${looks ? 'which looks' : 'and only the type says it'}, and a list comes`, want: looks ? 'proved' : 'refused', code: `${s.app}const seen = new Set<string>();\nexport async function refund${s.said.replace('async ', '').replace(', res)', ', res: Response)').replace(' =>', '')}\n  ${['const { order } = req.body;', ...(looks ? [LOOK(s)] : []), SEES(s), 'await bank.refund(order);', s.yes].join('\n  ')}\n}\napp.post('/refund', refund);`, set: MEMORY, order: ['a'], pays: looks ? 0 : 2, fn: 'refund' })) : []),
+    ...[false, true].map((again): Case => { const [put, take] = PUT[x]; return { what: `${x}: a method of a class${again ? ', and the server has the object too' : ''}`, want: again ? 'refused' : 'proved', code: `${s.app}${SHOP}${again ? put : ''}app.post('/refund', ${s.open}\n  ${[s.body, LOOK(s), ...(again ? [`await ${take}.pay(order);`] : []), `if (!(await shop.refund(order))) ${s.no}`, s.yes].join('\n  ')}\n});`, set: METHOD, order: 'a', pays: again ? 3 : 1, fn: 'Shop.refund' }; }),
     { what: `${x}: two versions, each with its own memory`, want: 'refused', code: within(`${bankOnly}, seen = new Set<string>()`, sees, versions + add(() => '')), set: MEMORY, to: twice, order: 'a', pays: 2 },
     { what: `${x}: two versions, with the same memory`, want: 'proved', code: within(`${bankOnly}, seen: Set<string>`, sees, `const all = new Set<string>();\n${versions}${add(() => ', all')}`), set: MEMORY, to: twice, order: 'a', pays: 1 },
   ];
