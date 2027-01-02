@@ -8,6 +8,7 @@ import ts from 'typescript';
 
 /** `e`: the function. `from`: the packages that have it. `unnamed`: it was put into an object under a name that isn't known, as in `hooks[key] = f`. */
 type Kept = { e: ts.Node; from: string[]; unnamed?: boolean };
+type Member = { e: ts.Node; of: ts.Type; loose: boolean };
 type Ask = {
   checker: ts.TypeChecker; program: ts.Program; project: ts.SourceFile[]; symbolOf: (n: ts.Node) => ts.Symbol | undefined; strip: (n: ts.Node) => ts.Node; up: (n: ts.Node) => ts.Node;
   isType: (n: ts.Node) => boolean; hasBody: (n: ts.Node) => boolean;
@@ -85,9 +86,11 @@ export function hooks({ checker, program, project, symbolOf, strip, up, isType, 
   };
 
   // ---- every function that is kept somewhere ----
-  const kept: Kept[] = [], members = new Map<string, { e: ts.Node; of: ts.Type; loose: boolean }[]>(), unseen: ts.Node[] = [], changed = new Map<string, ts.Node[]>();
+  const kept: Kept[] = [], members = new Map<string, Member[]>(), unseen: ts.Node[] = [], changed = new Map<string, ts.Node[]>();
   let anyName = false; // is there something like `Object.fromEntries(hooks)`? Then a function can have any name
-  const member = (name: string | undefined, e: ts.Node, of: ts.Node): void => { if (name !== undefined && BY_ITSELF.test(name)) unseen.push(e); if (name === undefined) { kept.push({ e, from: [], unnamed: true }); return; } members.set(name, [...(members.get(name) ?? []), { e, of: typeOf(of), loose: !ts.isClassLike(of) && !typeOf(of).isClass() }]); };
+  let gives = false; // is there something like `get<X>(name): X`, that gives back what is `any` or `unknown`?
+  const isX = (t: ts.Type): boolean => !!(t.flags & F.TypeParameter) || (t.isUnionOrIntersection() && t.types.some(isX)), asX = (e: ts.Node, t: ts.Type): boolean => isX(t) && !!(checker.getTypeAtLocation(e).flags & ANY);
+  const member = (name: string | undefined, e: ts.Node, of: ts.Node): void => { if (name !== undefined && BY_ITSELF.test(name)) unseen.push(e); if (name === undefined) { kept.push({ e, from: [], unnamed: true }); return; } members.set(name, [...(members.get(name) ?? []), { e, of: ts.isClassExpression(of) ? checker.getDeclaredTypeOfSymbol((of as unknown as { symbol: ts.Symbol }).symbol) : typeOf(of), loose: !ts.isClassLike(of) && !typeOf(of).isClass() }]); };
   const nameOf = (n: ts.Node | undefined): string | undefined => (n && (ts.isIdentifier(n) || ts.isPrivateIdentifier(n) || ts.isStringLiteralLike(n) || ts.isNumericLiteral(n)) ? n.text : n && ts.isComputedPropertyName(n) ? nameOf(n.expression) : undefined);
   const keep = (e: ts.Node, at: ts.Node): void => {
     const q = at.parent, top = up(q), again = () => keep(e, top), all = (from: string[] = []) => void kept.push({ e, from });
@@ -114,6 +117,7 @@ export function hooks({ checker, program, project, symbolOf, strip, up, isType, 
   for (const file of project) walk(file, (n) => {
     if (ts.isMethodDeclaration(n) || ts.isGetAccessor(n) || ts.isSetAccessor(n)) member(nameOf(n.name), n, n.parent);
     if ((ts.isMethodDeclaration(n) || ts.isPropertyAssignment(n) || ts.isPropertyDeclaration(n)) && (BY_ITSELF.test(nameOf(n.name) ?? '') || (ts.isComputedPropertyName(n.name) && nameOf(n.name) === undefined))) unseen.push(n);
+    if (ts.isAsExpression(n) || ts.isTypeAssertionExpression(n)) gives ||= asX(n.expression, checker.getTypeAtLocation(n)); else if (ts.isReturnStatement(n) || ts.isArrowFunction(n)) { const e = ts.isReturnStatement(n) ? n.expression : n.body, as = e && !ts.isBlock(e) && checker.getContextualType(e); gives ||= !!as && asX(e, as); }
     if (ts.isElementAccessExpression(n) && /^Symbol\./.test(n.argumentExpression.getText()) && ts.isBinaryExpression(up(n).parent) && (up(n).parent as ts.BinaryExpression).left === up(n)) unseen.push((up(n).parent as ts.BinaryExpression).right);
     if (ts.isGetAccessor(n) && n.body) walk(n.body, (c) => { // `{ ...x }`, `JSON.stringify(x)` and `const { f } = x` run it too. To make an object in there, or to give back what is there, runs nothing that matters
       const makes = ts.isNewExpression(c) || (ts.isCallExpression(c) && entry.slice(1).some((x) => symbolOf(strip(c.expression))?.declarations?.includes(x as ts.Declaration))); if (ts.isCallExpression(c) && !makes) unseen.push(c.expression); else if (ts.isNewExpression(c) || ts.isCallExpression(c)) unseen.push(...(c.arguments ?? []).filter((a) => ts.isCallExpression(strip(a)))); });
@@ -127,13 +131,27 @@ export function hooks({ checker, program, project, symbolOf, strip, up, isType, 
   });
 
   // ---- what could it be? ----
-  const fits = (a: ts.Type, b: ts.Type): boolean => { const [x, y] = [a, b].map((t) => checker.getNonNullableType(checker.getBaseConstraintOfType(t) ?? t)); return !!((x.flags | y.flags) & ANY) || checker.isTypeAssignableTo(x, y) || checker.isTypeAssignableTo(y, x); };
-  const fitsCall = (f: ts.Type, called: ts.Type, made = false): boolean => { // could `f` stand where `called` is called? What they give back doesn't matter
-    const a = signatures(f, made), b = signatures(called, made); if (!a.length && signatures(f, !made).length) return false; if (!a.length || !b.length) return true; // `new x.Kind(…)` runs a class, and `x.f(…)` a function
-    return a.some((x) => b.some((y) => { const need = x.parameters.filter((p) => { const d = p.valueDeclaration; return !(d && ts.isParameter(d) && (d.questionToken || d.initializer || d.dotDotDotToken)); }).length, rest = y.parameters.some((p) => p.valueDeclaration && ts.isParameter(p.valueDeclaration) && !!p.valueDeclaration.dotDotDotToken); if (rest || x.parameters.some((p) => p.valueDeclaration && ts.isParameter(p.valueDeclaration) && !!p.valueDeclaration.dotDotDotToken)) return true; return need <= y.parameters.length && x.parameters.every((p, i) => !y.parameters[i] || fits(checker.getTypeOfSymbol(p), checker.getTypeOfSymbol(y.parameters[i]))); }));
+  // Does a type say `X`, which stands for any type, as in `class Emitter<X>`? The program gives an `Emitter<string>`, and that isn't written in the class.
+  const opened = new Map<ts.Type, boolean>(), isOpen = (t: ts.Type, depth = 0): boolean => {
+    if (t.flags & F.Instantiable) return true; if (t.isUnionOrIntersection()) return t.types.some((x) => isOpen(x, depth)); if (!(t.flags & F.Object)) return false; const before = opened.get(t); if (before !== undefined) return before; if (depth > 4) return true; opened.set(t, false);
+    const kind = (t as ts.ObjectType).objectFlags, each = kind & ts.ObjectFlags.Mapped && !t.aliasTypeArguments ? t.symbol?.declarations?.[0] : undefined; if (each) { let yes = false; walk(each, (n) => { const d = ts.isIdentifier(n) ? symbolOf(n)?.declarations?.[0] : undefined; if (d && ts.isTypeParameterDeclaration(d) && d.parent !== each) yes = true; }); opened.set(t, yes); return yes; } // `{ [P in K]: string }`
+    const parts = (kind & ts.ObjectFlags.Reference ? checker.getTypeArguments(t as ts.TypeReference) : [...(t.aliasTypeArguments ?? []), ...(t.symbol && t.symbol.flags & ts.SymbolFlags.Class ? [] : [...[...signatures(t), ...signatures(t, true)].flatMap((g) => g.parameters), ...t.getProperties()].map((q) => checker.getTypeOfSymbol(q)))]), yes = parts.some((x) => isOpen(x, depth + 1)); opened.set(t, yes); return yes;
   };
-  const byName = (name: string, of: ts.Type, t: ts.Type, made = false): ts.Node[] => [...(members.get(name) ?? []).filter((m) => fits(m.of, of) || (m.loose && fitsCall(typeOf(m.e), t, made))).map((m) => m.e), ...kept.filter((k) => (k.unnamed || anyName) && fitsCall(typeOf(k.e), t, made)).map((k) => k.e)];
-  const anyOf = (t: ts.Type, made = false): ts.Node[] => [...kept.filter((k) => !k.from.length && fitsCall(typeOf(k.e), t, made)).map((k) => k.e), ...[...members.values()].flatMap((l) => l.filter((m) => ts.isExpression(m.e) && fitsCall(typeOf(m.e), t, made)).map((m) => m.e))];
+  const bare = (t: ts.Type) => checker.getNonNullableType(checker.getBaseConstraintOfType(t) ?? t), hasAll = (a: ts.Type, b: ts.Type): boolean => { const names = new Set(checker.getPropertiesOfType(a).map((q) => q.escapedName)); return checker.getPropertiesOfType(b).every((q) => q.flags & ts.SymbolFlags.Optional || names.has(q.escapedName)); }; // all names of `b`
+  const extendsIt = (t: ts.Type, of: ts.Type): boolean => { if (t.isUnionOrIntersection()) return t.types.some((x) => extendsIt(x, of)); const at = (t as ts.TypeReference).target ?? t; return !!t.symbol && (t.symbol === of.symbol || (at.isClassOrInterface() && checker.getBaseTypes(at).some((b) => extendsIt(b, of)))); };
+  const fits = (a: ts.Type, b: ts.Type): boolean => { const [x, y] = [bare(a), bare(b)]; return !!((x.flags | y.flags) & ANY) || checker.isTypeAssignableTo(x, y) || checker.isTypeAssignableTo(y, x); };
+  // `this.f = f` in a class with an `X` only passes on what was given there, and that is kept as well, with the type that it has
+  const isPassed = (e: ts.Node): boolean => { const x = strip(e); let d: ts.Node | undefined = ts.isIdentifier(x) ? symbolOf(x)?.declarations?.[0] : ts.isPropertyAccessExpression(x) ? symbolOf(x.name)?.declarations?.[0] : undefined; while (d && (ts.isBindingElement(d) || ts.isBindingName(d))) d = d.parent; return !!d && (ts.isParameter(d) || ts.isPropertySignature(d) || (ts.isPropertyDeclaration(d) && !d.initializer)); };
+  const canCall = (e: ts.Node, called: ts.Type, made = false): boolean => fitsCall(typeOf(e), called, made, !isPassed(e));
+  const fitsCall = (f: ts.Type, called: ts.Type, made = false, open = true): boolean => { // could `f` stand where `called` is called? What they give back doesn't matter
+    const a = signatures(f, made), b = signatures(called, made); if (!a.length && signatures(f, !made).length) return false; if (!a.length || !b.length) return true; // `new x.Kind(…)` runs a class, and `x.f(…)` a function
+    return a.some((x) => b.some((y) => { const need = x.parameters.filter((p) => { const d = p.valueDeclaration; return !(d && ts.isParameter(d) && (d.questionToken || d.initializer || d.dotDotDotToken)); }).length, rest = y.parameters.some((p) => p.valueDeclaration && ts.isParameter(p.valueDeclaration) && !!p.valueDeclaration.dotDotDotToken); if (rest || x.parameters.some((p) => p.valueDeclaration && ts.isParameter(p.valueDeclaration) && !!p.valueDeclaration.dotDotDotToken)) return true; return need <= y.parameters.length && x.parameters.every((p, i) => { const [v, w] = [p, y.parameters[i]].map((q) => q && checker.getTypeOfSymbol(q)); return !w || (open && isOpen(v)) || isOpen(w) || fits(v, w); }); }));
+  };
+  // `get<Mailer>('mailer')`, which gives back what it has as whatever is asked for: then an interface of the project can be anything with such a method
+  const isAsked = (t: ts.Type): boolean => gives && (t.isUnionOrIntersection() ? t.types.some(isAsked) : !(t.symbol && t.symbol.flags & ts.SymbolFlags.Class) && !!t.symbol?.declarations?.some((d) => !isOutside(d)));
+  const isOne = (m: Member, of: ts.Type): boolean => fits(m.of, of) || ((isOpen(m.of) || isOpen(of)) && (hasAll(bare(m.of), bare(of)) || extendsIt(bare(of), m.of))) || isAsked(bare(of)); // by its type
+  const byName = (name: string, of: ts.Type, t: ts.Type, made = false): ts.Node[] => [...(members.get(name) ?? []).filter((m) => fits(m.of, of) || ((m.loose || isOne(m, of)) && canCall(m.e, t, made))).map((m) => m.e), ...kept.filter((k) => (k.unnamed || anyName) && canCall(k.e, t, made)).map((k) => k.e)];
+  const anyOf = (t: ts.Type, made = false): ts.Node[] => [...kept.filter((k) => !k.from.length && canCall(k.e, t, made)).map((k) => k.e), ...[...members.values()].flatMap((l) => l.filter((m) => ts.isExpression(m.e) && canCall(m.e, t, made)).map((m) => m.e))];
   const isGiven = (n: ts.Node): boolean => { // `res`, and `res.status(200).json`: where the function is called, that name stands too
     let x = strip(n); while (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x) || ts.isCallExpression(x) || ts.isAwaitExpression(x)) x = strip(x.expression); let d: ts.Node | undefined = ts.isIdentifier(x) ? symbolOf(x)?.declarations?.[0] : undefined; while (d && (ts.isBindingElement(d) || ts.isBindingName(d))) d = d.parent; return !!d && ts.isParameter(d) && d.parent !== entry[1];
   };
@@ -143,7 +161,7 @@ export function hooks({ checker, program, project, symbolOf, strip, up, isType, 
     // a thing of a package, or a function of it. For what the function is given, such as `res`, only the same type counts: `app.post('/refund', (req, res) => refund(req, res))`
     const own = on ? [...typeIn(d), ...memberIn(typeOf(on.expression), text)] : called ? typeIn(d) : []; out.push(...kept.filter((k) => own.some((x) => k.from.includes(x))).map((k) => k.e));
     if (!isGiven(whole) && !(ts.isIdentifier(n) && ts.isImportSpecifier(p))) { const from = [...(isOutside(d) ? packageOf(d, text) : []), ...fromPackage(t), ...(on && called && isLoose(typeOf(on.expression)) ? rootOf(on.expression) : [])]; out.push(...kept.filter((k) => share(k.from, from)).map((k) => k.e)); } if (on && isOutside(d)) out.push(...(changed.get(text) ?? []));
-    if (on) { if (isFunction(t) || called || (t.flags & ANY)) out.push(...byName(text, typeOf(on.expression), t, made)); else out.push(...(members.get(text) ?? []).filter((m) => (ts.isGetAccessor(m.e) || ts.isSetAccessor(m.e)) && fits(m.of, typeOf(on.expression))).map((m) => m.e)); return out; }
+    if (on) { if (isFunction(t) || called || (t.flags & ANY)) out.push(...byName(text, typeOf(on.expression), t, made)); else out.push(...(members.get(text) ?? []).filter((m) => (ts.isGetAccessor(m.e) || ts.isSetAccessor(m.e)) && isOne(m, typeOf(on.expression))).map((m) => m.e)); return out; }
     if (!(isFunction(t) || called) || !d || isOutside(d) || isDeclared(d)) return d || !called ? out : [...out, ...anyOf(t, made)];
     if (ts.isBindingElement(d) && ts.isObjectBindingPattern(d.parent)) { const name = nameOf(d.propertyName ?? d.name); if (name !== undefined) out.push(...byName(name, typeOf(d.parent), t, made)); }
     // `const h: any = hooks[0]`, and then `h(order)`: `any` doesn't say that it is a function before it is called
