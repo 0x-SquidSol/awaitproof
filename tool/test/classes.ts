@@ -12,6 +12,9 @@ const SEEN = `if (this.seen.has(order)) return 'no';\n    this.seen.add(order);\
 const BOOK = `export interface Bank { send(n: number): Promise<void> }\nexport interface Book { given(): number; add(n: number): void }\ndeclare function connect<X>(): X;\nexport const bank: Bank = connect(), book: Book = connect();\n`;
 const book = (body: string, field = 'private readonly max = 5;', use = ''): Record<string, string> => ({ things: BOOK, a: `import type { Bank, Book } from './things.js';\nexport class Shop {\n  ${field}\n  constructor(private readonly bank: Bank, private readonly book: Book) {}\n  async pay(n: number) {\n    ${body}\n  }\n}\n`, b: `import { bank, book } from './things.js';\nimport { Shop } from './a.js';\nexport const shop = new Shop(bank, book);\n${use}` }), LIMIT = { claim: 'limit', limit: 'this.max', entry: { file: 'src/a.ts', function: 'Shop.pay' }, effects: { 'this.bank.send': 'send', 'this.book.given': 'count', 'this.book.add': 'add' } };
 const PAY = `if (!Number.isFinite(n) || n <= 0) return 'no';\n    if (this.book.given() + n > this.max) return 'no';\n    this.book.add(n);\n    await this.bank.send(n);\n    return 'yes';`;
+// a file that tsconfig.json leaves out: JavaScript, or a script in another folder
+const left = (js: string, want = 'tsconfig.json leaves this file out', more: Record<string, string> = {}, at = 'c.js', cls = C(CT, 'private async pay(o: string) { await this.bank.refund(o); }', M(GO.replace('this.bank.refund', 'this.pay')))): [string, Record<string, string>, object] => [want, c(cls, USE, { [at]: js, ...more }), p('Shop.refund', E, at.startsWith('..') ? { include: ['src'] } : {})];
+const SHOP = `import { shop } from './b.js';\n`, OWN = (js: string, want = 'tsconfig.json leaves'): [string, Record<string, string>, object] => [want, c(C(FIELD, CB, M(SEEN)), ONE, { 'c.js': js }), p('Shop.refund', ES)];
 
 const CASES: Record<string, [want: string, files: Record<string, string>, settings: object]> = {
   // right
@@ -179,7 +182,25 @@ const CASES: Record<string, [want: string, files: Record<string, string>, settin
   'private helper, by a function outside': ['uses `bank` too', c(`import { bank } from './things.js';\nconst send = async (o: string) => { await bank.refund(o); };\n${C('constructor(private readonly db: Db) {}', 'private async pay(o: string) { await send(o); }', M(GO.replace('this.bank.refund', 'this.pay')))}`, `import { db } from './things.js';\nimport { Shop } from './a.js';\nexport const shop = new Shop(db);\n`), p('Shop.refund', { 'this.db.claim': 'take', 'bank.refund': 'pay' })],
   'own memory, another one, by a private method': ['has to be a `const`', c(C('private seen = new Set<string>();', CB, 'private reset() { this.seen = new Set(); }', M(SEEN)), ONE), p('Shop.refund', ES)],
   'makes another one, with new memory, privately': ['is made in a function, so each call', c(C(FIELD, CB, 'private copy() { return new Shop(this.bank); }', M(SEEN)), ONE), p('Shop.refund', ES)],
+  // what a file does that tsconfig.json leaves out
+  'left out: a private method': left(`${SHOP}shop.pay('x');\n`),
+  'left out: a private method, taken out': left(`${SHOP}const { pay } = shop;\npay.call(shop, 'x');\n`),
+  'left out: the store in it': left(`${SHOP}shop.bank.refund('x');\n`),
+  'left out: a script in another folder': left(`import { shop } from '../src/b.js';\n(shop as any).bank.refund('x');\n`, undefined, {}, '../scripts/fix.ts'),
+  'left out: require': left(`const all = require('./b.js');\nall.shop.bank.refund('x');\n`),
+  'left out: import in the middle': left(`const { shop } = await import('./b.js');\nshop.pay('x');\n`),
+  'left out: by way of another one': left(`import { shop } from './d.js';\nshop.pay('x');\n`, undefined, { 'd.js': `export { shop } from './b.js';\n` }),
+  'left out: by a function that gives it': left(`import { open } from './d.js';\nopen().pay('x');\n`, undefined, { d: `${SHOP}export const open = () => shop;\n` }),
+  'left out: given on, without a type': left(`${SHOP}const run = (x) => x.bank.refund('x');\nrun(shop);\n`),
+  'left out: one that extends it': left(`import { Shop } from './a.js';\nexport class More extends Shop { async pay(o) { await super.pay(o); await super.pay(o); } }\n`),
+  'left out: changes the class': left(`import { Shop } from './a.js';\nShop.prototype.pay = async function (o) { await this.bank.refund(o); await this.bank.refund(o); };\n`),
+  'left out: changes the class, by assign': left(`import { Shop } from './a.js';\nObject.assign(Shop.prototype, { async pay() {} });\n`),
+  'left out: only calls the method': left(`${SHOP}void shop.refund('x');\nconsole.log({ ...process.env });\n`, 'proved'),
+  'left out: uses something else': left(`import { names } from './d.js';\nconsole.log({ ...names }, Object.values(names));\n`, 'proved', { d: 'export const names = { a: 1 };\n' }),
+  'left out: empties its memory': OWN(`${SHOP}shop.seen.clear();\n`),
+  'left out: makes another one, with new memory': OWN(`import { bank } from './things.js';\nimport { Shop } from './a.js';\nvoid new Shop(bank).refund('x');\n`),
   // a limit
+  'limit: set by JavaScript': ['tsconfig.json leaves this file out', { ...book(PAY, 'max = 5;'), 'c.js': `import { shop } from './b.js';\nshop.max = 9;\n` }, LIMIT],
   'limit: right': ['proved', book(PAY), LIMIT],
   'limit: waits': ['open', book(PAY.replace('this.book.add', 'await null;\n    this.book.add')), LIMIT],
   'limit: no look at NaN': ['could be NaN', book(PAY.replace(/if \(!Num.*\n/, '')), LIMIT],

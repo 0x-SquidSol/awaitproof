@@ -26,7 +26,14 @@ const hk = (mid: string, b: string, top = '', want = 'lead to Shop.refund again'
 const KEEP = `export type Hook = ${F};\nexport const list: Hook[] = [], map = new Map<string, Hook>(), loose: any[] = [], later: Promise<Hook>[] = [], kinds: (new (o: string) => object)[] = [];\nexport const on = (h: Hook): void => { list.push(h); map.set('x', h); loose.push(h); later.push(Promise.resolve(h)); };\nconst run = (h: Hook | undefined, o: string): void => { h?.(o); }, first = <X>(l: X[]): X => l[0]!, find = (k: string) => map.get(k);\n`;
 const take = (body: string, more = `on(again);\n`, top = ''): One => f('await tell(order);', `import { tell } from './hooks.js';\n`, `${KEEP}${top}export async function tell(o: string): Promise<void> { ${body} }\n`, `import { kinds, on } from './hooks.js';\n${AG}${more}`);
 const calm = (body: string, top = '', more: Files = {}): One => right('tell(order);', `import { tell } from './hooks.js';\n`, `${top}export function tell(o: string): void { ${body} }\n`, `import { web } from 'web';\nconst app = web();\napp.post('/refund', (req) => refund(req.params['order']!));\n`, undefined, { ...WEB, ...more });
+// what leads back stands in JavaScript, which tsconfig.json leaves out
+const js = (text: string, more: Files = {}, b = 'export {};\n'): One => f(RUN, IH, LIST, b, undefined, { 'c.js': text, ...more }), JS_AGAIN = `let n = 0;\nconst again = (o) => { if (n++ === 0) void refund(o); };\n`;
 const CASES: Record<string, One> = {
+  'left out: JavaScript': js(`import { refund } from './a.js';\nimport { hooks } from './hooks.js';\n${JS_AGAIN}hooks.push(again);\n`),
+  'left out: JavaScript, the whole file': js(`import * as all from './a.js';\nimport { hooks } from './hooks.js';\nlet n = 0;\nhooks.push((o) => { if (n++ === 0) void all.refund(o); });\n`, {}, IH),
+  'left out: JavaScript, by way of another one': js(`import { refund } from './a.js';\nimport { listen } from './d.js';\n${JS_AGAIN}listen(again);\n`, { 'd.js': `import { hooks } from './hooks.js';\nexport const listen = (f) => { hooks.push(f); };\n` }),
+  'left out: JavaScript gives it to a function of the program': js(`import { refund } from './a.js';\nimport { on } from './d.js';\n${JS_AGAIN}on(again);\n`, { d: `${IH}export const on = (f: ${F}): void => { hooks.push(f); };\n` }),
+  'left out: right: JavaScript that only calls it': right(RUN, IH, LIST, 'export {};\n', undefined, { 'c.js': `import { refund } from './a.js';\nimport { hooks } from './hooks.js';\nhooks.push((o) => { console.log(o); });\nvoid refund('x');\n` }),
   'taken out: of a map': take(`const h = map.get('x'); if (h) h(o);`),
   'taken out: of a list': take('const h = list[0]; if (h) h(o);'),
   'taken out: in a loop with a number': take('for (let i = 0; i < list.length; i++) { const h = list[i]!; h(o); }'),

@@ -226,7 +226,8 @@ it tells you what to add to the settings, such as `"harmless": ["refunds.find"]`
 It follows them through your own functions and classes too, such as `getBank()`. Where it can't see what comes out, as with a map, it stops at everything that could be the same one.
 Two kinds of files need a word from you:
 
-- **Files that `tsconfig.json` leaves out**, such as a script or JavaScript. If one of them uses the store, the tool stops and tells you which. Add it to `tsconfig.json`.
+- **Files that `tsconfig.json` leaves out**, such as a script or JavaScript. The tool looks at those that import something of your program too. If one of them uses the store, or does something else that
+  the claim doesn't hold with, the tool stops and tells you which. Add it to `tsconfig.json`, or name it as below if it never runs together with the program.
   A script that imports what was compiled, such as `../dist/services.js`, is traced back with `"outDir"`. If something else than `tsc` makes your files, the tool doesn't know where they come from.
 - **Tests**, which never run together with the real program. Name them, or their folder: `"ignoreFiles": ["test"]`. Nothing checks that either.
 
