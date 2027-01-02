@@ -13,8 +13,8 @@ type Ask = {
   isType: (n: ts.Node) => boolean; hasBody: (n: ts.Node) => boolean;
   entry: ts.Node[]; // the function itself, and the one around it: what is given to those is always kept
 };
-/** `couldRun`: for a name, or for what is called without one. `unseen`: what runs without a call in the code. `isClear`: each call that gives this parameter its value is seen, and what it gives is only called. */
-export type Hooks = { couldRun: (n: ts.Node) => ts.Node[]; unseen: ts.Node[]; isClear: (p: ts.ParameterDeclaration) => boolean };
+/** `couldRun`: for a name, or for what is called without one. `takenOut`: for what comes out of something without a name, as in `const h = hooks[0]`. `unseen`: what runs without a call in the code. `isClear`: each call that gives this parameter its value is seen, and what it gives is only called. */
+export type Hooks = { couldRun: (n: ts.Node) => ts.Node[]; takenOut: (n: ts.Node) => ts.Node[]; unseen: ts.Node[]; isClear: (p: ts.ParameterDeclaration) => boolean };
 
 const F = ts.TypeFlags, ANY = F.Any | F.Unknown, walk = (n: ts.Node, f: (n: ts.Node) => void): void => { f(n); ts.forEachChild(n, (c) => walk(c, f)); };
 // Functions of JavaScript itself that call what they are given, and don't keep it. All others keep it, such as `list.push(f)`.
@@ -146,7 +146,20 @@ export function hooks({ checker, program, project, symbolOf, strip, up, isType, 
     if (on) { if (isFunction(t) || called || (t.flags & ANY)) out.push(...byName(text, typeOf(on.expression), t, made)); else out.push(...(members.get(text) ?? []).filter((m) => (ts.isGetAccessor(m.e) || ts.isSetAccessor(m.e)) && fits(m.of, typeOf(on.expression))).map((m) => m.e)); return out; }
     if (!(isFunction(t) || called) || !d || isOutside(d) || isDeclared(d)) return d || !called ? out : [...out, ...anyOf(t, made)];
     if (ts.isBindingElement(d) && ts.isObjectBindingPattern(d.parent)) { const name = nameOf(d.propertyName ?? d.name); if (name !== undefined) out.push(...byName(name, typeOf(d.parent), t, made)); }
+    // `const h: any = hooks[0]`, and then `h(order)`: `any` doesn't say that it is a function before it is called
+    if (called && isLoose(t) && ts.isVariableDeclaration(d) && d.initializer && (ts.isCallExpression(strip(d.initializer)) || ts.isElementAccessExpression(strip(d.initializer)))) { const of = rootOf(d.initializer); return of.includes('?') ? [...out, ...anyOf(t, made)] : [...out, ...kept.filter((k) => share(k.from, of)).map((k) => k.e)]; }
     const plain = hasBody(d) || (ts.isVariableDeclaration(d) && !!d.initializer && !!(ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const)) || ts.isImportClause(d) || ts.isImportSpecifier(d) || ts.isNamespaceImport(d) || ts.isClassDeclaration(d) || ts.isEnumDeclaration(d); if (plain || (ts.isParameter(d) && isClear(d))) return out; return [...out, ...anyOf(t, made)];
   };
-  return { couldRun, unseen, isClear };
+  // A function that comes out of a list, a map or a promise can be each one that is kept: `const h = hooks.get(name)`, and `h(order)` later.
+  const takenOut = (n: ts.Node): ts.Node[] => {
+    if (!(ts.isCallExpression(n) || ts.isAwaitExpression(n) || ts.isTaggedTemplateExpression(n) || (ts.isElementAccessExpression(n) && !ts.isStringLiteralLike(n.argumentExpression)))) return [];
+    const said = typeOf(n), as = isLoose(said) ? checker.getContextualType(n) : undefined, t = as ? checker.getNonNullableType(as) : said; if (!isFunction(t)) return []; // what is `any` counts as what it is used for: `run(hooks[0])`
+    const c = ts.isAwaitExpression(n) ? strip(n.expression) : n, d = ts.isCallExpression(c) || ts.isTaggedTemplateExpression(c) ? checker.getResolvedSignature(c)?.declaration : undefined;
+    if (d && !ts.isJSDocSignature(d)) {
+      if (isOutside(d) && (!program.isSourceFileDefaultLibrary(d.getSourceFile()) || (d as { name?: ts.Node }).name?.getText() === 'bind')) return []; // a package has only what it was given, and `f.bind(x)` is `f`
+      const own = isOutside(d) ? undefined : checker.getSignatureFromDeclaration(d), back = own && checker.getReturnTypeOfSignature(own); if (back && isFunction(checker.getNonNullableType(checker.getAwaitedType(back) ?? back))) return []; // what stands in there is read too. Not with `get<X>(name): X`, which doesn't say that it is a function
+    }
+    return [...(signatures(t).length || !signatures(t, true).length ? anyOf(t) : []), ...(signatures(t, true).length ? anyOf(t, true) : [])];
+  };
+  return { couldRun, takenOut, unseen, isClear };
 }

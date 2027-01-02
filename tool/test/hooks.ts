@@ -22,7 +22,33 @@ const AGAIN = `let n = 0;\nconst again = (o: string): void => { if (n++ === 0) v
 const EVENTS = `import { EventEmitter } from 'node:events';\nexport class Bus extends EventEmitter {}\nexport const bus = new Bus();\nexport const hooks: (${F})[] = [];\nexport const tag = (_s: TemplateStringsArray, o: string): string => { for (const h of hooks) h(o); return o; };\nexport const box = { tag: (_s: TemplateStringsArray | undefined, o: string): void => { console.log(o); }, get now(): number { this.tag(undefined, 'a'); return 1; } };\nexport class Base { told(o: string): void { console.log(o); } hook: ${F} = (o) => { console.log(o); }; }\nexport class Child extends Base { override told(o: string): void { super.told(o); this.hook(o); } }\nexport const child = new Child();\nexport const loop = { *[Symbol.iterator](): Generator<number> { box.tag(undefined, 'a'); yield 1; } };\nexport const Odd = { [Symbol.hasInstance]: (): boolean => { box.tag(undefined, 'a'); return false; } };\nexport const box2 = { toString: (): string => { box.tag(undefined, 'a'); return ''; } };\n`;
 const NODE = { 'node.d.ts': `declare module 'node:events' { export class EventEmitter { on(e: string, f: (...a: any[]) => void): this; once(e: string, f: (...a: any[]) => void): this; emit(e: string, ...a: any[]): boolean } }\ndeclare const process: { on(e: string, f: (...a: any[]) => void): void; emit(e: string, ...a: any[]): boolean; nextTick(f: () => void): void };\ndeclare function structuredClone<X>(x: X): X;\n` };
 const hk = (mid: string, b: string, top = '', want = 'lead to Shop.refund again'): One => [want, { ...c(top + C(FIELD, CB, M(SEEN(mid))), ONE + b), bus: EVENTS, ...NODE }, p()];
+// a hook that is taken out of something first, and called later
+const KEEP = `export type Hook = ${F};\nexport const list: Hook[] = [], map = new Map<string, Hook>(), loose: any[] = [], later: Promise<Hook>[] = [], kinds: (new (o: string) => object)[] = [];\nexport const on = (h: Hook): void => { list.push(h); map.set('x', h); loose.push(h); later.push(Promise.resolve(h)); };\nconst run = (h: Hook | undefined, o: string): void => { h?.(o); }, first = <X>(l: X[]): X => l[0]!, find = (k: string) => map.get(k);\n`;
+const take = (body: string, more = `on(again);\n`, top = ''): One => f('await tell(order);', `import { tell } from './hooks.js';\n`, `${KEEP}${top}export async function tell(o: string): Promise<void> { ${body} }\n`, `import { kinds, on } from './hooks.js';\n${AG}${more}`);
+const calm = (body: string, top = '', more: Files = {}): One => right('tell(order);', `import { tell } from './hooks.js';\n`, `${top}export function tell(o: string): void { ${body} }\n`, `import { web } from 'web';\nconst app = web();\napp.post('/refund', (req) => refund(req.params['order']!));\n`, undefined, { ...WEB, ...more });
 const CASES: Record<string, One> = {
+  'taken out: of a map': take(`const h = map.get('x'); if (h) h(o);`),
+  'taken out: of a list': take('const h = list[0]; if (h) h(o);'),
+  'taken out: in a loop with a number': take('for (let i = 0; i < list.length; i++) { const h = list[i]!; h(o); }'),
+  'taken out: the last one': take('const h = list.at(-1); h?.(o);'),
+  'taken out: and gone': take('let h: Hook | undefined; while ((h = list.shift())) { const g = h; g(o); }'),
+  'taken out: with a default': take('const h = list[0] ?? (() => {}); h(o);'),
+  'taken out: into an object': take(`const x = { go: map.get('x') ?? (() => {}) }; x.go(o);`),
+  'taken out: given to a function': take(`run(map.get('x'), o);`),
+  'taken out: by a function': take(`const h = find('x'); if (h) h(o);`),
+  'taken out: by a function for anything': take('const h = first(list); h(o);'),
+  'taken out: with call': take('list[0]!.call(undefined, o);'),
+  'taken out: with Reflect.apply': take('Reflect.apply(list[0]!, undefined, [o]);'),
+  'taken out: of a promise': take('const h = await later[0]; if (h) h(o);'),
+  'taken out: of a list of any': take('const h = loose[0]; if (h) h(o);'),
+  'taken out: of a list of any, given to a function': take('run(loose[0], o);'),
+  'taken out: a class': take('const Kind = kinds[0]!; new Kind(o);', `kinds.push(class { constructor(o: string) { again(o); } });\n`),
+  'taken out: in the function itself': f('const h = list[0]; if (h) h(order);', `import { list } from './hooks.js';\n`, KEEP, `import { on } from './hooks.js';\n${AG}on(again);\n`),
+  'taken out: in a class': ['lead to Shop.refund again', c(C(FIELD, `private readonly map = new Map<string, ${F}>();`, CB, `on(k: string, h: ${F}): void { this.map.set(k, h); }`, `private tell(k: string, o: string): void { const h = this.map.get(k); if (h) h(o); }`, M(SEEN(`this.tell('x', order);`))), `${ONE}${AGAIN}shop.on('x', again);\n`), p()],
+  'taken out: right: a format for a number': calm(`const f = formats['eur']; if (f) console.log(o, f(3));`, 'const formats: Record<string, (n: number) => string> = { eur: (n) => `${n}` };\n'),
+  'taken out: right: a log that is made': calm('log(o); bound(o);', `const make = (p: string) => (t: string): void => { console.log(p, t); };\nconst log = make('shop'), bound = console.log.bind(console);\n`),
+  'taken out: right: a log of a package': calm(`log('refund %s', o);`, `import { debug } from 'debug';\nconst log = debug('shop');\n`, { 'debug.d.ts': `declare module 'debug' { export interface Log { (f: any, ...a: any[]): void; enabled: boolean } export function debug(n: string): Log }\n` }),
+  'taken out: right: texts and numbers': calm('const n = names[0]; if (n) console.log(n, sizes.get(o));', `const names = ['a'], sizes = new Map<string, number>();\n`),
   'alias: a list': f(RUN, IH, LIST, `${IH}${AG}const list = hooks;\nlist.push(again);\n`),
   'alias: a list, given to a function': f(RUN, IH, LIST, `${IH}${AG}const add = (l: (${F})[]): void => { l.push(again); };\nadd(hooks);\n`),
   'alias: a bus of a package': f('bus.emit(order);', IB, BUS, `${IB}${AG}const events = bus;\nevents.on(again);\n`),

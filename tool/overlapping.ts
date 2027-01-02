@@ -1404,7 +1404,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       if (ts.isSourceFile(x) || been.includes(x)) return; const of = up(x).parent; add((x as ts.FunctionDeclaration).name ?? (ts.isVariableDeclaration(of) ? of.name : undefined)); for (const d of callsOf(x)) holds(d, [...been, x]);
     };
     if (!around) for (const c of calls) holds(c);
-    const { couldRun, unseen: byItself, isClear } = hooks({ checker, program, project, symbolOf, strip, up, isType, hasBody: isBody, entry: [plain ? entryFn : handler, ...(maker ? [maker] : [])] });
+    const { couldRun, takenOut, unseen: byItself, isClear } = hooks({ checker, program, project, symbolOf, strip, up, isType, hasBody: isBody, entry: [plain ? entryFn : handler, ...(maker ? [maker] : [])] });
     // What belongs to an object of the class is a function of its own here: `shop.on` is `this_on`
     const ownOf = (n: ts.Node, s: ts.Symbol | undefined): ts.Node[] => {
       const t = (n as ts.Identifier).text; if (!turned || !maker || !turned.known.has(t) || !(ts.isPropertyAccessExpression(n.parent) || ts.isElementAccessExpression(n.parent) || ts.isBindingElement(n.parent))) return []; const type = entrySymbol && checker.getDeclaredTypeOfSymbol(entrySymbol), of = checker.getNonNullableType(checker.getTypeAtLocation(ts.isBindingElement(n.parent) ? n.parent.parent : n.parent.expression));
@@ -1422,7 +1422,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const isName = (n: ts.Node): boolean => (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && !isType(n), leads = (from: ts.Node): boolean => {
       if (been.has(from)) return false; been.add(from); let yes = false;
       walk(from, (n) => {
-        if (yes) return; if (isOdd(n)) yes = some(couldRun(strip(n.expression))); if (yes || !isName(n)) return; const s = symbolOf(n); if (turned && (n as ts.Identifier).text === turned.self) yes = true;
+        if (yes) return; yes = (isOdd(n) && some(couldRun(strip(n.expression)))) || some(takenOut(n)); if (yes || !isName(n)) return; const s = symbolOf(n); if (turned && (n as ts.Identifier).text === turned.self) yes = true;
         if (!yes && s && mine.has(s)) yes = true; if (yes) return; const own = ownOf(n, s); if (own.some((d) => (d as ts.FunctionDeclaration).name!.text === turned!.self)) { yes = true; return; } yes = some(own) || (!isKnown(n) && some(couldRun(n)));
         if (!yes && isWhole(n)) yes = true;
         for (const d of s?.declarations ?? []) {
@@ -1432,7 +1432,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       }); return yes;
     };
     const again = (n: ts.Node) => stop(`this can lead to ${theEntry} again${by && by.getSourceFile() !== n.getSourceFile() ? `, by way of ${where(by)}` : ''}, and then it runs once more in the middle of this request`, n);
-    for (const f of plain ? readFns : [handler]) ts.forEachChild(f, (part) => walk(part, (n) => { if (isOdd(n) ? some(couldRun(strip(n.expression))) : isName(n) && n !== itself && leads(n)) again(n); })); for (const n of byItself) if (leads(n)) again(n);
+    for (const f of plain ? readFns : [handler]) ts.forEachChild(f, (part) => walk(part, (n) => { if ((isOdd(n) && some(couldRun(strip(n.expression)))) || some(takenOut(n)) || (isName(n) && n !== itself && leads(n))) again(n); })); for (const n of byItself) if (leads(n)) again(n);
   }
   // nothing that matters was left out, anywhere
   const ofAnother = (n: ts.Node): boolean => { // `s.bank.refund(order)`, where `s` isn't what the function around was given: that `const bank = o.bank` was looked at already
