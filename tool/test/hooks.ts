@@ -1,0 +1,74 @@
+// A function that is called in the middle of a request and leads back to the one that is proved: see `tool/hooks.ts`. Each program here pays twice, but for those called "right".
+//   node tool/test/hooks.ts
+import { type C as Case, runCases } from './projects.ts';
+
+type Files = Record<string, string>; type One = [want: string, files: Files, settings: object];
+const F = '(o: string) => void', PLAIN = `export const bank = { refund: async (o: string): Promise<void> => { console.log('paid', o); } };\n`, EP = { 'seen.has': 'has', 'seen.add': 'mark', 'bank.refund': 'pay' }, ES = { 'this.seen.has': 'has', 'this.seen.add': 'mark', 'this.bank.refund': 'pay' };
+const p = (effects: Files = ES, f = 'Shop.refund') => ({ claim: 'once', entry: { file: 'src/a.ts', function: f }, effects });
+const PK = { 'node_modules/emitter/package.json': '{"name":"emitter","types":"index.d.ts"}', 'node_modules/emitter/index.d.ts': `export interface Bus { on(f: ${F}): void; emit(o: string): void }\nexport declare const bus: Bus;\nexport declare function createBus(): Bus;\nexport declare function subscribe(f: ${F}): void;\nexport declare function publish(o: string): void;\n` };
+const AG = `let n = 0;\nconst again = (o: string): void => { if (n++ === 0) void refund(o); };\n`, R = `import { refund } from './a.js';\n`;
+// `mid` stands between looking and remembering, `own` is `hooks.ts`, and `b` is another file
+const f = (mid: string, imp: string, own: string, b: string, args = 'order: string', more: Files = PK, want = 'lead to refund again'): One => [want, { things: PLAIN, ...(own ? { hooks: own } : {}), a: `${imp}import { bank } from './things.js';\nconst seen = new Set<string>();\nexport async function refund(${args}): Promise<string> {\n  if (seen.has(order)) return 'no';\n  ${mid}\n  seen.add(order);\n  await bank.refund(order);\n  return 'yes';\n}\n`, b: `${R}${b}`, ...more }, p(EP, 'refund')];
+const right = (mid: string, imp: string, own: string, b: string, args = 'order: string', more: Files = PK): One => f(mid, imp, own, b, args, more, 'proved');
+const LIST = `export const hooks: (${F})[] = [];\n`, RUN = 'for (const h of hooks) h(order);', IH = `import { hooks } from './hooks.js';\n`, BUS = `import { createBus } from 'emitter';\nexport const bus = createBus();\n`, IB = `import { bus } from './hooks.js';\n`;
+const DONE = `order: string, done: ${F}`, HK = `private readonly hooks: (${F})[] = [];`;
+const MOD = { 'types.d.ts': `declare module 'emitter' { export interface Bus { on(f: ${F}): void; emit(o: string): void } export const bus: Bus; export function subscribe(f: ${F}): void; export function publish(o: string): void }\n` }, WEB = { 'web.d.ts': `declare module 'web' { export interface Req { params: Record<string, string> } export interface Res { json(x: unknown): void } export interface App { post(at: string, h: (req: Req, res: Res) => unknown): void; log: { info(x: string): void } } export function web(): App }\n` };
+// methods of a class
+const FIELD = 'private readonly seen = new Set<string>();', CB = 'constructor(private readonly bank: Bank) {}', SEEN = (mid = '') => `if (this.seen.has(order)) return 'no';\n    ${mid ? `${mid}\n    ` : ''}this.seen.add(order);\n    await this.bank.refund(order);\n    return 'yes';`;
+const M = (b = SEEN(), a = 'order: string') => `async refund(${a}): Promise<string> {\n    ${b}\n  }`, C = (...parts: string[]) => `import type { Bank } from './things.js';\nexport class Shop {\n  ${parts.join('\n  ')}\n}\n`, ONE = `import { bank } from './things.js';\nimport { Shop } from './a.js';\nexport const shop = new Shop(bank);\n`;
+const AGAIN = `let n = 0;\nconst again = (o: string): void => { if (n++ === 0) void shop.refund(o); };\n`, c = (a: string, b = ONE, more: Files = {}): Files => ({ things: `export interface Bank { refund(o: string): Promise<void> }\ndeclare function connect<X>(): X;\nexport const bank: Bank = connect();\n`, a, b, ...more });
+
+// by what the language itself calls, such as a getter, and by Node.js
+const EVENTS = `import { EventEmitter } from 'node:events';\nexport class Bus extends EventEmitter {}\nexport const bus = new Bus();\nexport const hooks: (${F})[] = [];\nexport const tag = (_s: TemplateStringsArray, o: string): string => { for (const h of hooks) h(o); return o; };\nexport const box = { tag: (_s: TemplateStringsArray | undefined, o: string): void => { console.log(o); }, get now(): number { this.tag(undefined, 'a'); return 1; } };\nexport class Base { told(o: string): void { console.log(o); } hook: ${F} = (o) => { console.log(o); }; }\nexport class Child extends Base { override told(o: string): void { super.told(o); this.hook(o); } }\nexport const child = new Child();\nexport const loop = { *[Symbol.iterator](): Generator<number> { box.tag(undefined, 'a'); yield 1; } };\nexport const Odd = { [Symbol.hasInstance]: (): boolean => { box.tag(undefined, 'a'); return false; } };\nexport const box2 = { toString: (): string => { box.tag(undefined, 'a'); return ''; } };\n`;
+const NODE = { 'node.d.ts': `declare module 'node:events' { export class EventEmitter { on(e: string, f: (...a: any[]) => void): this; once(e: string, f: (...a: any[]) => void): this; emit(e: string, ...a: any[]): boolean } }\ndeclare const process: { on(e: string, f: (...a: any[]) => void): void; emit(e: string, ...a: any[]): boolean; nextTick(f: () => void): void };\ndeclare function structuredClone<X>(x: X): X;\n` };
+const hk = (mid: string, b: string, top = '', want = 'lead to Shop.refund again'): One => [want, { ...c(top + C(FIELD, CB, M(SEEN(mid))), ONE + b), bus: EVENTS, ...NODE }, p()];
+const CASES: Record<string, One> = {
+  'alias: a list': f(RUN, IH, LIST, `${IH}${AG}const list = hooks;\nlist.push(again);\n`),
+  'alias: a list, given to a function': f(RUN, IH, LIST, `${IH}${AG}const add = (l: (${F})[]): void => { l.push(again); };\nadd(hooks);\n`),
+  'alias: a bus of a package': f('bus.emit(order);', IB, BUS, `${IB}${AG}const events = bus;\nevents.on(again);\n`),
+  'alias: a bus, given to a function': f('bus.emit(order);', IB, BUS, `${IB}import type { Bus } from 'emitter';\n${AG}function listen(b: Bus): void { b.on(again); }\nlisten(bus);\n`),
+  'alias: a bus, given to a class': f('bus.emit(order);', IB, BUS, `${IB}import type { Bus } from 'emitter';\n${AG}class Listener { constructor(private readonly b: Bus) { this.b.on(again); } }\nnew Listener(bus);\n`),
+  'alias: a bus, from a function': f('bus.emit(order);', IB, `${BUS}export const getBus = () => bus;\n`, `import { getBus } from './hooks.js';\n${AG}getBus().on(again);\n`),
+  'alias: a part of an object': f('bus.emit(order);', IB, `${BUS}export const app = { events: bus };\n`, `import { app } from './hooks.js';\n${AG}const { events } = app;\nevents.on(again);\n`),
+  'alias: an object with a hook': f('hooks.f?.(order);', IH, `export const hooks: { f?: ${F} } = {};\n`, `${IH}${AG}const h: { f?: ${F} } = hooks;\nh.f = again;\n`),
+  'alias: an object with a hook, by the same type': f('hooks.f?.(order);', IH, `export interface H { f?: ${F} }\nexport const hooks: H = {};\n`, `import { hooks, type H } from './hooks.js';\n${AG}const h: H = hooks;\nh.f = again;\n`),
+  'package: functions that listen and tell': f('publish(order);', `import { publish } from 'emitter';\n`, '', `import { subscribe } from 'emitter';\n${AG}subscribe(again);\n`),
+  'package: one by name, one by the whole file': f('bus.emit(order);', `import { bus } from 'emitter';\n`, '', `import * as all from 'emitter';\n${AG}all.bus.on(again);\n`),
+  'put: a record of hooks': f('hooks.f?.(order);', IH, `export const hooks: Record<string, ${F}> = {};\n`, `${IH}${AG}const more: Record<string, ${F}> = { f: again };\nObject.assign(hooks, more);\n`),
+  'put: for of': f('hooks.f?.(order);', IH, `export const hooks: { f?: ${F} } = {};\n`, `${IH}${AG}for (hooks.f of [again]);\n`),
+  'put: console.log is another one': f('console.log(order);', '', '', `${AG}console.log = again;\n`),
+  'put: console, by assign': f('console.log(order);', '', '', `${AG}Object.assign(console, { log: again });\n`),
+  'put: a getter later': f('hooks.size;', IH, `export const hooks: { size?: number } = {};\n`, `${IH}${AG}Object.defineProperty(hooks, 'size', { get: () => { again('a'); return 1; } });\n`),
+  'order: bind': f('done(order);', '', '', `const go = refund.bind(undefined);\nvoid go('a', (x) => { void refund(x, () => {}); });\n`, DONE),
+  'order: call': f('done(order);', '', '', `void refund.call(undefined, 'a', (x) => { void refund(x, () => {}); });\n`, DONE),
+  'order: given to a function': f('done(order);', '', '', `const run = (r: typeof refund): void => { void r('a', (x) => { void refund(x, () => {}); }); };\nrun(refund);\n`, DONE),
+  'order: in an object': f('done(order);', '', '', `const api = { pay: refund };\nvoid api.pay('a', (x) => { void refund(x, () => {}); });\n`, DONE),
+  'order: Reflect.apply': f('done(order);', '', '', `void Reflect.apply(refund, undefined, ['a', (x: string) => { void refund(x, () => {}); }]);\n`, DONE),
+  'order: wrapped': f('done(order);', '', '', `const wrap = <A extends unknown[], X>(g: (...a: A) => X) => (...a: A): X => g(...a);\nconst go = wrap(refund);\nvoid go('a', (x) => { void refund(x, () => {}); });\n`, DONE),
+  'order: a value with toString': f('void `${note}`;', '', '', `void refund('a', { toString: () => { void refund('a', {}); return 'x'; } });\n`, 'order: string, note: {}'),
+  'class: another name inside': ['lead to Shop.refund again', c(C(FIELD, HK, "constructor(private readonly bank: Bank) { let n = 0; const l = this.hooks; l.push((o) => { if (n++ === 0) void this.refund(o); }); }", M(SEEN('for (const h of this.hooks) h(order);')))), p()],
+  'class: bind, with the request': ['lead to Shop.refund again', c(C(FIELD, CB, M(SEEN('done(order);'), DONE)), `${ONE}const go = shop.refund.bind(shop);\nvoid go('a', (x) => { void go(x, () => {}); });\n`), p()],
+  'class: an arrow function, taken out': ['lead to Shop.refund again', c(C(FIELD, CB, `refund = async (${DONE}): Promise<string> => {\n    ${SEEN('done(order);')}\n  };`), `${ONE}const { refund } = shop;\nvoid refund('a', (x) => { void refund(x, () => {}); });\n`), p()],
+  'class: a list of a list': ['lead to Shop.refund again', c(C(FIELD, `private readonly hooks: (${F})[][] = [[]];`, CB, 'first() { return this.hooks[0]!; }', M(SEEN('for (const l of this.hooks) for (const h of l) h(order);'))), `${ONE}${AGAIN}shop.first().push(again);\n`), p()],
+  'others: the same set after all': ['others can call `swap` too', c(C('private readonly seen: Set<string> = new Set();', CB, 'swap(v: { seen: Set<string> }): void { [v.seen] = [this.seen]; }', M()), ONE, { c: `import { shop } from './b.js';\nexport class Visits { seen = new Set<string>(); empty(): void { this.seen.clear(); } }\nexport const v = new Visits();\nshop.swap(v);\n` }), p()],
+  'declared module': f('bus.emit(order);', `import { bus } from 'emitter';\n`, '', `import { bus } from 'emitter';\n${AG}bus.on(again);\n`, undefined, MOD),
+  'declared module, functions': f('publish(order);', `import { publish } from 'emitter';\n`, '', `import { subscribe } from 'emitter';\n${AG}subscribe(again);\n`, undefined, MOD),
+  'declared const': f('bus.emit(order);', `import { bus } from './hooks.js';\n`, `export declare const bus: { on(f: ${F}): void; emit(o: string): void };\n`, `import { bus } from './hooks.js';\n${AG}bus.on(again);\n`),
+  'an interface, made elsewhere': f('bus.emit(order);', `import { bus } from './hooks.js';\n`, `export interface Bus { on(f: ${F}): void; emit(o: string): void }\nexport const bus = (globalThis as unknown as { bus: Bus }).bus;\n`, `import { bus } from './hooks.js';\n${AG}bus.on(again);\n`),
+  'a bus given with the request': f('bus.emit(order);', `import type { Bus } from 'emitter';\n`, '', `import { bus } from 'emitter';\n${AG}bus.on(again);\nvoid refund('a', bus);\n`, 'order: string, bus: Bus', MOD),
+  'right: request and answer': right('res.json(order);', `import type { Res } from 'web';\n`, '', `import { web } from 'web';\nconst app = web();\napp.post('/refund', (req, res) => refund(req.params['order']!, res));\n`, 'order: string, res: Res', WEB),
+  'right: a bus for others': right('bus.emit(order);', `import { bus } from 'emitter';\n`, '', `import { bus } from 'emitter';\nbus.on((o) => { console.log(o); });\nexport const go = (o: string) => refund(o);\n`, undefined, MOD),
+  'class: process.on': hk("process.emit('x', order);", `${AGAIN}process.on('x', again);\n`),
+  'class: an EventEmitter of its own class': hk("bus.emit('x', order);", `import { bus } from './bus.js';\n${AGAIN}bus.on('x', again);\n`, `import { bus } from './bus.js';\n`),
+  'class: a tagged template': hk('tag`x${order}`;', `import { hooks } from './bus.js';\n${AGAIN}hooks.push(again);\n`, `import { tag } from './bus.js';\n`),
+  'class: a tag that is set': hk('box.tag`${order}`;', `import { box } from './bus.js';\n${AGAIN}box.tag = (_s, o) => again(o);\n`, `import { box } from './bus.js';\n`),
+  'class: super of another class': hk('new Child().told(order);', `import { Base } from './bus.js';\n${AGAIN}Base.prototype.told = again;\n`, `import { Child } from './bus.js';\n`),
+  'class: super, a field': hk('child.told(order);', `import { child } from './bus.js';\n${AGAIN}child.hook = again;\n`, `import { child } from './bus.js';\n`),
+  'class: a getter': hk('void box.now;', `import { box } from './bus.js';\n${AGAIN}box.tag = (_s, o) => again(o);\n`, `import { box } from './bus.js';\n`),
+  'class: an iterator': hk('for (const x of loop) void x;', `import { box } from './bus.js';\n${AGAIN}box.tag = () => again('a');\n`, `import { loop } from './bus.js';\n`),
+  'class: instanceof with hasInstance': hk('if ((order as unknown) instanceof (Odd as any)) return order;', `import { box } from './bus.js';\n${AGAIN}box.tag = () => again('a');\n`, `import { Odd } from './bus.js';\n`),
+  'class: a text made of an object': hk('String(box2);', `import { box } from './bus.js';\n${AGAIN}box.tag = () => again('a');\n`, `import { box2 } from './bus.js';\n`),
+  'class: right: a message on exit': hk('console.log(order);', `process.on('exit', () => { console.log('bye'); });\nexport const go = (o: string) => shop.refund(o);\n`, '', 'proved'),
+  'class: right: a tagged text': hk('console.log(String.raw`x${order}`);', `export const go = (o: string) => shop.refund(o);\n`, '', 'proved'),
+};
+await runCases(Object.entries(CASES).map(([what, [want, files, settings]]): Case => [what, want, files, settings]));

@@ -21,7 +21,7 @@ export async function runCases(L: C[]): Promise<never> {
     L.forEach(([what, , files, set = {}], i) => {
       const { extra = {}, outside, include, options, ...rest } = set as { extra?: Record<string, string>; outside?: string; include?: string[]; options?: object }, project = path.join(dir, `${i}`), put = (f: string, t: string) => { fs.mkdirSync(path.dirname(path.join(project, f)), { recursive: true }); fs.writeFileSync(path.join(project, f), t); };
       put('package.json', '{ "type": "module" }'); put('tsconfig.json', JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, noEmit: true, types: [], jsx: 'preserve', ...options }, include }));
-      for (const [f, t] of Object.entries({ ...files, ...extra })) put(`src/${f.includes('.') ? f : `${f}.ts`}`, t); if (outside) put('lib/z.ts', outside);
+      for (const [f, t] of Object.entries({ ...files, ...extra })) put(f.startsWith('node_modules/') ? f : `src/${f.includes('.') ? f : `${f}.ts`}`, t); if (outside) put('lib/z.ts', outside);
       try {
         const t = translate(path.join(project, 'awaitproof.json'), undefined, { claim: 'once', entry: { file: 'src/a.ts', function: 'refund' }, effects: { 'db.claim': 'take', 'bank.refund': 'pay' }, ...rest, namespace: `V${i}` });
         lines.push(...t.lean.replace(/^import .*$/gm, '').split('\n'), ...t.theorem!.replace('theorem holds', `theorem t${i}`).split('\n'), `#print axioms t${i}`);

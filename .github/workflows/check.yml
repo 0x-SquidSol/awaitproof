@@ -28,6 +28,7 @@ jobs:
       - run: node tool/test/nan.ts
       - run: node tool/test/plain.ts
       - run: node tool/test/classes.ts
+      - run: node tool/test/hooks.ts
       - name: With the real Express, Hono and Fastify
         run: |
           npm ci --prefix tool/test/servers --ignore-scripts
