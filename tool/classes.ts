@@ -8,7 +8,7 @@ import ts from 'typescript';
 
 /** `files`: the texts that take the place of those on the disk, by their path. `from`: where in the entry's file something stood before. `self`: what the method is called in there, and `called` in the settings. `known`: what the class has. */
 export type Turned = { files: Map<string, string>; file: string; from: (at: number) => number; self: string; called: string; known: Set<string> };
-type Ask = { program: ts.Program; project: ts.SourceFile[]; others: ts.SourceFile[]; file: ts.SourceFile; root: string; entry: string; effects: string[]; looks: string[]; harmless: string[]; stop: (why: string, n?: ts.Node) => never };
+type Ask = { program: ts.Program; project: ts.SourceFile[]; others: ts.SourceFile[]; file: ts.SourceFile; root: string; entry: string; effects: string[]; looks: string[]; harmless: string[]; isGlobal: (name: string) => boolean; stop: (why: string, n?: ts.Node) => never };
 
 /** What `this.db.claim` in the settings is called in the function, and the other way round. */
 export const inFunction = (p: string): string => p.replace(/^this\.#/, 'this_$').replace(/^this\./, 'this_');
@@ -30,10 +30,10 @@ export const onlyAsks = (n: ts.Node): boolean => {
 
 /** Why this method can't be checked, whatever the settings say, and where. `init` looks at this before it asks anything. */
 export function unfit(a: Pick<Ask, 'program' | 'project' | 'file' | 'root' | 'entry'>): { why: string; n: ts.Node } | undefined {
-  const found: { why: string; n: ts.Node }[] = [], stopped = new Error(); try { asFunction({ ...a, others: [], effects: [], looks: [], harmless: [], stop: (why, n) => { found.push({ why, n: n ?? a.file }); throw stopped; } }); } catch (e) { if (e !== stopped) throw e; } return found[0];
+  const found: { why: string; n: ts.Node }[] = [], stopped = new Error(); try { asFunction({ ...a, others: [], effects: [], looks: [], harmless: [], isGlobal: () => false, stop: (why, n) => { found.push({ why, n: n ?? a.file }); throw stopped; } }); } catch (e) { if (e !== stopped) throw e; } return found[0];
 }
 
-export function asFunction({ program, project, others, file, root, entry, effects, looks, harmless, stop }: Ask): Turned {
+export function asFunction({ program, project, others, file, root, entry, effects, looks, harmless, isGlobal, stop }: Ask): Turned {
   const checker = program.getTypeChecker(), cls = classIn(file, entry)!, name = cls.name!.text, method = entry.split('.').slice(1).join('.'), text = file.text;
   const symbolOf = (n: ts.Node): ts.Symbol | undefined => { const s = ts.isIdentifier(n) && ts.isShorthandPropertyAssignment(n.parent) ? checker.getShorthandAssignmentValueSymbol(n.parent) : checker.getSymbolAtLocation(n); return s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s; };
   const self = checker.getSymbolAtLocation(cls.name!)!, members = cls.members.filter((m) => !ts.isSemicolonClassElement(m));
@@ -156,7 +156,7 @@ export function asFunction({ program, project, others, file, root, entry, effect
       if (!d?.body) return true; if (!ts.isBlock(d.body)) return ask(d.body); let yes = false; walk(d.body, (n) => { if ((ts.isReturnStatement(n) && n.expression && ask(n.expression)) || (ts.isYieldExpression(n) && n.expression && mayHold(n.expression))) yes = true; }); return yes;
     }
     if (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) { if (loose(typeAt(x.expression))) return mayHold(x.expression); return outside(ts.isPropertyAccessExpression(x) ? symbolOf(x.name)?.declarations?.[0] : undefined) ? away : true; }
-    const s = ts.isIdentifier(x) ? symbolOf(x) : undefined, d = s?.declarations?.[0]; if (ts.isIdentifier(x) && !d) return away; /* nobody declares it, such as `process` without its types */ if (!s || !d) return true; let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent; if (outside(d)) return away; const uses = calls.get(s) ?? [];
+    const s = ts.isIdentifier(x) ? symbolOf(x) : undefined, d = s?.declarations?.[0]; if (ts.isIdentifier(x) && !d) return away || isGlobal(x.text); /* nobody declares it, such as `process` without its types, or `shop` after `globalThis.shop = shop` */ if (!s || !d) return true; let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent; if (outside(d)) return away; const uses = calls.get(s) ?? [];
     if (ts.isVariableDeclaration(of)) { if (ts.isCatchClause(of.parent)) return away; if (ts.isForOfStatement(of.parent.parent)) return mayHold(of.parent.parent.expression); if (!of.initializer || uses.some((n) => isSet(n) && n !== d && (n.parent as { name?: ts.Node }).name !== n)) return true; if (of !== d) return mayHold(of.initializer); return ask(of.initializer); }
     if (!ts.isParameter(of) || of.dotDotDotToken) return true; const f = of.parent, i = f.parameters.indexOf(of), at = f.parent, fromList = (c: ts.Node): boolean | undefined => { // `list.map((x) => …)`, and `list.map(f)`
       const g = ts.isCallExpression(c) && ts.isPropertyAccessExpression(c.expression) && outside(checker.getResolvedSignature(c)?.declaration) && program.isSourceFileDefaultLibrary(checker.getResolvedSignature(c)!.declaration!.getSourceFile()) ? c.expression.expression : undefined; return g && (mayHold(g) || (c as ts.CallExpression).arguments.some((a) => !typeAt(a).getCallSignatures().length && mayHold(a)));

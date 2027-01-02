@@ -3,16 +3,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
+import { type Globals, globalsOf, usesGlobal } from './globals.ts';
 import { isUnclear, type Load, loadsOf } from './loads.ts';
 
 const ANY = 'awaitproof:any-', SKIP = new Set(['node_modules', '.git', '.lake', '.next', '.nuxt', '.svelte-kit', '.turbo', '.cache', '.yarn', '.vercel']), JS = /\.[cm]?jsx?$/;
-type Ask = { root: string; tsconfig: ts.ParsedCommandLine; known: Set<string>; isIgnored: (file: string) => boolean; read: (file: string) => string | undefined };
+type Ask = { root: string; tsconfig: ts.ParsedCommandLine; known: Set<string>; sources: readonly ts.SourceFile[]; isIgnored: (file: string) => boolean; read: (file: string) => string | undefined };
 /** What one import can load. `from`, `to`: where it stands in the file. `at`, `end`: the same, in the text that TypeScript gets for a file that is left out. */
 export type Loaded = { from: number; to: number; at: number; end: number; files: string[]; whole: boolean };
-/** `files`: all that are left out. `using`: those that use the program, also by way of another one. `made`: what `tsc` makes, and from which file. `madeFrom`: the file that an import of something made stands for. `loads`: the imports in each file, also of the program, that don't say with a plain text what they load, and what that can be. `load`: the program with more files in it. */
-export type LeftOut = { files: string[]; using: string[]; made: Map<string, string>; madeFrom: (spec: string, name: string, to?: string) => string | undefined; loads: Map<string, Loaded[]>; load: (names: string[], host: ts.CompilerHost) => ts.Program };
+/** `files`: all that are left out. `using`: those that use the program, also by way of another one. `made`: what `tsc` makes, and from which file. `madeFrom`: the file that an import of something made stands for. `loads`: the imports in each file, also of the program, that don't say with a plain text what they load, and what that can be. `globals`: what the program puts where every file can use it. `load`: the program with more files in it. */
+export type LeftOut = { files: string[]; using: string[]; made: Map<string, string>; madeFrom: (spec: string, name: string, to?: string) => string | undefined; loads: Map<string, Loaded[]>; globals: Globals; load: (names: string[], host: ts.CompilerHost) => ts.Program };
 
-export function leftOut({ root, tsconfig, known, isIgnored, read }: Ask): LeftOut {
+export function leftOut({ root, tsconfig, known, sources, isIgnored, read }: Ask): LeftOut {
   const abs = (f: string) => path.resolve(root, f).replace(/\\/g, '/'), options: ts.CompilerOptions = { ...tsconfig.options, allowJs: true }, files: string[] = [], made = new Map<string, string>();
   // `dist/things.js` is `src/things.ts`, also if it isn't there now
   const outDir = tsconfig.options.outDir && abs(tsconfig.options.outDir), whole = { ...tsconfig, options: { ...tsconfig.options, configFilePath: abs('tsconfig.json') } };
@@ -53,7 +54,9 @@ export function leftOut({ root, tsconfig, known, isIgnored, read }: Ask): LeftOu
       if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require'))) add(n.arguments[0]); ts.forEachChild(n, look);
     }; look(f); return [name, to] as const;
   }));
-  const using = new Set<string>(); for (let size = -1; size !== using.size;) { size = using.size; for (const [name, to] of imports) if ([...to].some((x) => (known.has(x) && !x.includes('/node_modules/')) || using.has(x))) using.add(name); }
+  // `globalThis.shop = shop` in the program: then it takes no import to use it
+  const globals: Globals = { names: new Set(), any: false }, isOwn = new Set(own); if (files.length) for (const f of sources) if (isOwn.has(abs(f.fileName))) globalsOf(f, globals);
+  const using = new Set(files.filter((name) => usesGlobal(read(name) ?? '', globals))); for (let size = -1; size !== using.size;) { size = using.size; for (const [name, to] of imports) if ([...to].some((x) => (known.has(x) && !x.includes('/node_modules/')) || using.has(x))) using.add(name); }
 
   // A file of the program is read as before: if it imports JavaScript and tsconfig.json doesn't allow that, nothing is known about that.
   const anyFile = (x: string): string => abs(`${x.replace(':', '-')}.ts`), load = (names: string[], host: ts.CompilerHost): ts.Program => ts.createProgram(names, options, { ...host, getSourceFile: (f, v, ...r) => { const text = changed.get(f) ?? [...any].find(([, x]) => f === anyFile(x))?.[0]; return text === undefined ? host.getSourceFile(f, v, ...r) : ts.createSourceFile(f, text, v, true); }, resolveModuleNameLiterals: (specs, name, to, _, file) => specs.map((s) => {
@@ -62,5 +65,5 @@ export function leftOut({ root, tsconfig, known, isIgnored, read }: Ask): LeftOu
     if (inProgram) return at && JS.test(at) && !tsconfig.options.allowJs ? { resolvedModule: undefined } : found;
     const own = madeFrom(s.text, name, at); return own && own !== at ? { resolvedModule: { resolvedFileName: own, extension: path.extname(own), isExternalLibraryImport: false } } : found;
   }) });
-  return { files, using: [...using], made, madeFrom, loads: all, load };
+  return { files, using: [...using], made, madeFrom, loads: all, globals, load };
 }

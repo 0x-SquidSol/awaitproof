@@ -15,6 +15,7 @@ const PAY = `if (!Number.isFinite(n) || n <= 0) return 'no';\n    if (this.book.
 const BOXES = { 'node_modules/box/package.json': '{"name":"box","types":"index.d.ts"}', 'node_modules/box/index.d.ts': 'export interface Box<X> { item: X; more: Box<X[]> }\nexport interface Inner { name: string }\nexport interface Bag { inner: Inner; up: Bag }\nexport declare function keep(x: unknown): any;\n' };
 // a file that tsconfig.json leaves out: JavaScript, or a script in another folder
 const left = (js: string, want = 'tsconfig.json leaves this file out', more: Record<string, string> = {}, at = 'c.js', cls = C(CT, 'private async pay(o: string) { await this.bank.refund(o); }', M(GO.replace('this.bank.refund', 'this.pay')))): [string, Record<string, string>, object] => [want, c(cls, USE, { [at]: js, ...more }), p('Shop.refund', E, at.startsWith('..') ? { include: ['src'] } : {})];
+const puts = (b: string, js: string, want?: string, more: Record<string, string> = {}, at?: string): [string, Record<string, string>, object] => { const [w, files, set] = left(`${js}\n`, want, more, at); return [w, { ...files, b: `${files['b']}${b}\n` }, set]; };
 const SHOP = `import { shop } from './b.js';\n`, OWN = (js: string, want = 'tsconfig.json leaves'): [string, Record<string, string>, object] => [want, c(C(FIELD, CB, M(SEEN)), ONE, { 'c.js': js }), p('Shop.refund', ES)];
 const BP = { claim: 'limit', limit: 'this.max', entry: { file: 'src/a.ts', function: 'Shop.pay' }, effects: { 'this.book.given': 'count', 'this.book.add': 'add', 'this.bank.send': 'send' } };
 const looks = (more: string, b = '', want = 'proved', second = '', go = SEEN): [string, Record<string, string>, object] => [want, c(C(FIELD, CB, more, second, M(go)), ONE + b), p('Shop.refund', ES)];
@@ -228,6 +229,30 @@ const CASES: Record<string, [want: string, files: Record<string, string>, settin
   'left out: uses something else': left(`import { names } from './d.js';\nconsole.log({ ...names }, Object.values(names));\n`, 'proved', { d: 'export const names = { a: 1 };\n' }),
   'left out: empties its memory': OWN(`${SHOP}shop.seen.clear();\n`),
   'left out: makes another one, with new memory': OWN(`import { bank } from './things.js';\nimport { Shop } from './a.js';\nvoid new Shop(bank).refund('x');\n`),
+  // the program puts the object where each file can use it, and no import says so
+  'global: by its name': puts('(globalThis as any).shop = shop;', `shop.bank.refund('x');`),
+  'global: with `globalThis`': puts('(globalThis as any).shop = shop;', `globalThis.shop.bank.refund('x');`),
+  'global: by a key': puts(`(globalThis as any)['shop'] = shop;`, `globalThis['shop'].bank.refund('x');`),
+  'global: a private method': puts('(globalThis as any).shop ??= shop;', `shop.pay('x');`),
+  'global: by another name for it': puts('const g = globalThis as unknown as { shop: Shop };\ng.shop = shop;', `shop.bank.refund('x');`),
+  'global: with `Object.assign`': puts('Object.assign(globalThis, { shop });', `shop.bank.refund('x');`),
+  'global: with `defineProperty`': puts(`Object.defineProperty(globalThis, 'shop', { value: shop });`, `shop.bank.refund('x');`),
+  'global: under a name that isn\'t known': puts(`for (const k of ['shop']) (globalThis as any)[k] = shop;`, `shop.bank.refund('x');`),
+  'global: by a function': puts('const put = (to: any, x: unknown): void => { to.shop = x; };\nput(globalThis, shop);', `shop.bank.refund('x');`),
+  'global: in an object': puts('(globalThis as any).app = { shop };', `app.shop.bank.refund('x');`),
+  'global: declared': puts('declare global { var shop: Shop }\nglobalThis.shop = shop;', `shop.bank.refund('x');`),
+  'global: in a list': puts('[(globalThis as any).shop] = [shop];', `shop.bank.refund('x');`),
+  'global: by way of another file': puts('(globalThis as any).shop = shop;', `import { s } from './d.js';\ns.bank.refund('x');`, undefined, { 'd.js': 'export const s = globalThis.shop;\n' }),
+  'global: by a name that is set later': puts('let g: any;\ng = globalThis;\ng.shop = shop;', `shop.bank.refund('x');`),
+  'global: one of two': puts('const g = (globalThis || null) as any;\ng.shop = shop;', `shop.bank.refund('x');`),
+  'global: by what it says about itself': puts('const g = (globalThis as any).globalThis;\ng.shop = shop;', `shop.bank.refund('x');`),
+  'global: next to something else called that': puts('export const sum = (self: number): number => self + 1;\n(self as any).shop = shop;', `shop.bank.refund('x');`, undefined, { 'self.d.ts': 'declare var self: unknown;\n' }),
+  'global: kept in an object': puts('const o: any = {};\no.g = globalThis;\no.g.shop = shop;', `shop.bank.refund('x');`),
+  'global: a script in TypeScript': puts('(globalThis as any).shop = shop;', `(globalThis as any).shop.bank.refund('x');\nexport {};`, undefined, {}, '../scripts/fix.ts'),
+  'global: right: only calls the method': puts('(globalThis as any).shop = shop;', `globalThis.shop.refund('x');`, 'proved'),
+  'global: right: something else with that name': puts('(globalThis as any).shop = shop;', `const shop = { bank: { refund() {} } };\nshop.bank.refund('x');`, 'proved'),
+  'global: right: `const self = this`': puts('class Q { n = 0; go(): void { const self = this; self.n = 1; } }\nnew Q().go();', `const q = { bank: { refund() {} } };\nq.bank.refund('x');`, 'proved'),
+  'global: right: the program only looks there': puts('export const c = (globalThis as any).crypto, sum = (window: number): number => window + 1;', `const o = { bank: { refund() {} } };\no.bank.refund('x');`, 'proved'),
   // a limit
   'limit: set by JavaScript': ['tsconfig.json leaves this file out', { ...book(PAY, 'max = 5;'), 'c.js': `import { shop } from './b.js';\nshop.max = 9;\n` }, LIMIT],
   'limit: right': ['proved', book(PAY), LIMIT],
