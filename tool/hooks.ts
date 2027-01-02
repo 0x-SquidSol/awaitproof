@@ -15,7 +15,7 @@ type Ask = {
   entry: ts.Node[]; // the function itself, and the one around it: what is given to those is always kept
 };
 /** `couldRun`: for a name, or for what is called without one. `takenOut`: for what comes out of something without a name, as in `const h = hooks[0]`. `unseen`: what runs without a call in the code. `isClear`: each call that gives this parameter its value is seen, and what it gives is only called. */
-export type Hooks = { couldRun: (n: ts.Node) => ts.Node[]; takenOut: (n: ts.Node) => ts.Node[]; unseen: ts.Node[]; isClear: (p: ts.ParameterDeclaration) => boolean };
+export type Hooks = { couldRun: (n: ts.Node) => ts.Node[]; takenOut: (n: ts.Node) => ts.Node[]; unseen: ts.Node[]; isClear: (p: ts.ParameterDeclaration) => boolean; canBe: (of: ts.Type, t: ts.Type, name: string) => boolean };
 
 const F = ts.TypeFlags, ANY = F.Any | F.Unknown, walk = (n: ts.Node, f: (n: ts.Node) => void): void => { f(n); ts.forEachChild(n, (c) => walk(c, f)); };
 // Functions of JavaScript itself that call what they are given, and don't keep it. All others keep it, such as `list.push(f)`.
@@ -188,5 +188,7 @@ export function hooks({ checker, program, project, symbolOf, strip, up, isType, 
     }
     return [...(signatures(t).length || !signatures(t, true).length ? anyOf(t) : []), ...(signatures(t, true).length ? anyOf(t, true) : [])];
   };
-  return { couldRun, takenOut, unseen, isClear };
+  // Could the one that has `name` there be a `t`? By its type, or as one was given where that type is asked for: `const list: Refunds[] = [new Shop(…)]`
+  const canBe = (of: ts.Type, t: ts.Type, name: string): boolean => { const ids = typesIn(t); return isLoose(of) || memberIn(of, name).some((x) => ids.includes(x)); };
+  return { couldRun, takenOut, unseen, isClear, canBe };
 }

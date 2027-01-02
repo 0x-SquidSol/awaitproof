@@ -1398,15 +1398,20 @@ export function translate(configPath: string, readSource: (file: string) => stri
     const mine = new Set<ts.Symbol>(), been = new Set<ts.Node>(), add = (n: ts.Node | undefined) => { const s = n && symbolOf(n); if (s) mine.add(s); }, ofEvery = new Set(everyFile), callsOf = (f: ts.Node) => usesOf(f, everyFile).refs.map((r) => callee(r).parent).filter((c): c is ts.CallExpression => ts.isCallExpression(c)), calls = maker ? callsOf(maker) : [];
     if (entrySymbol && !around) mine.add(entrySymbol); add(itself); // to add the routes once more runs none of them
     const holds = (c: ts.Node, been: ts.Node[] = []): void => { // `const refund = make(…)`, also if it is made in a function: `const refund = build(…)`
-      let x: ts.Node = c; for (; !ts.isSourceFile(x) && !ts.isFunctionLike(x); x = x.parent) { if (ts.isVariableDeclaration(x)) walk(x.name, (n) => { if (ts.isIdentifier(n)) add(n); }); if (ts.isPropertyDeclaration(x) || ts.isPropertyAssignment(x)) add(x.name); }
+      let x: ts.Node = c; for (; !ts.isSourceFile(x) && !ts.isFunctionLike(x); x = x.parent) { if (ts.isVariableDeclaration(x)) walk(x.name, (n) => { if (ts.isIdentifier(n)) add(n); }); if (ts.isPropertyDeclaration(x) || ts.isPropertyAssignment(x)) add(x.name); if (ts.isBinaryExpression(x) && x.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && x.operatorToken.kind <= ts.SyntaxKind.LastAssignment) { const to = strip(x.left); add(ts.isPropertyAccessExpression(to) ? to.name : ts.isElementAccessExpression(to) ? to.argumentExpression : to); } }
       if (ts.isSourceFile(x) || been.includes(x)) return; const of = up(x).parent; add((x as ts.FunctionDeclaration).name ?? (ts.isVariableDeclaration(of) ? of.name : undefined)); for (const d of callsOf(x)) holds(d, [...been, x]);
     };
     if (!around) for (const c of calls) holds(c);
-    const { couldRun, takenOut, unseen: byItself, isClear } = hooks({ checker, program, project: everyFile, symbolOf, strip, up, isType, hasBody: isBody, entry: [plain ? entryFn : handler, ...(maker ? [maker] : [])] });
+    const { couldRun, takenOut, unseen: byItself, isClear, canBe } = hooks({ checker, program, project: everyFile, symbolOf, strip, up, isType, hasBody: isBody, entry: [plain ? entryFn : handler, ...(maker ? [maker] : [])] });
     // What belongs to an object of the class is a function of its own here: `shop.on` is `this_on`
     const ownOf = (n: ts.Node, s: ts.Symbol | undefined): ts.Node[] => {
       const t = (n as ts.Identifier).text; if (!turned || !maker || !turned.known.has(t) || !(ts.isPropertyAccessExpression(n.parent) || ts.isElementAccessExpression(n.parent) || ts.isBindingElement(n.parent))) return []; const type = entrySymbol && checker.getDeclaredTypeOfSymbol(entrySymbol), of = checker.getNonNullableType(checker.getTypeAtLocation(ts.isBindingElement(n.parent) ? n.parent.parent : n.parent.expression));
       if (!(of.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && !(!!type && checker.isTypeAssignableTo(type, of)) && !s?.declarations?.some((d) => ts.isInterfaceDeclaration(d.parent) && d.parent.name.text === config.entry.function && d.getSourceFile() === entryFile)) return []; const own = [`this_${t}`, `this_${t}_`, `this_${t}_set`], found: ts.Node[] = []; walk(maker.body!, (x) => { if ((ts.isFunctionDeclaration(x) || ts.isVariableDeclaration(x)) && x.name && ts.isIdentifier(x.name) && own.includes(x.name.text)) found.push(x); }); return found;
+    };
+    // `shop.refund`, if that is the method that is proved
+    const isMethod = (n: ts.Node): boolean => {
+      const t = (n as ts.Identifier).text, p = n.parent, on = ts.isBindingElement(p) && ts.isObjectBindingPattern(p.parent) ? p.parent : ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) ? p.expression : undefined; if (!turned || !entrySymbol || !on || n === on || t !== turned.called.split('.').slice(1).join('.') || isKnown(n)) return false;
+      return canBe(checker.getNonNullableType(checker.getTypeAtLocation(on)), checker.getDeclaredTypeOfSymbol(entrySymbol), t);
     };
     // what the settings explain: a store, and what is harmless
     const isKnown = (n: ts.Node): boolean => { let x = n; while (ts.isPropertyAccessExpression(x.parent) || ts.isNonNullExpression(x.parent)) x = x.parent; const p = ts.isCallExpression(x.parent) && x.parent.expression === x ? pathOf(x) : undefined; return !!p && (p in config.effects || p in config.paid || !!isHarmless(p)); };
@@ -1421,7 +1426,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       if (been.has(from)) return false; been.add(from); let yes = false;
       walk(from, (n) => {
         if (yes) return; yes = (isOdd(n) && some(couldRun(strip(n.expression)))) || some(takenOut(n)); if (yes || !isName(n)) return; const s = symbolOf(n); if (turned && (n as ts.Identifier).text === turned.self) yes = true;
-        if (!yes && s && mine.has(s)) yes = true; if (yes) return; const own = ownOf(n, s); if (own.some((d) => (d as ts.FunctionDeclaration).name!.text === turned!.self)) { yes = true; return; } yes = some(own) || (!isKnown(n) && some(couldRun(n)));
+        if (!yes && ((s && mine.has(s)) || isMethod(n))) yes = true; if (yes) return; const own = ownOf(n, s); if (own.some((d) => (d as ts.FunctionDeclaration).name!.text === turned!.self)) { yes = true; return; } yes = some(own) || (!isKnown(n) && some(couldRun(n)));
         if (!yes && isWhole(n)) yes = true;
         for (const d of s?.declarations ?? []) {
           if (yes || !ofEvery.has(d.getSourceFile()) || ts.isSourceFile(d)) continue; let of: ts.Node = d; while (ts.isBindingElement(of) || ts.isBindingName(of)) of = of.parent;

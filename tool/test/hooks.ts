@@ -36,7 +36,17 @@ const sub = (cls: string, want = 'lead to Shop.refund again', made = 'new My()',
 const WRITE = 'protected override write(m: string): void { again(m); }', NS = `import type { Writable as Log } from 'node:stream';`, NI = `import { Writable } from 'node:stream';`;
 // what leads back stands in JavaScript, which tsconfig.json leaves out
 const js = (text: string, more: Files = {}, b = 'export {};\n'): One => f(RUN, IH, LIST, b, undefined, { 'c.js': text, ...more }), JS_AGAIN = `let n = 0;\nconst again = (o) => { if (n++ === 0) void refund(o); };\n`;
+// the object that leads back is made later, or kept elsewhere
+const IR = 'interface Refunds { refund(o: string): Promise<unknown> }\n', late = (text: string, want = 'lead to Shop.refund again'): One => [want, c(tells(LOG_IN, 'info'), `${ONE.split('export const shop')[0]}let n = 0;\nconst hooks: (${F})[] = [], log = { info(o: string): void { for (const h of hooks) h(o); } };\n${IR}${text}\n`), p()], back = (e: string): string => `hooks.push((o) => { if (n++ === 0) void ${e}; });\n`;
 const CASES: Record<string, One> = {
+  'made later: a let': late(`let shop: Shop;\n${back('shop.refund(o)')}shop = new Shop(bank, log);`),
+  'made later: in an object': late(`const box: { shop?: Shop } = {};\n${back('box.shop?.refund(o)')}box.shop = new Shop(bank, log);`),
+  'made later: as an interface': late(`let shop: Refunds;\n${back('shop.refund(o)')}shop = new Shop(bank, log);`),
+  'made later: as any': late(`let shop: any;\n${back("shop['refund'](o)")}shop = new Shop(bank, log);`),
+  'made later: in a list': late(`const l: Refunds[] = [];\n${back('l[0]!.refund(o)')}l.push(new Shop(bank, log));`),
+  'made later: by a function': ['lead to make again', { things: PLAIN, hooks: `${LIST}export const tell = (order: string): void => { ${RUN} };\n`, a: `import { bank } from './things.js';\nimport { tell } from './hooks.js';\nexport function make() {\n  const seen = new Set<string>();\n  return async (order: string): Promise<void> => {\n    if (seen.has(order)) return;\n    tell(order);\n    seen.add(order);\n    await bank.refund(order);\n  };\n}\n`, b: `import { make } from './a.js';\nimport { hooks } from './hooks.js';\nlet n = 0, refund: (o: string) => Promise<void>;\n${back('refund(o)')}refund = make();\n` }, p(EP, 'make')],
+  'made later: right: nothing leads back': late('let shop: Shop;\nshop = new Shop(bank, log);\nhooks.push((o) => { console.log(o); });\nexport const go = (o: string) => shop.refund(o);', 'proved'),
+  'made later: right: another one with such a method': late(`const other: Refunds = { refund: async (o) => { console.log(o); } };\n${back('other.refund(o)')}export const shop = new Shop(bank, log);`, 'proved'),
   'sub class: of a logger': sub(`class My extends Logger { ${WRITE} }`),
   'sub class: of a sub class': sub(`class One extends Logger { name = 'x'; }\nclass My extends One { ${WRITE} }`, undefined, undefined, LOG_IN),
   'sub class: an arrow function': sub('class My extends Logger { protected override write = (m: string): void => { again(m); }; }'),
