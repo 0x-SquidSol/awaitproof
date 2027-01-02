@@ -11,10 +11,12 @@ export const FILE = 'awaitproof.json';
 export type Proof = Required<Pick<Given, 'entry' | 'effects'>> & Partial<Pick<Config, 'claim' | 'limit' | 'effectArgs' | 'harmless' | 'ignoreFiles' | 'files' | 'wholeProgram'>>;
 const KNOWN = ['claim', 'limit', 'entry', 'effects', 'effectArgs', 'harmless', 'ignoreFiles', 'files', 'wholeProgram'];
 /** `proved`: Lean checked the proof. `open`: there is none, and `after` are the calls after which it was lost, or none if that was at the start. `refused`: the tool can't read the
- *  code or the settings. `failed`: something else went wrong, so nothing is known. */
-export type Result = { name: string; proof: Proof } & ({ is: 'proved'; inMemory: string[] } | { is: 'open'; after: { call: string; at: string }[] } | { is: 'refused'; why: string } | { is: 'failed'; why: string });
+ *  code or the settings. `failed`: something else went wrong, so nothing is known: with Lean, or with the tool itself. */
+export type Result = { name: string; proof: Proof } & ({ is: 'proved'; inMemory: string[] } | { is: 'open'; after: { call: string; at: string }[] } | { is: 'refused'; why: string } | { is: 'failed'; of: 'Lean' | 'awaitproof'; why: string });
 /** Something that the person has to do before anything can be checked. */
 export class NotReady extends Error {}
+/** An error that the tool didn't expect: what it is, and where that was in the code of the tool, without the folders of this computer. */
+export const unexpected = (e: unknown): string => (e instanceof Error ? [`${e.name}: ${e.message}`, ...(e.stack ?? '').split('\n').filter((l) => /^\s+at /.test(l)).slice(0, 6).map((l) => `  ${l.trim().replace(/(at |\()(?:file:\/\/|[A-Za-z]:|\/).*[\\/]/, '$1')}`)].join('\n') : String(e));
 
 /** The proofs that stand in the settings of this project. */
 export function read(project: string): Map<string, Proof> {
@@ -88,13 +90,16 @@ async function one(project: string, name: string, proof: Proof, tools: () => Pro
   // Only if Lean says that there is a proof, and that nothing was taken for granted in it but the three axioms that all of Lean has.
   const used = /^'holds' depends on axioms: \[([^\]]*)\]/m.exec(out)?.[1]?.split(',').map((a) => a.trim());
   if (r?.code === 0 && used?.every((a) => ['propext', 'Classical.choice', 'Quot.sound'].includes(a))) return { name, proof, is: 'proved', inMemory };
-  return { name, proof, is: 'failed', why: out.replaceAll(file, `${name}.lean`).trim() || `Lean stopped with ${r?.code}` };
+  return { name, proof, is: 'failed', of: 'Lean', why: out.replaceAll(file, `${name}.lean`).trim() || `Lean stopped with ${r?.code}` };
 }
 
 /** Checks all of these, a few at the same time, and tells `done` about each one as soon as it is known. */
 export async function check(project: string, proofs: ReadonlyMap<string, Proof>, say: (text: string) => void, done: (r: Result) => void, keep?: string): Promise<Result[]> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awaitproof-')), all: Result[] = [], left = [...proofs]; let ready: Promise<{ lake: string; lean: string }> | undefined;
-  const work = async () => { for (let next; (next = left.shift());) { const r = await one(project, ...next, () => (ready ??= prepare(say)), dir, keep); all.push(r); done(r); } };
+  const work = async () => { for (let next; (next = left.shift());) { 
+    // An error that nobody expected is about this proof only: the others still get their answer.
+    const [name, proof] = next, r = await one(project, name, proof, () => (ready ??= prepare(say)), dir, keep).catch((e): Result => { if (e instanceof NotReady) throw e; return { name, proof, is: 'failed', of: 'awaitproof', why: unexpected(e) }; }); all.push(r); done(r);
+  } };
   try { await Promise.all(Array.from({ length: Math.max(1, Math.min(3, Math.floor(os.availableParallelism() / 4))) }, work)); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   return all;
 }

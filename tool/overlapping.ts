@@ -99,10 +99,16 @@ function ofClass(configPath: string, readSource: (file: string) => string | unde
   } catch (e) { if (e instanceof Refused) e.message = inClass(e.message); throw e; }
 }
 
+/** `tsconfig.json` of this folder, and what is wrong with it if TypeScript can't read it, or a file that it builds on. */
+export function readTsconfig(root: string): { tsconfig: ts.ParsedCommandLine; wrong?: string } {
+  const { config, error } = ts.readConfigFile(path.join(root, 'tsconfig.json').replace(/\\/g, '/'), ts.sys.readFile), tsconfig = ts.parseJsonConfigFileContent(config ?? {}, ts.sys, root), no = error ?? tsconfig.errors.find((e) => [5083, 6053, 18000].includes(e.code)); // the file isn't there, or it builds on itself
+  return { tsconfig, ...(no && { wrong: `tsconfig.json: ${ts.flattenDiagnosticMessageText(no.messageText, ' ')}` }) };
+}
+
 /** `given`: the settings, if they don't stand in a file of their own. `theorem`: for a ready-made claim, what has to be proved. `places`: where each call that matters stands. `turned`: for a method, its class as a function. */
 export function translate(configPath: string, readSource: (file: string) => string | undefined = () => undefined, given?: Given, turned?: Turned): Translated {
   const config = settings(configPath, given, !turned), theEntry = turned?.called ?? config.entry.function, ready = config.claim ? CLAIMS[config.claim] : undefined, root = path.resolve(path.dirname(configPath), config.root), abs = (f: string) => path.resolve(root, f).replace(/\\/g, '/');
-  const tsconfig = ts.parseJsonConfigFileContent(ts.readConfigFile(abs('tsconfig.json'), ts.sys.readFile).config, ts.sys, root);
+  const { tsconfig, wrong: noConfig } = readTsconfig(root);
   const ignored = (config.ignoreFiles ?? []).map((f) => abs(f).replace(/\/$/, '')), isIgnored = (f: string) => ignored.some((i) => f === i || f.startsWith(`${i}/`));
   const all = config.wholeProgram.flatMap((d) => ts.sys.readDirectory(abs(d), ['.ts', '.tsx', '.mts', '.cts'])).map((f) => f.replace(/\\/g, '/')).filter((f) => !isIgnored(f));
   const host = ts.createCompilerHost(tsconfig.options), real = host.getSourceFile.bind(host);
@@ -125,6 +131,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const orIgnore = (f: string): string => `If it never runs together with the program, such as a test, say so in the settings: "ignoreFiles": ${JSON.stringify([...(config.ignoreFiles ?? []), path.relative(root, f).replace(/\\/g, '/')])}`;
   function stop(why: string, n?: ts.Node): never { throw new Refused(n ? `${where(n)}: ${why}${isLeftOut(n) && !why.includes('"ignoreFiles"') ? `. tsconfig.json leaves this file out. ${orIgnore(n.getSourceFile().fileName)}` : ''}\n    ${textOf(n).split('\n')[0].slice(0, 140)}` : why); }
 
+  if (noConfig) stop(noConfig);
   if (!(tsconfig.options.strictNullChecks ?? tsconfig.options.strict)) stop('tsconfig.json needs "strict" or "strictNullChecks": without it the types don\'t say what can be missing');
 
   const settled = (t: ts.Type) => (checker as unknown as { getPromisedTypeOfPromise(t: ts.Type): ts.Type | undefined }).getPromisedTypeOfPromise(t); // TypeScript has it, and doesn't say so

@@ -2,11 +2,11 @@
 // The command `awaitproof`. The work is done in `init.ts`, which asks what has to hold, and in `check.ts`, which proves it.
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, FILE, NotReady, type Proof, read, type Result } from './check.ts';
+import { check, FILE, NotReady, type Proof, read, type Result, unexpected } from './check.ts';
 import { init } from './init.ts';
 import { ROLES, says, TWO_STEPS } from './words.ts';
 
-const GUIDE = 'https://github.com/0x-SquidSol/awaitproof/blob/main/GUIDE.md';
+const GUIDE = 'https://github.com/0x-SquidSol/awaitproof/blob/main/GUIDE.md', ISSUES = 'https://github.com/0x-SquidSol/awaitproof/issues';
 const HELP = `awaitproof proves things about your TypeScript, for any number of requests at the same time.
 
   awaitproof                   check this project. The first time, it asks what has to hold
@@ -19,12 +19,14 @@ const HELP = `awaitproof proves things about your TypeScript, for any number of 
 It ends with 0 if everything is proved, with 1 if something isn't, and with 2 if it couldn't be checked.
 Guide: ${GUIDE}`;
 
+const BROKEN = 'awaitproof itself stopped with an error', REPORT = `That is most likely a mistake in awaitproof, and not in your code.\n    Please tell us, with what stands here: ${ISSUES}`;
 const say = (text: string) => console.log(text), indent = (text: string, by = '    ') => text.split('\n').map((l) => (l ? by + l : l)).join('\n');
 
 function tell(r: Result): void {
   const p: Proof = r.proof, is = { proved: 'PROVED', open: 'NOT PROVED', refused: 'REFUSED', failed: 'FAILED' }[r.is];
   say(`\n${is}  ${r.name}`);
   if (r.is === 'refused') return say(`${indent(r.why)}\n\n    The tool doesn't know this, and doesn't guess. Nothing was checked. If your calls have changed, \`awaitproof init\` asks again. What the code has to look like: ${GUIDE}#what-the-code-has-to-look-like`);
+  if (r.is === 'failed' && r.of === 'awaitproof') return say(`    ${BROKEN}, so nothing is known about this one. ${REPORT}\n${indent(r.why, '      ')}`);
   if (r.is === 'failed') return say(`    Lean stopped with something unexpected, so nothing is known about this one:\n${indent(r.why.split('\n').slice(0, 20).join('\n'), '      ')}`);
   say(`    ${p.entry.file}, ${p.entry.function ?? p.entry.route}\n    ${r.is === 'open' ? 'What should hold: ' : ''}${says(p)}, however many requests come in at the same time, and however they end.`);
   if (r.is === 'proved') {
@@ -49,6 +51,7 @@ async function main(args: string[]): Promise<number> {
   const [command = fs.existsSync(path.join(project, FILE)) ? 'check' : 'init', ...names] = args;
   if (command === 'init') { if (names.length > 1) throw new NotReady('init takes one file'); names[0] = await init(project, names[0], say); }
   else if (command !== 'check') throw new NotReady(`there is no "${command}". See awaitproof --help`);
+  if (keep) try { fs.mkdirSync(path.resolve(keep), { recursive: true }); } catch (e) { throw new NotReady(`"--lean" needs a folder: ${(e as Error).message}`); }
   const all = read(project); for (const n of names) if (!all.has(n)) throw new NotReady(`${FILE} has no proof "${n}", only ${[...all.keys()].join(', ')}`);
   const results = await check(project, new Map([...all].filter(([n]) => !names.length || names.includes(n))), say, tell, keep && path.resolve(keep)), count = results.filter((r) => r.is === 'proved').length;
   say(`\n${count} of ${results.length} proved`);
@@ -56,4 +59,4 @@ async function main(args: string[]): Promise<number> {
   return count === results.length ? 0 : results.some((r) => r.is === 'open') ? 1 : 2;
 }
 
-try { process.exitCode = await main(process.argv.slice(2)); } catch (e) { if (!(e instanceof NotReady)) throw e; console.error(e.message); process.exitCode = 2; }
+try { process.exitCode = await main(process.argv.slice(2)); } catch (e) { console.error(e instanceof NotReady ? e.message : `${BROKEN}. ${REPORT}\n${indent(unexpected(e), '      ')}`); process.exitCode = 2; }

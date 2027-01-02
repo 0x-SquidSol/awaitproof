@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import ts from 'typescript';
 import { FILE, NotReady, type Proof, read } from './check.ts';
-import { CLAIMS, once } from './overlapping.ts';
+import { CLAIMS, once, readTsconfig } from './overlapping.ts';
 import { functionIn, routesIn } from './routes.ts';
 import { ROLES } from './words.ts';
 
@@ -60,7 +60,7 @@ const short = (n: ts.Node) => { const t = n.getText().replace(/\s+/g, ' '); retu
 export async function init(project: string, only: string | undefined, say: (text: string) => void): Promise<string> {
   const config = path.join(project, 'tsconfig.json'); if (!fs.existsSync(config)) throw new NotReady('There is no tsconfig.json here. Run this in the folder of a TypeScript project.');
   const had = fs.existsSync(path.join(project, FILE)) ? read(project) : new Map<string, Proof>();
-  const settings = ts.parseJsonConfigFileContent(ts.readConfigFile(config, ts.sys.readFile).config, ts.sys, project), chosen = only && path.resolve(project, only).replace(/\\/g, '/');
+  const { tsconfig: settings, wrong } = readTsconfig(project); if (wrong) throw new NotReady(wrong); const chosen = only && path.resolve(project, only).replace(/\\/g, '/');
   if (chosen && !fs.existsSync(chosen)) throw new NotReady(`There is no file ${only}.`);
   const program = ts.createProgram(chosen ? [...new Set([...settings.fileNames, chosen])] : settings.fileNames, settings.options), checker = program.getTypeChecker();
   const files = program.getSourceFiles().filter((f) => !f.isDeclarationFile && !program.isSourceFileFromExternalLibrary(f) && (!chosen || path.resolve(f.fileName) === path.resolve(chosen)));

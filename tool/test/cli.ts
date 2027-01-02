@@ -190,6 +190,14 @@ export declare const app: { get(path: string, h: Handler): void; post(path: stri
     fs.mkdirSync(path.join(dir, 'projects/bare'), { recursive: true }); const bare = await run('bare', { 'tsconfig.json': '' }); want('no tsconfig.json', bare, 2, 'There is no tsconfig.json');
     for (const [c, { calls }] of Object.entries(CLAIMS)) say(Object.keys(calls).join() === Object.keys(ROLES[c]).join() && Object.entries(calls).every(([n, x]) => x.takes.length === ROLES[c][n].told.length), `there are words for each call of "${c}"`);
   },
+  async () => {
+    // A file that is too deep for the tool: an error that it doesn't expect. The other proofs still get their answer, and it doesn't end as if something isn't proved.
+    const deep = { 'src/refunds.ts': example('refunds'), 'src/deep.ts': `export const n = ${Array(20000).fill('1').join(' + ')};\n` }, both = { ...deep, 'awaitproof.json': file({ broken: REFUNDS, fine: { ...REFUNDS, ignoreFiles: ['src/deep.ts'] } }) };
+    const broken = await run('broken', both); want('an error of the tool itself', broken, 2, 'FAILED  broken', 'awaitproof itself stopped with an error', 'RangeError', 'awaitproof/issues', 'PROVED  fine', '1 of 2 proved'); say(!broken.out.includes(path.dirname(cli)) && !broken.out.includes(path.dirname(cli).replace(/\\/g, '/')), 'and it names no folder of this computer', broken.out);
+    want('the same while it asks', await run('broken-init', deep, ['init', 'src/deep.ts']), 2, 'awaitproof itself stopped with an error', 'RangeError');
+    const half = { 'src/refunds.ts': example('refunds'), 'tsconfig.json': '{ "compilerOptions": {', 'awaitproof.json': file({ refunds: REFUNDS }) }; want('a tsconfig.json that can\'t be read', await run('half', half), 2, 'REFUSED  refunds', "tsconfig.json: '}' expected"); want('and init with it', await run('half', half, ['init']), 2, "tsconfig.json: '}' expected");
+    want('a tsconfig.json that builds on one that isn\'t there', await run('half', { 'tsconfig.json': '{ "extends": "./base.json" }' }), 2, 'tsconfig.json: Cannot read file', 'base.json'); want('--lean with a file', await run('half', {}, ['check', '--lean', 'src/refunds.ts']), 2, '"--lean" needs a folder');
+  },
 ];
 try {
   // The first two begin with an empty cache at the same time, so both want to make Lean's side of it.
