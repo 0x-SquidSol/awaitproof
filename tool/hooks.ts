@@ -5,6 +5,7 @@
 //   f(…)          if `f` is a parameter or a variable that gets its value later: every function that is kept somewhere, if it can be called like this
 //   bus.emit(…)   if `bus` comes from a package: every function that the same package was given
 import ts from 'typescript';
+import { hidden, isVague } from './hidden.ts';
 
 /** `e`: the function. `from`: the packages that have it. `unnamed`: it was put into an object under a name that isn't known, as in `hooks[key] = f`. */
 type Kept = { e: ts.Node; from: string[]; unnamed?: boolean };
@@ -26,7 +27,7 @@ const BY_ITSELF = /^(toString|valueOf|toJSON|then)$/, LISTENS = /^(addEventListe
 const DEFINES = /^(create|defineProperty|defineProperties|setPrototypeOf)$/;
 
 export function hooks({ checker, program, project, symbolOf, strip, up, isType, hasBody, entry }: Ask): Hooks {
-  const mine = new Set(project), typeAt = new Map<ts.Node, ts.Type>(), typeOf = (n: ts.Node): ts.Type => { let t = typeAt.get(n); if (!t) typeAt.set(n, t = checker.getNonNullableType(checker.getTypeAtLocation(n))); return t; }, isOutside = (d: ts.Node | undefined) => !!d && !mine.has(d.getSourceFile());
+  const mine = new Set(project), typeAt = new Map<ts.Node, ts.Type>(), typeOf = (n: ts.Node): ts.Type => { let t = typeAt.get(n); if (!t) { const all = checker.getTypeAtLocation(n); typeAt.set(n, t = all.flags & F.Unknown ? all : checker.getNonNullableType(all)); } return t; }, isOutside = (d: ts.Node | undefined) => !!d && !mine.has(d.getSourceFile());
   const signatures = (t: ts.Type, made = false): readonly ts.Signature[] => (t.isUnionOrIntersection() ? t.types.flatMap((x) => signatures(x, made)) : checker.getSignaturesOfType(checker.getBaseConstraintOfType(t) ?? t, made ? ts.SignatureKind.Construct : ts.SignatureKind.Call)), isFunction = (t: ts.Type): boolean => signatures(t).length > 0 || signatures(t, true).length > 0 || (t.symbol?.name === 'Function' && isOutside(t.symbol.declarations?.[0]));
   // The package that something comes from. Of Node, the file, such as `node:events`. Of JavaScript and the browser, only what listens or tells.
   const packageOf = (d: ts.Node | undefined, name = ''): string[] => {
@@ -138,7 +139,7 @@ export function hooks({ checker, program, project, symbolOf, strip, up, isType, 
     const does = isObjects(n); if (does === 'Proxy') unseen.push(...((n as ts.NewExpression).arguments ?? [])); else if (does && DEFINES.test(does)) unseen.push(...(n as ts.CallExpression).arguments.slice(1)); if (does === 'set' || does === 'fromEntries') { const by = does === 'set' ? undefined : typeOf(n).getStringIndexType(); if (!by || isLoose(by) || isFunction(checker.getNonNullableType(by))) anyName = true; }
     if (ts.isCallExpression(n) && /(^|\.)assign$/.test(n.expression.getText()) && n.arguments[0] && !fromPackage(typeOf(n.arguments[0])).length && typeOf(n.arguments[0]).symbol?.declarations?.every(isOutside)) unseen.push(...n.arguments.slice(1)); // `Object.assign(console, { log: … })`
     if (!ts.isExpression(n) || isPlace(n) || ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) || ts.isConditionalExpression(n) || n.kind === ts.SyntaxKind.ThisKeyword || ts.isOmittedExpression(n) || ts.isSpreadElement(n)) return;
-    const given = (ts.isCallExpression(n.parent) || ts.isNewExpression(n.parent)) && n.parent.expression !== n, t = ts.isIdentifier(n) && ts.isShorthandPropertyAssignment(n.parent) ? checker.getTypeOfSymbol(symbolOf(n) ?? checker.getSymbolAtLocation(n)!) : typeOf(n); if (isFunction(t) || t.flags & ANY || (given && !(t.flags & (F.StringLike | F.NumberLike | F.BooleanLike | F.BigIntLike | F.Null | F.Undefined | F.VoidLike)) && isPackages(checker.getResolvedSignature(n.parent as ts.CallExpression)?.declaration))) keep(n, up(n));
+    const given = (ts.isCallExpression(n.parent) || ts.isNewExpression(n.parent)) && n.parent.expression !== n, t = ts.isIdentifier(n) && ts.isShorthandPropertyAssignment(n.parent) ? checker.getTypeOfSymbol(symbolOf(n) ?? checker.getSymbolAtLocation(n)!) : typeOf(n); if (isFunction(t) || isVague(t) || (ts.isAsExpression(n.parent) && isFunction(typeOf(n.parent))) || (given && !(t.flags & (F.StringLike | F.NumberLike | F.BooleanLike | F.BigIntLike | F.Null | F.Undefined | F.VoidLike)) && isPackages(checker.getResolvedSignature(n.parent as ts.CallExpression)?.declaration))) keep(n, up(n));
   });
 
   // ---- what could it be? ----
@@ -161,14 +162,16 @@ export function hooks({ checker, program, project, symbolOf, strip, up, isType, 
   const ids = new Map<ts.Type, number>(), id = (t: ts.Type): number => ids.get(t) ?? (ids.set(t, ids.size), ids.size - 1), shapes = new Map<ts.Type, string>(), answers = new Map<string, boolean>();
   const shapeOf = (t: ts.Type): string => { let k = shapes.get(t); if (k === undefined) shapes.set(t, k = [false, true].map((made) => signatures(t, made).map((g) => `(${g.parameters.map((p) => { const d = p.valueDeclaration; return `${id(checker.getTypeOfSymbol(p))}${d && ts.isParameter(d) ? (d.dotDotDotToken ? '*' : d.questionToken || d.initializer ? '?' : '') : '!'}`; }).join()})`).join('')).join('/')); return k; };
   const fitsCall = (f: ts.Type, called: ts.Type, made: boolean, open: boolean): boolean => { const k = `${shapeOf(f)}>${shapeOf(called)}>${made}${open}`; let yes = answers.get(k); if (yes === undefined) answers.set(k, yes = fitting(f, called, made, open)); return yes; };
-  const canCall = (e: ts.Node, called: ts.Type, made: boolean): boolean => fitsCall(typeOf(e), called, made, !isPassed(e));
+  const once = <X,>(make: () => X): (() => X) => { let x: { made: X } | undefined; return () => (x ??= { made: make() }).made; }, free = once(() => hidden({ checker, project, isType, strip, signatures, fitsCall, shapeOf }));
+  const isFree = (e: ts.Node): boolean => free().isFree(typeOf(e), !isPassed(e));
+  const canCall = (e: ts.Node, called: ts.Type, made: boolean): boolean => fitsCall(typeOf(e), called, made, !isPassed(e)) || (signatures(typeOf(e), made).length > 0 && isFree(e));
   // `get<Mailer>('mailer')`, which gives back what it has as whatever is asked for: then an interface of the project can be anything with such a method
   const isAsked = (t: ts.Type): boolean => gives && (t.isUnionOrIntersection() ? t.types.some(isAsked) : !(t.symbol && t.symbol.flags & ts.SymbolFlags.Class) && !!t.symbol?.declarations?.some((d) => !isOutside(d)));
   const ones = new Map<ts.Type, Map<ts.Type, boolean>>(), isOne = (m: Member, of: ts.Type): boolean => { // by its type
-    let l = ones.get(of); if (!l) ones.set(of, l = new Map()); let yes = l.get(m.of); if (yes === undefined) l.set(m.of, yes = fits(m.of, of) || ((isOpen(m.of) || isOpen(of)) && (hasAll(bare(m.of), bare(of)) || extendsIt(bare(of), m.of))) || isAsked(bare(of))); return yes;
+    let l = ones.get(of); if (!l) ones.set(of, l = new Map()); let yes = l.get(m.of); if (yes === undefined) l.set(m.of, yes = fits(m.of, of) || ((isOpen(m.of) || isOpen(of)) && (hasAll(bare(m.of), bare(of)) || extendsIt(bare(of), m.of))) || isAsked(bare(of)) || free().isFreeObject(m.of)); return yes;
   };
-  const grouped = (l: ts.Node[]): ts.Node[][] => { const all = new Map<string, ts.Node[]>(); for (const e of l) { const k = `${shapeOf(typeOf(e))}>${isPassed(e)}`, g = all.get(k); if (g) g.push(e); else all.set(k, [e]); } return [...all.values()]; };
-  const once = <X,>(make: () => X): (() => X) => { let x: { made: X } | undefined; return () => (x ??= { made: make() }).made; }, found = new Map<string, ts.Node[]>(), find = (k: string, make: () => ts.Node[]): ts.Node[] => { let l = found.get(k); if (!l) found.set(k, l = make()); return l; };
+  const grouped = (l: ts.Node[]): ts.Node[][] => { const all = new Map<string, ts.Node[]>(); for (const e of l) { const k = `${shapeOf(typeOf(e))}>${isPassed(e)}>${isFree(e)}`, g = all.get(k); if (g) g.push(e); else all.set(k, [e]); } return [...all.values()]; };
+  const found = new Map<string, ts.Node[]>(), find = (k: string, make: () => ts.Node[]): ts.Node[] => { let l = found.get(k); if (!l) found.set(k, l = make()); return l; };
   const nameless = once(() => grouped(kept.filter((k) => k.unnamed || anyName).map((k) => k.e))), somewhere = once(() => grouped([...kept.filter((k) => !k.from.length).map((k) => k.e), ...[...members.values()].flatMap((l) => l.filter((m) => ts.isExpression(m.e)).map((m) => m.e))]));
   const fittingOf = (l: ts.Node[][], t: ts.Type, made: boolean): ts.Node[] => l.flatMap((g) => (canCall(g[0], t, made) ? g : []));
   const byName = (name: string, of: ts.Type, t: ts.Type, made = false): ts.Node[] => find(`${id(of)}>${shapeOf(t)}>${made}>${name}`, () => [...(members.get(name) ?? []).filter((m) => (m.loose || isOne(m, of)) && (canCall(m.e, t, made) || fits(m.of, of))).map((m) => m.e), ...fittingOf(nameless(), t, made)]);
@@ -195,7 +198,7 @@ export function hooks({ checker, program, project, symbolOf, strip, up, isType, 
   // A function that comes out of a list, a map or a promise can be each one that is kept: `const h = hooks.get(name)`, and `h(order)` later.
   const takenOut = (n: ts.Node): ts.Node[] => {
     if (!(ts.isCallExpression(n) || ts.isAwaitExpression(n) || ts.isTaggedTemplateExpression(n) || (ts.isElementAccessExpression(n) && !ts.isStringLiteralLike(n.argumentExpression)))) return [];
-    const said = typeOf(n), as = isLoose(said) ? checker.getContextualType(n) : undefined, t = as ? checker.getNonNullableType(as) : said; if (!isFunction(t)) return []; // what is `any` counts as what it is used for: `run(hooks[0])`
+    const said = typeOf(n), as = isVague(said) ? checker.getContextualType(n) : undefined, t = [said, ...(as ? [checker.getNonNullableType(as)] : [])].find(isFunction); if (!t) return []; // what is `any` counts as what it is used for: `run(hooks[0])`
     const c = ts.isAwaitExpression(n) ? strip(n.expression) : n, d = ts.isCallExpression(c) || ts.isTaggedTemplateExpression(c) ? checker.getResolvedSignature(c)?.declaration : undefined;
     if (d && !ts.isJSDocSignature(d)) {
       if (isOutside(d) && (!program.isSourceFileDefaultLibrary(d.getSourceFile()) || (d as { name?: ts.Node }).name?.getText() === 'bind')) return []; // a package has only what it was given, and `f.bind(x)` is `f`

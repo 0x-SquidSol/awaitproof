@@ -13,12 +13,14 @@ const SHOP = `import { type Bank, type Db, log } from './types.js';\nexport clas
 const service = (i: number): string => `import { log } from './types.js';\n${i ? `import { service${i - 1} } from './s${i - 1}.js';\n` : ''}export interface Item${i} { id: string; n: number }\nexport class Service${i} {\n  private readonly items = new Map<string, Item${i}>();\n  private readonly listeners: ((x: Item${i}) => void)[] = [];\n  on(f: (x: Item${i}) => void): void { this.listeners.push(f); }\n${
   [0, 1, 2, 3, 4, 5].map((k) => `  load${k}(id: string): Item${i}[] {\n    const rows = [...this.items.values()].filter((x) => x.id !== id).map((x) => ({ ...x, n: x.n + ${k} }));\n    for (const r of rows) this.listeners.forEach((l) => l(r));\n    log.info(id);${i ? ` service${i - 1}.load${k}(id);` : ''}\n    return rows.sort((a, b) => a.n - b.n);\n  }\n`).join('')}}\nexport const service${i} = new Service${i}();\nservice${i}.on((x) => { log.info(x.id); });\nlog.to((text) => { service${i}.load0(text); });\n`;
 const SERVICES = Object.fromEntries(Array.from({ length: FILES }, (_, i) => [`s${i}.ts`, service(i)])), AGAIN = { 'z.ts': `import { refund } from './a.js';\nimport { service7 } from './s7.js';\nservice7.on((x) => { void refund(x.id); });\n` };
+const HIDES = Object.fromEntries(Array.from({ length: FILES }, (_, i) => [`h${i}.ts`, `import { type Item${i}, Service${i} } from './s${i}.js';\nexport const all = new Map<string, unknown>([['a', new Service${i}()]]), row = JSON.parse('{}') as Item${i}, n = (row as any).n as number;\nexport const back = all.get('a') as { on(f: (x: { id: string }) => void): void };\n`]));
 const LONG = { 'z.ts': `import { log } from './types.js';\n${Array.from({ length: CHAIN }, (_, i) => `const f${i} = (): number => { if (Math.random() > 0.5) { return f${i + 1}() + 1; } return 1; };\n`).join('')}const f${CHAIN} = (): number => 1;\nlog.to(() => { f0(); });\n` };
 const P = { f: 'refund', e: { 'db.claim': 'take', 'bank.refund': 'pay' } }, S = { f: 'Shop.refund', e: { 'this.db.claim': 'take', 'this.bank.refund': 'pay' } };
 const CASES: Record<string, [want: string, files: Record<string, string>, about: { f: string; e: Record<string, string> }]> = {
   'a function in a large project': ['', { 'a.ts': PLAIN, ...SERVICES }, P],
   'a function that a listener far away calls again': ['this can lead to refund again', { 'a.ts': PLAIN, ...SERVICES, ...AGAIN }, P],
   'a method of a class in a large project': ['', { 'a.ts': SHOP, ...SERVICES }, S],
+  'a large project that hides what its objects are': ['', { 'a.ts': PLAIN, ...SERVICES, ...HIDES }, P],
   'a long chain of functions': ['', { 'a.ts': PLAIN, ...LONG }, P],
 };
 
