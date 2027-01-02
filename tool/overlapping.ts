@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { changed, exportedElse, isWritten, onlyRead, small, topNames, WORDS } from './names.ts';
-import { asFunction, classIn, inClass, inFunction, type Turned } from './classes.ts';
+import { asFunction, classIn, inClass, inFunction, onlyAsks, type Turned } from './classes.ts';
 import { hooks } from './hooks.ts';
 import { leftOut } from './leftout.ts';
 import { functionIn, routesIn } from './routes.ts';
@@ -342,7 +342,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (index) return index; const all: Index = index = new Map(); let i = 0; const put = (n: ts.Node, s: ts.Symbol | undefined): void => { if (s) for (const k of keysOf(target(s))) { const l = all.get(k); if (l) l.push({ n, i }); else all.set(k, [{ n, i }]); } i++; };
     for (const file of everyFile) walk(file, (n) => {
       if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) { const k = n.propertyName ?? n.name; if (ts.isIdentifier(k) || ts.isStringLiteralLike(k)) put(n, checker.getPropertyOfType(checker.getTypeAtLocation(n.parent), k.text)); return; } // `const { routes } = await import('./routes.js')`
-      if (ts.isIdentifier(n) ? !isType(n) && !onlyNames(n) && !((ts.isFunctionExpression(n.parent)) && n.parent.name === n) : ts.isStringLiteralLike(n) && ts.isElementAccessExpression(n.parent)) put(n, symbolOf(n));
+      if (ts.isIdentifier(n) ? !isType(n) && !onlyNames(n) && !onlyAsks(n) && !((ts.isFunctionExpression(n.parent)) && n.parent.name === n) : ts.isStringLiteralLike(n) && ts.isElementAccessExpression(n.parent)) put(n, symbolOf(n));
     }); return all;
   };
   // `all`: also in the files that only use the program
@@ -1481,6 +1481,22 @@ export function translate(configPath: string, readSource: (file: string) => stri
   });
   // `this.seen`, which another class made for itself, isn't the one that was made in here. And what is harmless is so wherever it is called.
   const isFresh = (d: ts.Node | undefined): boolean => { const e = d && (ts.isVariableDeclaration(d) || ts.isPropertyDeclaration(d)) && d.initializer ? strip(d.initializer) : undefined; return !!e && (ts.isObjectLiteralExpression(e) || ts.isArrayLiteralExpression(e) || (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && /^(Set|Map)$/.test(e.expression.text) && !!symbolOf(e.expression)?.declarations?.every((x) => program.isSourceFileDefaultLibrary(x.getSourceFile())))); };
+  // `const seen = new Set()` in another function is another one, if it was made right there and never leaves: what is called on it is all that happens with it. If it is given to something, it could be the one after all, and if a function with it in there leaves, it could be what the one is made of. In the request itself, a second one with the same name is refused all the same: that is easily a mistake.
+  const staying = new Map<ts.Symbol, boolean>(), SAME = /^(add|set|sort|reverse|fill|copyWithin)$/; // these give back what they are called on, and these don't:
+  const OTHER = /^(has|get|delete|clear|keys|values|entries|forEach|push|pop|shift|unshift|splice|slice|concat|join|flat|flatMap|map|filter|some|every|find|findIndex|findLast|findLastIndex|includes|indexOf|lastIndexOf|reduce|reduceRight|at)$/;
+  const AT_ONCE = /^(forEach|map|filter|some|every|find|findIndex|findLast|findLastIndex|reduce|reduceRight|flatMap|sort|toSorted|then|catch|finally)$/; // these call what they are given, and don't keep it
+  const stays = (s: ts.Symbol | undefined): boolean => {
+    const d = s?.declarations?.[0]; if (!s || !d || !ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name) || s.declarations!.length > 1 || shared.has(s) || !isConst(d) || !isFresh(d)) return false; const before = staying.get(s); if (before !== undefined) return before; let yes = true;
+    let home: ts.Node = d; while (!ts.isSourceFile(home) && !ts.isFunctionLike(home)) home = home.parent; if (ts.isSourceFile(home)) yes = false; walk(d.initializer!, (n) => { if (n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword) yes = false; });
+    walk(d.getSourceFile(), (n) => {
+      if (!yes || !ts.isIdentifier(n) || n.text !== s.name || n === d.name || isType(n)) return; const p = n.parent; if (ts.isExportSpecifier(p) || ts.isShorthandPropertyAssignment(p)) { yes = false; return; } if (symbolOf(n) !== s) return;
+      for (let x: ts.Node = n; x !== home; x = x.parent) if (ts.isClassLike(x) || ts.isFunctionLike(x)) { const c = up(x).parent; if (!ts.isCallExpression(c) || !ts.isPropertyAccessExpression(c.expression) || !AT_ONCE.test(c.expression.name.text) || !symbolOf(c.expression.name)?.declarations?.every((y) => program.isSourceFileDefaultLibrary(y.getSourceFile()))) { yes = false; return; } }
+      const at = up(n), q = at.parent; if (ts.isSpreadElement(q) || (ts.isForOfStatement(q) && q.expression === at)) return; if (!(ts.isPropertyAccessExpression(q) || ts.isElementAccessExpression(q)) || q.expression !== at) { yes = false; return; }
+      const c = up(q).parent, o = strip(d.initializer!); if (!ts.isCallExpression(c) || c.expression !== up(q)) { if (ts.isPropertyAccessExpression(q) ? !/^(size|length)$/.test(q.name.text) : !ts.isArrayLiteralExpression(o)) yes = false; return; }
+      const does = ts.isPropertyAccessExpression(q) ? q.name.text : ''; if (ts.isObjectLiteralExpression(o) ? !o.properties.some((m) => m.name && ts.isIdentifier(m.name) && m.name.text === does && (ts.isMethodDeclaration(m) || (ts.isPropertyAssignment(m) && isBody(strip(m.initializer))))) : !OTHER.test(does) && !(SAME.test(does) && ts.isExpressionStatement(up(c).parent))) { yes = false; return; } // `seen.forEach((x, y, all) => …)` gives it on as well
+      if (c.arguments.some((a) => checker.getTypeAtLocation(a).getCallSignatures().some((g) => g.parameters.length > 2 || g.parameters.some((x) => x.valueDeclaration && ts.isParameter(x.valueDeclaration) && !!x.valueDeclaration.dotDotDotToken)))) yes = false;
+    }); staying.set(s, yes); return yes;
+  };
   const setLater = new Set<ts.Symbol>(); if (turned) for (const f of project) walk(f, (n) => { const s = ts.isIdentifier(n) && ((ts.isPropertyAccessExpression(n.parent) && isWritten(n.parent)) || isWritten(n)) ? symbolOf(n) : undefined; if (s) setLater.add(s); });
   const isOthers = (n: ts.Identifier): boolean => {
     if (!turned || changesAny || changing.has(n.text)) return false; const stores = Object.keys(config.effects).map((p) => p.split('.')).filter((p) => p.length === 2 && bothNames(p[0]).includes(n.text)).map((p) => p[0]), at = up(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n).parent, s = symbolOf(n), d = s?.declarations?.[0]; if (!stores.length) return false;
@@ -1496,7 +1512,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
     if (ts.isCallExpression(n)) { const p = pathOf(n.expression); if (p && (p in config.effects || p in config.paid) && covered(n) && (!looks(p) || inRequest(n))) { count++; if (!seen.has(n)) { if (around) usesToo(p, n); stop('this touches guarded state and was not translated', n); } } }
     if (ts.isIdentifier(n) && !isDeclName(n)) {
       const s = symbolOf(n); if (s && relevant.has(s) && fns.has(s) && (inRequest(n) || !onlyLooks(s))) { count++; if (!seen.has(n)) stop(`\`${n.text}\` is used here and was not translated`, n); }
-      if (n.text in config.guarded && !isType(n) && !(shared.size && (onlyNames(n) || (s && (shared.has(s) || siblings.has(s) || isFile(s))))) && !(ts.isPropertyAccessExpression(n.parent) && covered(n) && pathOf(n.parent) !== undefined && Object.keys(config.effects).some((x) => x === pathOf(n.parent) || x.startsWith(pathOf(n.parent) + '.'))) && (config.byType ? (plain || !covered(n) || ofAnother(n)) && !namesOnly(n) : abs(config.guarded[n.text]) !== file) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !handedOver(n) && couldBe(n) && !isOthers(n)) stop(config.byType ? `\`${n.text}\` could be the one that ${theEntry} uses, and what is done with it here isn't in the claim` : `\`${n.text}\` is used in a place that isn't covered`, n);
+      if (n.text in config.guarded && !isType(n) && !(shared.size && (onlyNames(n) || (s && (shared.has(s) || siblings.has(s) || isFile(s))))) && !(ts.isPropertyAccessExpression(n.parent) && covered(n) && pathOf(n.parent) !== undefined && Object.keys(config.effects).some((x) => x === pathOf(n.parent) || x.startsWith(pathOf(n.parent) + '.'))) && (config.byType ? (plain || !covered(n) || ofAnother(n)) && !namesOnly(n) : abs(config.guarded[n.text]) !== file) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !handedOver(n) && couldBe(n) && !isOthers(n) && !(config.byType && !covered(n) && !inRequest(n) && stays(s))) stop(config.byType ? `\`${n.text}\` could be the one that ${theEntry} uses, and what is done with it here isn't in the claim` : `\`${n.text}\` is used in a place that isn't covered`, n);
     }
     if (ts.isIdentifier(n) && (n.text === 'eval' || n.text === 'Function') && !ts.isTypeReferenceNode(n.parent) && (symbolOf(n)?.declarations ?? []).every((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()))) stop(`this can run code that is only a text here. If it never runs together with the program, such as a test, name its file or folder in the settings: "ignoreFiles": ${JSON.stringify([...(config.ignoreFiles ?? []), path.relative(root, n.getSourceFile().fileName).replace(/\\/g, '/')])}`, n);
     if (ts.isStringLiteral(n) && n.text in config.guarded && ts.isElementAccessExpression(n.parent)) stop('guarded state is reached by a computed name', n);

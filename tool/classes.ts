@@ -23,6 +23,11 @@ const bare = (e: ts.Node): ts.Node => (ts.isParenthesizedExpression(e) || ts.isA
 const nameOf = (n: ts.Node | undefined): string | undefined => (n && (ts.isIdentifier(n) || ts.isPrivateIdentifier(n) || ts.isStringLiteralLike(n)) ? n.text : undefined);
 const local = (name: string) => inFunction(`this.${name}`);
 
+/** `x instanceof Shop` only asks, and `Shop.name` is a text: nothing is done there with the class, or the function, that `n` names. */
+export const onlyAsks = (n: ts.Node): boolean => {
+  const on = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, p = on.parent; return (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === on) || (ts.isPropertyAccessExpression(p) && p.expression === on && p.name.text === 'name');
+};
+
 export function asFunction({ program, project, others, file, root, entry, effects, looks, harmless, stop }: Ask): Turned {
   const checker = program.getTypeChecker(), cls = classIn(file, entry)!, name = cls.name!.text, method = entry.split('.').slice(1).join('.'), text = file.text;
   const symbolOf = (n: ts.Node): ts.Symbol | undefined => { const s = ts.isIdentifier(n) && ts.isShorthandPropertyAssignment(n.parent) ? checker.getShorthandAssignmentValueSymbol(n.parent) : checker.getSymbolAtLocation(n); return s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s; };
@@ -73,7 +78,8 @@ export function asFunction({ program, project, others, file, root, entry, effect
   const every = [...project, ...others], made: { n: ts.NewExpression; of: ts.SourceFile }[] = [], typed = (n: ts.Node): boolean => ts.isPartOfTypeNode(n) || ts.isTypeQueryNode(n.parent) || (ts.isQualifiedName(n.parent) && typed(n.parent));
   for (const of of every) walk(of, (n) => {
     if (!ts.isIdentifier(n) || n === cls.name || symbolOf(n) !== self || typed(n)) return; const p = n.parent; if (ts.isImportSpecifier(p) || ts.isExportSpecifier(p) || ts.isImportClause(p) || ts.isExportAssignment(p)) return;
-    const on = ts.isPropertyAccessExpression(p) && p.name === n ? p : n; if (ts.isNewExpression(on.parent) && on.parent.expression === on) { made.push({ n: on.parent, of }); return; } if (others.includes(of)) return;
+    const on = ts.isPropertyAccessExpression(p) && p.name === n ? p : n; if (ts.isNewExpression(on.parent) && on.parent.expression === on) { made.push({ n: on.parent, of }); return; }
+    if (onlyAsks(n)) return;
     stop(ts.isHeritageClause(on.parent.parent) ? `another class extends ${name}, and can do something else` : `${name} itself is used here, and the tool can't see what is done with it. It only follows \`new ${name}(…)\``, n);
   });
   // The methods that do something that counts, also by way of another one. Only the one that the claim is about may be called from outside.
