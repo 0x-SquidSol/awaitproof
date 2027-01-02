@@ -32,6 +32,7 @@ jobs:
       - run: node tool/test/hooks.ts
       - run: node tool/test/detours.ts
       - run: node tool/test/ordinary.ts
+      - run: node tool/test/memory.ts
       - name: With the real Express, Hono and Fastify
         run: |
           npm ci --prefix tool/test/servers --ignore-scripts

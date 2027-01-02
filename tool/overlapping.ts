@@ -1498,11 +1498,30 @@ export function translate(configPath: string, readSource: (file: string) => stri
   report.push(`${count} places touch guarded state, and all are translated`, ...(unsaid.size ? [`not in "effects" or "harmless", so taken as changing nothing: ${[...unsaid].join(', ')}`] : []), `functions: ${[...[...made.values()].map((f) => f.name), 'the request handler'].join(', ')}`, `worked out exactly: ${[...pures.values()].map((f) => f.name).concat([...consts.keys()]).join(', ')}`);
   const lean = `/-\nMade by awaitproof from ${config.files.join(' and ')}. Don't change it by hand.\n\`Prog.run\`, \`Prog.awaitAny\` and \`Prog.anyOf\` stand for code that doesn't touch guarded state: they can give back anything.\n-/\nimport ${config.import}\nset_option autoImplicit false\nset_option linter.unusedVariables false\nnamespace ${config.namespace}\nopen Awaitproof${ready ? ` Awaitproof.Claims Awaitproof.Claims.${ready.lean}\n\n/-- What is set once, and stays the same. -/\nstructure Options where${optionFields()}` : ''}\n\n${defs.join('\n\n')}\n\nend ${config.namespace}\n`;
   const places = [...seen].flatMap((n) => { const call = ts.isCallExpression(n) ? pathOf(n.expression) : undefined; return call !== undefined && call in config.effects ? [{ call, at: where(n) }] : []; });
+  const isList = (t: ts.Type): boolean => /^(Weak)?(Set|Map)$|^Array$/.test(t.symbol?.name ?? '') && !!t.symbol.declarations?.some((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()));
+  // `claims.take(order)`, where `take` is a function of the project: does it remember in such a list, or in a `let`, and call nothing that could reach further, such as a database?
+  const valueOf = (e: ts.Node | undefined, names: string[], depth = 0): ts.Node | undefined => { // what `names` of `e` stands for: a function, if it can be seen
+    const x = e && strip(e); if (!x || depth > 20) return undefined; const next = (y: ts.Node | undefined, rest = names) => valueOf(y, rest, depth + 1); if (!names.length && isBody(x)) return x;
+    if (ts.isIdentifier(x)) { const d = symbolOf(x)?.declarations?.[0]; if (!d) return undefined; if (ts.isFunctionDeclaration(d)) return names.length ? undefined : d; if (ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && isConst(d)) return next(d.initializer); const g = partGiven(d); if (!g || g.or) return undefined; const calls = usesOf(g.param.parent).refs.map((r) => callee(r).parent).filter(ts.isCallExpression); return calls.length ? next(calls[0].arguments[g.param.parent.parameters.indexOf(g.param)], [...g.at, ...names]) : undefined; }
+    if (ts.isPropertyAccessExpression(x)) return next(x.expression, [x.name.text, ...names]); if (!names.length) return undefined;
+    if (ts.isObjectLiteralExpression(x)) { const m = x.properties.find((y) => y.name && (y.name as ts.Identifier).text === names[0]); return !m ? undefined : ts.isPropertyAssignment(m) ? next(m.initializer, names.slice(1)) : ts.isShorthandPropertyAssignment(m) ? next(m.name, names.slice(1)) : names.length === 1 && isBody(m) ? m : undefined; }
+    if (ts.isNewExpression(x)) { const m = checker.getPropertyOfType(checker.getTypeAtLocation(x), names[0])?.declarations?.[0]; return !m ? undefined : names.length === 1 && isBody(m) ? m : ts.isPropertyDeclaration(m) ? next(m.initializer, names.slice(1)) : undefined; }
+    if (ts.isCallExpression(x)) { const f = bodyOf(x.expression), b = f && !ts.isClassLike(f) ? f.body : undefined; let back: ts.Node | undefined; if (b && !ts.isBlock(b)) back = b; else if (b) walk(b, (n) => { if (ts.isReturnStatement(n) && n.expression) back ??= n.expression; }); return next(back); } return undefined;
+  };
+  const onlyRemembers = (f: ts.Node, been = new Set<ts.Node>()): boolean | undefined => { // nothing if it does neither
+    if (been.has(f)) return undefined; been.add(f); let yes = false, further = false; const own = (d: ts.Node) => inside(d, f) && !ts.isPropertyDeclaration(d);
+    walk(f, (n) => {
+      if (ts.isCallExpression(n) || ts.isNewExpression(n)) { const d = checker.getResolvedSignature(n)?.declaration, b = bodyOf(n.expression) ?? (d && isBody(d) ? d : undefined); if (b) { const r = onlyRemembers(b, been); if (r === false) further = true; else if (r) yes = true; } else if (!d || !program.isSourceFileDefaultLibrary(d.getSourceFile())) further = true; else if (/^(fetch|setTimeout)$/.test(n.expression.getText())) further = true; }
+      const d = ts.isIdentifier(n) && !isType(n) ? symbolOf(n)?.declarations?.[0] : undefined; if (!d || own(d) || !(ts.isVariableDeclaration(d) || ts.isPropertyDeclaration(d) || (ts.isParameter(d) && ts.isParameterPropertyDeclaration(d, d.parent)))) return;
+      const at = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n; if (isList(checker.getTypeAtLocation(n)) || isWritten(at) || (ts.isElementAccessExpression(at.parent) && at.parent.expression === at && isWritten(at.parent))) yes = true;
+    }); return further ? false : yes || undefined;
+  };
   // `seen` in `seen.has(order)` is a `Set`, a `Map` or a list: only this one process has it
-  const inMemory = !ready ? [] : [...new Set(Object.entries(config.effects).filter(([, role]) => !/^(send|sendFor|pay)$/.test(role)).map(([p]) => p.split('.').slice(0, -1)).filter((parts) => {
+  const inMemory = !ready ? [] : [...new Set(Object.entries(config.effects).filter(([, role]) => !/^(send|sendFor|pay)$/.test(role)).map(([p]) => p.split('.')).filter((all) => {
+    const first = checker.resolveName(all[0], scope, ts.SymbolFlags.Value, false), d = first && target(first).declarations?.[0], f = d && !ts.isFunctionDeclaration(d) ? valueOf((d as { name?: ts.Node }).name, all.slice(1)) : d; if (f && onlyRemembers(f)) return true; const parts = all.slice(0, -1);
     const s = parts.length ? checker.resolveName(parts[0], scope, ts.SymbolFlags.Value, false) : undefined; let t = s && checker.getTypeOfSymbolAtLocation(target(s), scope); for (const n of parts.slice(1)) { const m = t && checker.getPropertyOfType(t, n); t = m && checker.getTypeOfSymbolAtLocation(m, scope); }
-    return !!t && /^(Weak)?(Set|Map)$|^Array$/.test(t.symbol?.name ?? '') && !!t.symbol.declarations?.some((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()));
-  }).map((parts) => parts.join('.')))];
+    return !!t && isList(t);
+  }).map((all) => (all.length > 1 ? all.slice(0, -1) : all).join('.')))];
   return { lean, report, places, inMemory, theorem: theorem && `open Awaitproof.Claims in\ntheorem holds (o : ${config.namespace}.Options) : ${theorem} := by prove_claim` };
 }
 
