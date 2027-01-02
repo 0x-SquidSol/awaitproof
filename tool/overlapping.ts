@@ -41,6 +41,8 @@ export const CLAIMS: Record<string, { lean: string; calls: Record<string, Call> 
   once: { lean: 'Once', calls: { has: call('String', 'Bool'), mark: call('String'), take: call('String', 'Bool'), release: call('String'), pay: call('String') } },
   balance: { lean: 'Balance', calls: { balance: call('String', 'Rat'), putIn: call('String Rat'), takeOut: call('String Rat'), tryTakeOut: call('String Rat', 'Bool') } },
 };
+/** The calls that only look. They change nothing, so it doesn't matter who else makes them, and when. */
+const LOOKS = new Set(['count', 'countFor', 'has', 'balance']);
 const WORD: Record<string, string> = { Rat: 'a number', String: 'a text', Bool: 'yes or no', Unit: 'nothing' };
 export class Refused extends Error {}
 class Inexact extends Error {}
@@ -147,7 +149,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
   // it is the function that is given there, like the one of a route below. But of `wrap((…) => async (…) => …)`, nobody knows what is given to it.
   const project = program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f) && !program.isSourceFileFromExternalLibrary(f) && !isLeftOut(f)); // what is a part of this project
   const others = program.getSourceFiles().filter((f) => isLeftOut(f) && !program.isSourceFileFromExternalLibrary(f) && !program.isSourceFileDefaultLibrary(f)), everyFile = [...project, ...others]; // and what only uses it
-  if (!turned && !config.entry.route && classIn(entryFile, config.entry.function)) return ofClass(configPath, readSource, config, given, (c) => asFunction({ program, project, others, file: entryFile, root, entry: c.entry.function, effects: Object.keys(c.effects), harmless: c.harmless ?? [], stop }));
+  if (!turned && !config.entry.route && classIn(entryFile, config.entry.function)) return ofClass(configPath, readSource, config, given, (c) => asFunction({ program, project, others, file: entryFile, root, entry: c.entry.function, effects: Object.keys(c.effects), looks: Object.keys(c.effects).filter((e) => LOOKS.has(c.effects[e])), harmless: c.harmless ?? [], stop }));
   const notThere = (): never => stop(`there is no function ${theEntry} at the top of ${config.entry.file}`);
   const named = (): { fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression; decl: ts.FunctionDeclaration | ts.VariableDeclaration } => {
     const d = entryFile.statements.flatMap((s): (ts.FunctionDeclaration | ts.VariableDeclaration)[] => (ts.isFunctionDeclaration(s) ? [s] : ts.isVariableStatement(s) ? [...s.declarationList.declarations] : []))
@@ -1287,13 +1289,13 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const alike = (name: string, x: ts.Type): boolean => (held.get(name) ?? []).some((t) => checker.isTypeAssignableTo(x, t) || checker.isTypeAssignableTo(t, x)), couldBe = (n: ts.Identifier): boolean => !config.byType || alike(n.text, checker.getTypeAtLocation(n)); // also as a smaller type, such as `{ refund(o: string): … }`
   // Where something shared is used: in what was read, by the name that the settings have. Anywhere else, only to call what the settings say is harmless.
   const holdsShared = (s: ts.Symbol, seen = new Set<ts.Symbol>()): boolean => isFile(s) && !seen.has(s) && !!seen.add(s) && checker.getExportsOfModule(s).some((x) => shared.has(target(x)) || holdsShared(target(x), seen)); // also in a file that it passes on
-  const elsewhere = new Map<string, ts.Node>(), note = (path: string, n: ts.Node) => elsewhere.set(path, elsewhere.get(path) ?? n), isHarmless = (path: string) => config.harmless?.includes(path);
+  const elsewhere = new Map<string, ts.Node>(), note = (path: string, n: ts.Node) => elsewhere.set(path, elsewhere.get(path) ?? n), isHarmless = (path: string) => config.harmless?.includes(path), looks = (path: string) => path in config.effects && LOOKS.has(config.effects[path]);
   // `at` is the store that `path` stands for, or was made there. What is done with it?
   const usedAs = (at: ts.Node): { at: ts.Node; more: string[] } => { const more: string[] = []; while (ts.isPropertyAccessExpression(at.parent) && at.parent.expression === at) { more.push(at.parent.name.text); at = up(at.parent); } return { at, more }; };
   const LATER = /^(then|catch|finally)$/; // `getBank().then((b) => …)` gives the store to a function
   const usesToo = (path: string, n: ts.Node) => stop(`${theEntry} uses \`${path}\` too, and what is done with it here isn't in the claim`, n);
   const justHarmless = (path: string, n: ts.Node, start: ts.Node): void => { // only what the settings call harmless
-    const { at, more } = usedAs(start), called = [path, ...more].join('.'); if (!more.length || LATER.test(more[0]) || !ts.isCallExpression(at.parent) || at.parent.expression !== at || called in config.effects) return usesToo(path, n); if (!isHarmless(called)) note(called, n);
+    const { at, more } = usedAs(start), called = [path, ...more].join('.'); if (!more.length || LATER.test(more[0]) || !ts.isCallExpression(at.parent) || at.parent.expression !== at || (called in config.effects && !looks(called))) return usesToo(path, n); if (!isHarmless(called) && !looks(called)) note(called, n);
   };
   const followShared = (n: ts.Node): void => {
     if (ts.isStringLiteralLike(n) && ts.isCallExpression(n.parent) && n.parent.arguments[0] === n) { const s = checker.getSymbolAtLocation(n); if (s && holdsShared(target(s))) stop(`this file has something that ${theEntry} uses, and is loaded while the program runs`, n.parent); }
@@ -1311,7 +1313,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       if (covered(n)) stop(`this is \`${path}\` under another name`, n); const call = top.parent; if (!ts.isCallExpression(call) || call.expression !== top) return usesToo(path, n); const at = up(call); return justHarmless(path, n, ts.isAwaitExpression(at.parent) ? up(at.parent) : at);
     }
     if (covered(n)) { if (pathOf(top) !== path) stop(`this is \`${path}\` under another name`, n); return; }
-    const { at, more } = usedAs(top), called = [path, ...more].join('.'); if (ts.isCallExpression(at.parent) && at.parent.expression === at) { if (isHarmless(called)) return; if (!(called in config.effects)) { note(called, n); return; } }
+    const { at, more } = usedAs(top), called = [path, ...more].join('.'); if (ts.isCallExpression(at.parent) && at.parent.expression === at) { if (isHarmless(called) || looks(called)) return; if (!(called in config.effects)) { note(called, n); return; } }
     usesToo(path, n);
   };
   // ---- what could be the store ----
@@ -1349,7 +1351,7 @@ export function translate(configPath: string, readSource: (file: string) => stri
       const t = checker.getNonNullableType(ts.isIdentifier(n) && ts.isShorthandPropertyAssignment(n.parent) ? checker.getTypeOfSymbol(symbolOf(n)!) : checker.getTypeAtLocation(n)), parts = t.isUnion() ? t.types : [t];
       if (!parts.some((x) => { if (x.flags & ts.TypeFlags.Any) return alike || usedAs(up(n)).more[0] === u.method; const m = checker.getPropertyOfType(x, u.method!); return !!m && (alike || (u.declared.length ? !!m.declarations?.some((d) => u.declared.includes(d)) : x === u.holder) && (checker.isTypeAssignableTo(x, u.holder) || checker.isTypeAssignableTo(u.holder, x))); }) || isAnother(n, u)) continue;
       const at = up(n), start = ts.isAwaitExpression(at.parent) ? up(at.parent) : at, used = usedAs(start), called = [u.p, ...used.more].join('.');
-      if (!used.more.length || LATER.test(used.more[0]) || !ts.isCallExpression(used.at.parent) || used.at.parent.expression !== used.at || called in config.effects) mayBe(u, n); else if (!isHarmless(called)) note(called, n);
+      if (!used.more.length || LATER.test(used.more[0]) || !ts.isCallExpression(used.at.parent) || used.at.parent.expression !== used.at || (called in config.effects && !looks(called))) mayBe(u, n); else if (!isHarmless(called) && !looks(called)) note(called, n);
     }
   };
   const mayBe = (u: Unseen, n: ts.Node) => stop(`this could be the same as \`${u.p}\`, which ${theEntry} uses: the tool can't see what \`${u.e.getText().replace(/\s+/g, ' ').slice(0, 60)}\` (${where(u.e)}) gives`, n);
@@ -1482,15 +1484,18 @@ export function translate(configPath: string, readSource: (file: string) => stri
   const setLater = new Set<ts.Symbol>(); if (turned) for (const f of project) walk(f, (n) => { const s = ts.isIdentifier(n) && ((ts.isPropertyAccessExpression(n.parent) && isWritten(n.parent)) || isWritten(n)) ? symbolOf(n) : undefined; if (s) setLater.add(s); });
   const isOthers = (n: ts.Identifier): boolean => {
     if (!turned || changesAny || changing.has(n.text)) return false; const stores = Object.keys(config.effects).map((p) => p.split('.')).filter((p) => p.length === 2 && bothNames(p[0]).includes(n.text)).map((p) => p[0]), at = up(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n).parent, s = symbolOf(n), d = s?.declarations?.[0]; if (!stores.length) return false;
-    if (ts.isPropertyAccessExpression(at) && ts.isCallExpression(up(at).parent) && (up(at).parent as ts.CallExpression).expression === up(at) && stores.every((x) => bothNames(x).some((y) => isHarmless(`${y}.${at.name.text}`)))) return true;
+    if (ts.isPropertyAccessExpression(at) && ts.isCallExpression(up(at).parent) && (up(at).parent as ts.CallExpression).expression === up(at) && stores.every((x) => bothNames(x).some((y) => isHarmless(`${y}.${at.name.text}`) || looks(`${y}.${at.name.text}`)))) return true;
     return !!d && ts.isPropertyDeclaration(d) && isFresh(d) && !setLater.has(s!) && stores.every((x) => { const o = checker.resolveName(x, scope, ts.SymbolFlags.Value, false); return !!o && !!maker && inside(o.declarations![0], maker) && isFresh(o.declarations![0]) && constant(o); });
   };
+  // `isRefunded(order)`, which only looks, isn't a part of what the request does, unless the request calls it.
+  const inRequest = (n: ts.Node): boolean => [handler, ...[...made.keys(), ...pures.keys()].map((s) => fns.get(s))].some((f) => !!f && inside(n, f));
+  const onlyLooks = (s: ts.Symbol, been = new Set<ts.Symbol>()): boolean => been.has(s) || (!!been.add(s) && !!fns.get(s)?.body && effectsIn(fns.get(s)!.body!).every((x) => (ts.isCallExpression(x) ? looks(pathOf(x.expression)!) : onlyLooks(symbolOf(x)!, been))));
   let count = 0;
   for (const { fileName: file } of shared.size ? project : all.map((f) => program.getSourceFile(f)!)) walk(program.getSourceFile(file)!, (n) => {
     if (isOption(n) && isWritten(n)) stop('this changes an option, and the claim is about one that stays the same', n);
-    if (ts.isCallExpression(n)) { const p = pathOf(n.expression); if (p && (p in config.effects || p in config.paid) && covered(n)) { count++; if (!seen.has(n)) { if (around) usesToo(p, n); stop('this touches guarded state and was not translated', n); } } }
+    if (ts.isCallExpression(n)) { const p = pathOf(n.expression); if (p && (p in config.effects || p in config.paid) && covered(n) && (!looks(p) || inRequest(n))) { count++; if (!seen.has(n)) { if (around) usesToo(p, n); stop('this touches guarded state and was not translated', n); } } }
     if (ts.isIdentifier(n) && !isDeclName(n)) {
-      const s = symbolOf(n); if (s && relevant.has(s) && fns.has(s)) { count++; if (!seen.has(n)) stop(`\`${n.text}\` is used here and was not translated`, n); }
+      const s = symbolOf(n); if (s && relevant.has(s) && fns.has(s) && (inRequest(n) || !onlyLooks(s))) { count++; if (!seen.has(n)) stop(`\`${n.text}\` is used here and was not translated`, n); }
       if (n.text in config.guarded && !isType(n) && !(shared.size && (onlyNames(n) || (s && (shared.has(s) || siblings.has(s) || isFile(s))))) && !(ts.isPropertyAccessExpression(n.parent) && covered(n) && pathOf(n.parent) !== undefined && Object.keys(config.effects).some((x) => x === pathOf(n.parent) || x.startsWith(pathOf(n.parent) + '.'))) && (config.byType ? (plain || !covered(n) || ofAnother(n)) && !namesOnly(n) : abs(config.guarded[n.text]) !== file) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !handedOver(n) && couldBe(n) && !isOthers(n)) stop(config.byType ? `\`${n.text}\` could be the one that ${theEntry} uses, and what is done with it here isn't in the claim` : `\`${n.text}\` is used in a place that isn't covered`, n);
     }
     if (ts.isIdentifier(n) && (n.text === 'eval' || n.text === 'Function') && !ts.isTypeReferenceNode(n.parent) && (symbolOf(n)?.declarations ?? []).every((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()))) stop(`this can run code that is only a text here. If it never runs together with the program, such as a test, name its file or folder in the settings: "ignoreFiles": ${JSON.stringify([...(config.ignoreFiles ?? []), path.relative(root, n.getSourceFile().fileName).replace(/\\/g, '/')])}`, n);

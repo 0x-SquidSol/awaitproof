@@ -8,7 +8,7 @@ import ts from 'typescript';
 
 /** `files`: the texts that take the place of those on the disk, by their path. `from`: where in the entry's file something stood before. `self`: what the method is called in there, and `called` in the settings. `known`: what the class has. */
 export type Turned = { files: Map<string, string>; file: string; from: (at: number) => number; self: string; called: string; known: Set<string> };
-type Ask = { program: ts.Program; project: ts.SourceFile[]; others: ts.SourceFile[]; file: ts.SourceFile; root: string; entry: string; effects: string[]; harmless: string[]; stop: (why: string, n?: ts.Node) => never };
+type Ask = { program: ts.Program; project: ts.SourceFile[]; others: ts.SourceFile[]; file: ts.SourceFile; root: string; entry: string; effects: string[]; looks: string[]; harmless: string[]; stop: (why: string, n?: ts.Node) => never };
 
 /** What `this.db.claim` in the settings is called in the function, and the other way round. */
 export const inFunction = (p: string): string => p.replace(/^this\.#/, 'this_$').replace(/^this\./, 'this_');
@@ -23,7 +23,7 @@ const bare = (e: ts.Node): ts.Node => (ts.isParenthesizedExpression(e) || ts.isA
 const nameOf = (n: ts.Node | undefined): string | undefined => (n && (ts.isIdentifier(n) || ts.isPrivateIdentifier(n) || ts.isStringLiteralLike(n)) ? n.text : undefined);
 const local = (name: string) => inFunction(`this.${name}`);
 
-export function asFunction({ program, project, others, file, root, entry, effects, harmless, stop }: Ask): Turned {
+export function asFunction({ program, project, others, file, root, entry, effects, looks, harmless, stop }: Ask): Turned {
   const checker = program.getTypeChecker(), cls = classIn(file, entry)!, name = cls.name!.text, method = entry.split('.').slice(1).join('.'), text = file.text;
   const symbolOf = (n: ts.Node): ts.Symbol | undefined => { const s = ts.isIdentifier(n) && ts.isShorthandPropertyAssignment(n.parent) ? checker.getShorthandAssignmentValueSymbol(n.parent) : checker.getSymbolAtLocation(n); return s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s; };
   const self = checker.getSymbolAtLocation(cls.name!)!, members = cls.members.filter((m) => !ts.isSemicolonClassElement(m));
@@ -77,9 +77,9 @@ export function asFunction({ program, project, others, file, root, entry, effect
     stop(ts.isHeritageClause(on.parent.parent) ? `another class extends ${name}, and can do something else` : `${name} itself is used here, and the tool can't see what is done with it. It only follows \`new ${name}(…)\``, n);
   });
   // The methods that do something that counts, also by way of another one. Only the one that the claim is about may be called from outside.
-  // It counts to touch the store in any way, such as `this.bank!.refund(o)`, unless the settings say that exactly this is harmless.
+  // It counts to touch the store in any way, such as `this.bank!.refund(o)`, unless the settings say that exactly this is harmless. To call what only looks doesn't count.
   const stores = new Set(effects.filter((e) => e.startsWith('this.')).map((e) => e.split('.')[1])), roots = new Set(effects.filter((e) => !e.startsWith('this.')).map((e) => e.split('.')[0])), ours = new Set<ts.Declaration>(), hidden = new Set<string>(), doing = new Map<string, string>();
-  const touched = (n: ts.Node, at: string): string | undefined => { for (let x = n; ;) { if (harmless.includes(at)) return; const p = x.parent; if (bare(p) !== p && bare(p) === bare(x)) x = p; else if (ts.isPropertyAccessExpression(p) && p.expression === x) { at += `.${p.name.text}`; x = p; } else return at; } };
+  const touched = (n: ts.Node, at: string): string | undefined => { for (let x = n; ;) { const p = x.parent; if (harmless.includes(at) || (looks.includes(at) && ts.isCallExpression(outer(x).parent) && (outer(x).parent as ts.CallExpression).expression === outer(x))) return; if (bare(p) !== p && bare(p) === bare(x)) x = p; else if (ts.isPropertyAccessExpression(p) && p.expression === x) { at += `.${p.name.text}`; x = p; } else return at; } };
   const does = (m: ts.Node, been = new Set<ts.Node>()): string | undefined => {
     if (been.has(m)) return; been.add(m); let yes: string | undefined;
     walk(m, (n) => {

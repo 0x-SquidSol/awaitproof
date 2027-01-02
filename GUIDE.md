@@ -221,7 +221,8 @@ export async function refund(order: string): Promise<string> {
 ```
 
 Every file can import `refunds` and `bank` too. So the tool looks at the whole project, and stops at each other place that uses them, also under another name. If a call there only reads,
-it tells you what to add to the settings, such as `"harmless": ["refunds.find"]`. Say that only if it is true: nothing checks it.
+it tells you what to add to the settings, such as `"harmless": ["refunds.find"]`. Say that only if it is true: nothing checks it. A call that only looks by what the settings say, such as `"refunds.has": "has"`,
+may stand anywhere.
 
 It follows them through your own functions and classes too, such as `getBank()`. Where it can't see what comes out, as with a map, it stops at everything that could be the same one.
 Two kinds of files need a word from you:
@@ -264,7 +265,7 @@ export function routes(app: App, { refunds, bank }: { refunds: Refunds; bank: Ba
 }
 ```
 
-All that this function does with `refunds` and `bank` counts. If another route in there pays too, the tool stops and shows where. If it only reads, put that in `"harmless"`.
+All that this function does with `refunds` and `bank` counts. If another route in there pays too, the tool stops and shows where. If it only reads, put that in `"harmless"`, unless the settings already say that this call only looks.
 
 **Something that is made in such a function belongs to one call of it.** With `const seen = new Set<string>()` in `routes(app, bank)` or `makeRefunds(bank)`, a second call has another `seen`, and would pay the same order again. So
 the tool only accepts that if the function is called once, when the program starts. Otherwise make it at the top of the file. If nothing in your project calls the function, the proof is about one call of it.
@@ -303,7 +304,7 @@ export class Shop {
 In the settings, the function is `"Shop.refund"`, and the calls are `"this.refunds.claim"` and `"this.bank.refund"`. Each `new Shop(…)` has to get the same store, and a store that the class makes itself, such as
 `private readonly seen = new Set<string>()`, is only accepted if there is one `new Shop(…)`, when the program starts. This is what the class has to look like:
 
-- What else pays, such as `pay` here, is `private`. Otherwise others can call it without the claim.
+- What else pays, such as `pay` here, is `private`. Otherwise others can call it without the claim. A method or a getter that only looks can be public, such as `isPaidBack(order) { return this.seen.has(order); }`.
 - Nobody takes the method out of its object, as in `app.post('/refund', shop.refund)`: it could be called for another one. Write `(order) => shop.refund(order)`, or make it an arrow function: `refund = async (order: string) => { … }`.
 - Inside the class, `this` is only used for its parts, such as `this.bank`.
 - Nobody takes an object of the class apart without saying a name, as `{ ...shop }`, `Object.values(shop)` and `shop[key]` do. If a helper does that with an `object` or an `any` that could be a `Shop`, the tool stops there.
